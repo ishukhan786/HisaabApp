@@ -1,0 +1,627 @@
+package com.ishtiaquddin.hisaab.data
+
+import android.content.Context
+import com.ishtiaquddin.hisaab.util.UrduUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+
+/** [HisaabState] together with the repository [HisaabRepository.version] it was read at. */
+data class RepoSnapshot(val state: HisaabState, val version: Long)
+
+/**
+ * Opening Cash (سابقہ کیش) lookup for every date, following desktop journal.js logic: days are walked in
+ * chronological order, adding each day's جمع − بنام, and a day with a recorded cashCount overrides the closing
+ * balance for the next day. Built once per journal change so lookups stay cheap while the user edits a cash count.
+ */
+class CashBalanceTimeline(state: HisaabState) {
+
+    private val dates: List<String>
+    private val closing: DoubleArray
+
+    init {
+        val entriesByDate = state.journalEntries.groupBy { it.date }
+        var balance = 0.0
+        dates = (entriesByDate.keys + state.cashCounts.keys).sorted()
+        closing = DoubleArray(dates.size)
+        dates.forEachIndexed { idx, d ->
+            entriesByDate[d]?.forEach { balance += UrduUtils.parseAmount(it.credit) - UrduUtils.parseAmount(it.debit) }
+            val counted = state.cashCounts[d]
+            if (!counted.isNullOrBlank()) {
+                balance = UrduUtils.parseAmount(counted)
+            }
+            closing[idx] = balance
+        }
+    }
+
+    /** Closing balance of the last day strictly before [isoDate]; 0 when there is none. */
+    fun openingCash(isoDate: String): Double {
+        // Index of the first date >= isoDate (dates are ISO, so text order is date order)
+        var low = 0
+        var high = dates.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (dates[mid] < isoDate) low = mid + 1 else high = mid
+        }
+        return if (low == 0) 0.0 else closing[low - 1]
+    }
+}
+
+class HisaabRepository(context: Context) {
+
+    private val db = HisaabDbHelper(context.applicationContext)
+    private val writeMutex = Mutex()
+
+    private val _state = MutableStateFlow(HisaabState())
+    val state: StateFlow<HisaabState> = _state.asStateFlow()
+
+    /**
+     * Bumped on every local change. State applied by sync does not bump it, so comparing versions tells
+     * whether the user edited something while a sync request was in flight.
+     */
+    @Volatile var version: Long = 0
+        private set
+
+    suspend fun load() = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val cutoff = System.currentTimeMillis() - KHATA_TRASH_RETENTION_MS
+            db.purgeExpiredKhataTrash(cutoff)
+            db.purgeExpiredKhataAccountTrash(cutoff)
+            _state.value = db.loadState()
+        }
+    }
+
+    /** State and [version] read together under the write lock. */
+    suspend fun snapshot(): RepoSnapshot = writeMutex.withLock { RepoSnapshot(_state.value, version) }
+
+    /** Publishes a local change: makes it visible and marks it newer than anything already synced. */
+    private fun publish(updated: HisaabState) {
+        _state.value = updated
+        version++
+    }
+
+    private suspend fun commit(transform: (HisaabState) -> HisaabState) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val updated = transform(_state.value)
+            db.saveFullState(updated)
+            publish(updated)
+        }
+    }
+
+    private suspend fun commitSettings(transform: (AppSettings) -> AppSettings) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val updatedSettings = transform(_state.value.settings)
+            db.saveSettingsOnly(updatedSettings)
+            publish(_state.value.copy(settings = updatedSettings))
+        }
+    }
+
+    /**
+     * Replaces local state with state derived from the server, but only if nothing was edited locally since
+     * [expectedVersion] (see [snapshot]); otherwise returns false and the caller must retry from a fresh snapshot.
+     */
+    suspend fun applyRemote(expectedVersion: Long, newState: HisaabState): Boolean = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            if (version != expectedVersion) return@withLock false
+            db.saveFullState(newState)
+            _state.value = newState.copy(
+                khataTrash = _state.value.khataTrash,
+                khataAccountTrash = _state.value.khataAccountTrash
+            )
+            true
+        }
+    }
+
+    /** Ids of everything that the server and this device had in common at the last successful sync, per collection. */
+    suspend fun loadSyncedIds(): Map<String, Set<String>> = withContext(Dispatchers.IO) { db.readSyncedIds() }
+
+    suspend fun saveSyncedIds(ids: Map<String, Set<String>>) = withContext(Dispatchers.IO) { db.replaceSyncedIds(ids) }
+
+    // --- Parties ---
+
+    suspend fun addParty(name: String, currency: String): Result<Unit> {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("پارٹی کا نام درج کریں"))
+        if (_state.value.parties.any { it.name.equals(trimmed, ignoreCase = true) }) {
+            return Result.failure(IllegalArgumentException("یہ پارٹی پہلے سے موجود ہے"))
+        }
+        commit { s ->
+            s.copy(parties = s.parties + Party(name = trimmed, currency = if (currency == "afn") "afn" else "pkr", position = s.parties.size))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun updateParty(oldName: String, newName: String, newCurrency: String): Result<Unit> {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("پارٹی کا نام خالی نہیں ہو سکتا"))
+        if (!oldName.equals(trimmed, ignoreCase = true) && _state.value.parties.any { it.name.equals(trimmed, ignoreCase = true) }) {
+            return Result.failure(IllegalArgumentException("اس نام کی پارٹی پہلے سے موجود ہے"))
+        }
+        commit { s ->
+            val updatedParties = s.parties.map { p ->
+                if (p.name == oldName) p.copy(name = trimmed, currency = if (newCurrency == "afn") "afn" else "pkr") else p
+            }
+            val updatedRows = if (oldName != trimmed) {
+                s.registerEntries.map { r -> if (r.branch == oldName) r.copy(branch = trimmed) else r }
+            } else s.registerEntries
+            s.copy(parties = updatedParties, registerEntries = updatedRows)
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteParty(name: String) {
+        commit { s ->
+            s.copy(
+                parties = s.parties.filterNot { it.name == name },
+                registerEntries = s.registerEntries.map { r -> if (r.branch == name) r.copy(branch = "") else r }
+            )
+        }
+    }
+
+    // --- Register Entries ---
+
+    suspend fun upsertRegisterEntry(entry: RegisterEntry): Result<Unit> = withContext(Dispatchers.IO) {
+        val rawId = entry.id.ifBlank { UUID.randomUUID().toString() }
+        writeMutex.withLock {
+            val current = _state.value
+            val existing = current.registerEntries.find { it.id == rawId }
+            // A locked day stays read-only wherever the change comes from: neither the old nor the new date may be locked
+            val existingDate = existing?.entryDate
+            if (current.settings.lockedDates.any { it == existingDate || it == entry.entryDate }) {
+                return@withLock Result.failure(IllegalArgumentException(LOCKED_DAY_MESSAGE))
+            }
+            val normalized = entry.copy(
+                id = rawId,
+                position = existing?.position ?: current.registerEntries.size,
+                mobile = UrduUtils.normalizeDigits(entry.mobile),
+                balance = UrduUtils.normalizeNumericInput(entry.balance),
+                aed = UrduUtils.normalizeNumericInput(entry.aed),
+                pkr = UrduUtils.normalizeNumericInput(entry.pkr)
+            )
+            db.upsertRegisterRow(normalized)
+            val list = if (existing != null) {
+                current.registerEntries.map { if (it.id == rawId) normalized else it }
+            } else {
+                current.registerEntries + normalized
+            }
+            publish(current.copy(registerEntries = list))
+            Result.success(Unit)
+        }
+    }
+
+    suspend fun deleteRegisterEntry(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val current = _state.value
+            val target = current.registerEntries.find { it.id == id } ?: return@withLock Result.success(Unit)
+            if (target.entryDate in current.settings.lockedDates) {
+                return@withLock Result.failure(IllegalArgumentException(LOCKED_DAY_MESSAGE))
+            }
+            db.deleteRegisterRow(id)
+            publish(current.copy(registerEntries = current.registerEntries.filterNot { it.id == id }))
+            Result.success(Unit)
+        }
+    }
+
+    /** Puts a deleted entry back at its old position. Returns false if the entry is already back. */
+    suspend fun restoreRegisterEntry(index: Int, entry: RegisterEntry): Boolean = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val current = _state.value
+            if (current.registerEntries.any { it.id == entry.id }) return@withLock false
+            val list = current.registerEntries.toMutableList()
+            list.add(index.coerceIn(0, list.size), entry)
+            val updated = current.copy(registerEntries = list)
+            db.saveFullState(updated)
+            publish(updated)
+            true
+        }
+    }
+
+    suspend fun toggleLockDate(isoDate: String) {
+        commitSettings { settings ->
+            val next = settings.lockedDates.toMutableSet()
+            if (!next.add(isoDate)) next.remove(isoDate)
+            settings.copy(lockedDates = next)
+        }
+    }
+
+    // --- Journal Entries & Cash Counts ---
+
+    suspend fun upsertJournalEntry(entry: JournalEntry) = withContext(Dispatchers.IO) {
+        val rawId = entry.id.ifBlank { UUID.randomUUID().toString() }
+        writeMutex.withLock {
+            val current = _state.value
+            val existing = current.journalEntries.find { it.id == rawId }
+            val normalized = entry.copy(
+                id = rawId,
+                position = existing?.position ?: current.journalEntries.size,
+                debit = UrduUtils.normalizeNumericInput(entry.debit),
+                credit = UrduUtils.normalizeNumericInput(entry.credit)
+            )
+            db.upsertJournalRow(normalized)
+            val list = if (existing != null) {
+                current.journalEntries.map { if (it.id == rawId) normalized else it }
+            } else {
+                current.journalEntries + normalized
+            }
+            publish(current.copy(journalEntries = list))
+        }
+    }
+
+    suspend fun deleteJournalEntry(id: String) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val current = _state.value
+            if (current.journalEntries.any { it.id == id }) {
+                db.deleteJournalRow(id)
+                publish(current.copy(journalEntries = current.journalEntries.filterNot { it.id == id }))
+            }
+        }
+    }
+
+    /** Puts a deleted entry back at its old position. Returns false if the entry is already back. */
+    suspend fun restoreJournalEntry(index: Int, entry: JournalEntry): Boolean = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val current = _state.value
+            if (current.journalEntries.any { it.id == entry.id }) return@withLock false
+            val list = current.journalEntries.toMutableList()
+            list.add(index.coerceIn(0, list.size), entry)
+            val updated = current.copy(journalEntries = list)
+            db.saveFullState(updated)
+            publish(updated)
+            true
+        }
+    }
+
+    suspend fun setCashCount(isoDate: String, amount: String) = withContext(Dispatchers.IO) {
+        val norm = UrduUtils.normalizeNumericInput(amount)
+        writeMutex.withLock {
+            db.upsertCashCount(isoDate, norm)
+            val map = _state.value.cashCounts.toMutableMap()
+            if (norm.isBlank()) map.remove(isoDate) else map[isoDate] = norm
+            publish(_state.value.copy(cashCounts = map))
+        }
+    }
+
+    /**
+     * Computes Opening Cash (سابقہ کیش) for a given date following desktop journal.js logic:
+     * Iterates all dates strictly before [isoDate] in chronological order;
+     * if a day has a recorded cashCount, that overrides the closing balance for the next day.
+     */
+    fun computeOpeningCash(state: HisaabState, isoDate: String): Double =
+        CashBalanceTimeline(state).openingCash(isoDate)
+
+    // --- Khata Accounts & Entries ---
+
+    suspend fun upsertKhataAccount(account: KhataAccount): Result<Unit> = withContext(Dispatchers.IO) {
+        val name = account.name.trim()
+        if (name.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("کسٹمر کا نام ضروری ہے"))
+        }
+        writeMutex.withLock {
+            val current = _state.value
+            val existing = if (account.id.isNotBlank()) current.khataAccounts.find { it.id == account.id } else null
+            val isNewAccount = existing == null
+            // Strict uniqueness rule:
+            // - New accounts ALWAYS get the next unused sequential code (YYYY-NNN).
+            // - Existing accounts keep their original unique code (or a verified unique normalized code).
+            val code = if (isNewAccount) {
+                UrduUtils.nextKhataCode(current.khataAccounts.map { it.code })
+            } else {
+                UrduUtils.normalizeDigits(existing.code).trim().uppercase()
+                    .ifBlank { UrduUtils.normalizeDigits(account.code).trim().uppercase() }
+            }
+            if (code.isEmpty()) {
+                return@withLock Result.failure(IllegalArgumentException("کھاتہ کوڈ ضروری ہے"))
+            }
+            val duplicateCode = current.khataAccounts.any {
+                UrduUtils.normalizeDigits(it.code).trim().equals(code, ignoreCase = true) && it.id != account.id
+            }
+            if (duplicateCode) {
+                return@withLock Result.failure(IllegalArgumentException("یہ اکاؤنٹ نمبر پہلے سے موجود ہے — ایک نمبر پر دو کھاتے نہیں بن سکتے"))
+            }
+            val rawId = existing?.id ?: UUID.randomUUID().toString()
+            val normalized = account.copy(
+                id = rawId,
+                position = existing?.position ?: current.khataAccounts.size,
+                code = code,
+                name = name,
+                mobile = UrduUtils.normalizeDigits(account.mobile),
+                currency = if (account.currency == "aed") "aed" else "pkr"
+            )
+            try {
+                db.upsertKhataAccountRow(normalized)
+            } catch (e: android.database.sqlite.SQLiteConstraintException) {
+                return@withLock Result.failure(IllegalArgumentException("یہ اکاؤنٹ نمبر پہلے سے موجود ہے — ایک نمبر پر دو کھاتے نہیں بن سکتے"))
+            }
+            val list = if (existing != null) {
+                current.khataAccounts.map { if (it.id == rawId) normalized else it }
+            } else {
+                current.khataAccounts + normalized
+            }
+            publish(current.copy(khataAccounts = list))
+            Result.success(Unit)
+        }
+    }
+
+    suspend fun deleteKhataAccount(id: String) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val current = _state.value
+            val target = current.khataAccounts.find { it.id == id } ?: return@withLock
+            val targetEntries = current.khataEntries.filter { it.khataId == id }
+            val nowMs = System.currentTimeMillis()
+            val cutoff = nowMs - KHATA_TRASH_RETENTION_MS
+            val trashItem = KhataAccountTrashItem(
+                id = target.id,
+                code = target.code,
+                name = target.name,
+                mobile = target.mobile,
+                address = target.address,
+                currency = target.currency,
+                entries = targetEntries,
+                deletedAtMs = nowMs
+            )
+            db.deleteKhataAccountRow(id)
+            db.insertKhataAccountTrashRow(trashItem)
+            db.purgeExpiredKhataAccountTrash(cutoff)
+            val updatedAccountTrash = listOf(trashItem) + current.khataAccountTrash
+                .filter { it.id != id && it.deletedAtMs >= cutoff }
+            publish(
+                current.copy(
+                    khataAccounts = current.khataAccounts.filterNot { it.id == id },
+                    khataEntries = current.khataEntries.filterNot { it.khataId == id },
+                    khataAccountTrash = updatedAccountTrash
+                )
+            )
+        }
+    }
+
+    suspend fun restoreKhataAccountFromTrash(trashId: String): Result<String> = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val current = _state.value
+            val item = current.khataAccountTrash.find { it.id == trashId }
+                ?: return@withLock Result.failure(IllegalArgumentException("کھاتہ ری سائیکل بن میں نہیں ملا"))
+            if (current.khataAccounts.any { it.id == item.id }) {
+                db.deleteKhataAccountTrashRow(trashId)
+                publish(current.copy(khataAccountTrash = current.khataAccountTrash.filterNot { it.id == trashId }))
+                return@withLock Result.success(item.name)
+            }
+            val normalizedCode = UrduUtils.normalizeDigits(item.code).trim().uppercase()
+            val codeTaken = normalizedCode.isBlank() || current.khataAccounts.any {
+                UrduUtils.normalizeDigits(it.code).trim().equals(normalizedCode, ignoreCase = true)
+            }
+            val finalCode = if (codeTaken) {
+                UrduUtils.nextKhataCode(current.khataAccounts.map { it.code })
+            } else {
+                normalizedCode
+            }
+            val restoredAccount = KhataAccount(
+                id = item.id,
+                position = current.khataAccounts.size,
+                code = finalCode,
+                name = item.name,
+                mobile = item.mobile,
+                address = item.address,
+                currency = if (item.currency == "aed") "aed" else "pkr"
+            )
+            val basePos = current.khataEntries.size
+            val existingEntryIds = current.khataEntries.map { it.id }.toSet()
+            val restoredEntries = item.entries
+                .filterNot { it.id in existingEntryIds }
+                .mapIndexed { idx, e ->
+                    e.copy(
+                        id = e.id.ifBlank { UUID.randomUUID().toString() },
+                        khataId = restoredAccount.id,
+                        position = basePos + idx
+                    )
+                }
+            try {
+                db.restoreKhataAccountTransaction(restoredAccount, restoredEntries, trashId)
+            } catch (e: Exception) {
+                return@withLock Result.failure(IllegalArgumentException(e.message ?: "کھاتہ بحال نہ ہو سکا"))
+            }
+            publish(
+                current.copy(
+                    khataAccounts = current.khataAccounts + restoredAccount,
+                    khataEntries = current.khataEntries + restoredEntries,
+                    khataAccountTrash = current.khataAccountTrash.filterNot { it.id == trashId }
+                )
+            )
+            Result.success(restoredAccount.name)
+        }
+    }
+
+    suspend fun permanentlyDeleteKhataAccountTrash(trashId: String) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            db.deleteKhataAccountTrashRow(trashId)
+            _state.value = _state.value.copy(
+                khataAccountTrash = _state.value.khataAccountTrash.filterNot { it.id == trashId }
+            )
+        }
+    }
+
+    suspend fun emptyKhataAccountTrash() = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            db.clearKhataAccountTrash()
+            _state.value = _state.value.copy(khataAccountTrash = emptyList())
+        }
+    }
+
+    suspend fun upsertKhataEntry(entry: KhataEntry): Result<Unit> = withContext(Dispatchers.IO) {
+        val normDebit = UrduUtils.normalizeNumericInput(entry.debit)
+        val normCredit = UrduUtils.normalizeNumericInput(entry.credit)
+        if (normDebit.isNotBlank() && normCredit.isNotBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("ایک اندراج میں صرف بنام یا جمع درج کریں"))
+        }
+        if (normDebit.isBlank() && normCredit.isBlank() && entry.detail.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("تفصیل یا رقم درج کریں"))
+        }
+        writeMutex.withLock {
+            val current = _state.value
+            val rawId = entry.id.ifBlank { UUID.randomUUID().toString() }
+            val existing = current.khataEntries.find { it.id == rawId }
+            val normalized = entry.copy(
+                id = rawId,
+                position = existing?.position ?: current.khataEntries.size,
+                debit = normDebit,
+                credit = normCredit
+            )
+            db.upsertKhataEntryRow(normalized)
+            val list = if (existing != null) {
+                current.khataEntries.map { if (it.id == rawId) normalized else it }
+            } else {
+                current.khataEntries + normalized
+            }
+            publish(current.copy(khataEntries = list))
+            Result.success(Unit)
+        }
+    }
+
+    suspend fun deleteKhataEntry(id: String) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val current = _state.value
+            val target = current.khataEntries.find { it.id == id } ?: return@withLock
+            val nowMs = System.currentTimeMillis()
+            val cutoff = nowMs - KHATA_TRASH_RETENTION_MS
+            val acc = current.khataAccounts.find { it.id == target.khataId }
+            val trashItem = KhataTrashItem(
+                id = target.id,
+                khataId = target.khataId,
+                khataName = acc?.name.orEmpty(),
+                khataCode = acc?.code.orEmpty(),
+                date = target.date,
+                time = target.time,
+                detail = target.detail,
+                debit = target.debit,
+                credit = target.credit,
+                deletedAtMs = nowMs
+            )
+            db.deleteKhataEntryRow(id)
+            db.insertKhataTrashRow(trashItem)
+            db.purgeExpiredKhataTrash(cutoff)
+            val updatedTrash = listOf(trashItem) + current.khataTrash
+                .filter { it.id != id && it.deletedAtMs >= cutoff }
+            publish(
+                current.copy(
+                    khataEntries = current.khataEntries.filterNot { it.id == id },
+                    khataTrash = updatedTrash
+                )
+            )
+        }
+    }
+
+    /**
+     * Puts a deleted entry back at its old position. Returns false if the entry is already back or its
+     * account was deleted in the meantime.
+     */
+    suspend fun restoreKhataEntry(index: Int, entry: KhataEntry): Boolean = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val current = _state.value
+            if (current.khataEntries.any { it.id == entry.id }) return@withLock false
+            if (current.khataAccounts.none { it.id == entry.khataId }) return@withLock false
+            val list = current.khataEntries.toMutableList()
+            list.add(index.coerceIn(0, list.size), entry)
+            db.deleteKhataTrashRow(entry.id)
+            val updated = current.copy(
+                khataEntries = list,
+                khataTrash = current.khataTrash.filterNot { it.id == entry.id }
+            )
+            db.saveFullState(updated)
+            publish(updated)
+            true
+        }
+    }
+
+    suspend fun restoreKhataFromTrash(trashId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val current = _state.value
+            val item = current.khataTrash.find { it.id == trashId }
+                ?: return@withLock Result.failure(IllegalArgumentException("اندراج ری سائیکل بن میں نہیں ملا"))
+            if (current.khataAccounts.none { it.id == item.khataId }) {
+                return@withLock Result.failure(IllegalArgumentException("اس اندراج کا کھاتہ اب موجود نہیں"))
+            }
+            if (current.khataEntries.any { it.id == item.id }) {
+                db.deleteKhataTrashRow(trashId)
+                publish(current.copy(khataTrash = current.khataTrash.filterNot { it.id == trashId }))
+                return@withLock Result.success(Unit)
+            }
+            val restored = KhataEntry(
+                id = item.id,
+                khataId = item.khataId,
+                position = current.khataEntries.size,
+                date = item.date,
+                time = item.time,
+                detail = item.detail,
+                debit = item.debit,
+                credit = item.credit
+            )
+            db.upsertKhataEntryRow(restored)
+            db.deleteKhataTrashRow(trashId)
+            publish(
+                current.copy(
+                    khataEntries = current.khataEntries + restored,
+                    khataTrash = current.khataTrash.filterNot { it.id == trashId }
+                )
+            )
+            Result.success(Unit)
+        }
+    }
+
+    suspend fun permanentlyDeleteKhataTrash(trashId: String) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            db.deleteKhataTrashRow(trashId)
+            _state.value = _state.value.copy(
+                khataTrash = _state.value.khataTrash.filterNot { it.id == trashId }
+            )
+        }
+    }
+
+    suspend fun emptyKhataTrash(khataId: String? = null) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            db.clearKhataTrash(khataId)
+            _state.value = _state.value.copy(
+                khataTrash = if (khataId.isNullOrBlank()) emptyList()
+                else _state.value.khataTrash.filterNot { it.khataId == khataId }
+            )
+        }
+    }
+
+    // --- Settings & Backup ---
+
+    suspend fun updateTitle(title: String) {
+        val clean = title.trim().ifBlank { "Hisaab Register" }.take(100)
+        commitSettings { it.copy(title = clean) }
+    }
+
+    suspend fun toggleDarkTheme() {
+        commitSettings { it.copy(darkTheme = !it.darkTheme) }
+    }
+
+    suspend fun updateAuditParams(rate: String, fee: String) {
+        commitSettings {
+            it.copy(
+                auditRate = UrduUtils.normalizeNumericInput(rate),
+                auditFee = UrduUtils.normalizeNumericInput(fee)
+            )
+        }
+    }
+
+    suspend fun markBackupCompleted() {
+        val now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
+        commitSettings { it.copy(lastBackupAt = now) }
+    }
+
+    suspend fun restoreState(newState: HisaabState) {
+        commit { newState }
+    }
+
+    companion object {
+        private const val LOCKED_DAY_MESSAGE = "یہ دن لاک ہے — پہلے اسے کھلا کریں"
+        const val KHATA_TRASH_RETENTION_MS = 30L * 24L * 60L * 60L * 1000L // 30 days (1 month)
+    }
+}

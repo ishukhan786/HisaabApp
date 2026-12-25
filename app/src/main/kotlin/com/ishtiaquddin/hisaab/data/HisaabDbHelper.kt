@@ -1,0 +1,804 @@
+package com.ishtiaquddin.hisaab.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
+
+class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+        db.setForeignKeyConstraintsEnabled(true)
+        // High-speed WAL settings (crash-safe under WAL, 2-4x faster writes & cached RAM reads)
+        db.rawQuery("PRAGMA synchronous = NORMAL", null).use { }
+        db.rawQuery("PRAGMA temp_store = MEMORY", null).use { }
+        db.rawQuery("PRAGMA cache_size = -8000", null).use { }
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE app_settings (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                title TEXT NOT NULL,
+                dark_theme INTEGER NOT NULL DEFAULT 0,
+                locked_dates TEXT NOT NULL DEFAULT '[]',
+                audit_rate TEXT NOT NULL DEFAULT '',
+                audit_fee TEXT NOT NULL DEFAULT '10',
+                last_backup_at TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL("INSERT INTO app_settings (id, title) VALUES (1, 'Hisaab Register')")
+
+        db.execSQL(
+            """
+            CREATE TABLE parties (
+                name TEXT PRIMARY KEY,
+                currency TEXT NOT NULL CHECK(currency IN ('pkr', 'afn')),
+                position INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE register_entries (
+                id TEXT PRIMARY KEY,
+                position INTEGER NOT NULL,
+                entry_date TEXT NOT NULL,
+                sender TEXT NOT NULL DEFAULT '',
+                mobile TEXT NOT NULL DEFAULT '',
+                receiver TEXT NOT NULL DEFAULT '',
+                place TEXT NOT NULL DEFAULT '',
+                branch TEXT NOT NULL DEFAULT '',
+                balance TEXT NOT NULL DEFAULT '',
+                aed TEXT NOT NULL DEFAULT '',
+                pkr TEXT NOT NULL DEFAULT '',
+                order_type TEXT NOT NULL DEFAULT '',
+                balance_type TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_register_date_branch ON register_entries(entry_date, branch)")
+
+        db.execSQL(
+            """
+            CREATE TABLE journal_entries (
+                id TEXT PRIMARY KEY,
+                position INTEGER NOT NULL,
+                entry_date TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '',
+                debit TEXT NOT NULL DEFAULT '',
+                credit TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_journal_date ON journal_entries(entry_date)")
+
+        db.execSQL(
+            """
+            CREATE TABLE cash_counts (
+                entry_date TEXT PRIMARY KEY,
+                amount TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE khata_accounts (
+                id TEXT PRIMARY KEY,
+                position INTEGER NOT NULL,
+                code TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                mobile TEXT NOT NULL DEFAULT '',
+                address TEXT NOT NULL DEFAULT '',
+                currency TEXT NOT NULL DEFAULT 'pkr' CHECK(currency IN ('pkr', 'aed'))
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE khata_entries (
+                id TEXT PRIMARY KEY,
+                khata_id TEXT NOT NULL REFERENCES khata_accounts(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                entry_date TEXT NOT NULL,
+                entry_time TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT '',
+                debit TEXT NOT NULL DEFAULT '',
+                credit TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_khata_entries_account ON khata_entries(khata_id, position)")
+
+        createSyncedIdsTable(db)
+        createKhataTrashTable(db)
+        createKhataAccountTrashTable(db)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createSyncedIdsTable(db)
+        if (oldVersion < 3) createKhataTrashTable(db)
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE khata_entries ADD COLUMN entry_time TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE khata_trash ADD COLUMN entry_time TEXT NOT NULL DEFAULT ''") }
+        }
+        if (oldVersion < 5) createKhataAccountTrashTable(db)
+    }
+
+    private fun createKhataAccountTrashTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS khata_account_trash (
+                id TEXT PRIMARY KEY,
+                code TEXT NOT NULL,
+                name TEXT NOT NULL,
+                mobile TEXT NOT NULL DEFAULT '',
+                address TEXT NOT NULL DEFAULT '',
+                currency TEXT NOT NULL DEFAULT 'pkr',
+                entries_json TEXT NOT NULL DEFAULT '[]',
+                deleted_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_khata_account_trash_deleted ON khata_account_trash(deleted_at_ms DESC)")
+    }
+
+    private fun createKhataTrashTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS khata_trash (
+                id TEXT PRIMARY KEY,
+                khata_id TEXT NOT NULL,
+                khata_name TEXT NOT NULL DEFAULT '',
+                khata_code TEXT NOT NULL DEFAULT '',
+                entry_date TEXT NOT NULL,
+                entry_time TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT '',
+                debit TEXT NOT NULL DEFAULT '',
+                credit TEXT NOT NULL DEFAULT '',
+                deleted_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_khata_trash_deleted ON khata_trash(deleted_at_ms DESC)")
+    }
+
+    /** Ids that the server and this device had in common at the last sync (see CloudSyncManager.mergeStates). */
+    private fun createSyncedIdsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE synced_ids (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                PRIMARY KEY (kind, id)
+            )
+            """.trimIndent()
+        )
+    }
+
+    fun readSyncedIds(): Map<String, Set<String>> {
+        val map = mutableMapOf<String, MutableSet<String>>()
+        readableDatabase.rawQuery("SELECT kind, id FROM synced_ids", null).use { c ->
+            while (c.moveToNext()) {
+                map.getOrPut(c.getString(0)) { mutableSetOf() }.add(c.getString(1))
+            }
+        }
+        return map
+    }
+
+    fun replaceSyncedIds(ids: Map<String, Set<String>>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("synced_ids", null, null)
+            ids.forEach { (kind, values) ->
+                values.forEach { id ->
+                    db.insertOrThrow("synced_ids", null, ContentValues().apply {
+                        put("kind", kind)
+                        put("id", id)
+                    })
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun loadState(): HisaabState {
+        val db = readableDatabase
+        val settings = readSettings(db)
+        val parties = readParties(db)
+        val registerEntries = readRegisterEntries(db)
+        val journalEntries = readJournalEntries(db)
+        val cashCounts = readCashCounts(db)
+        val khataAccounts = readKhataAccounts(db)
+        val khataEntries = readKhataEntries(db)
+        val khataTrash = readKhataTrash(db)
+        val khataAccountTrash = readKhataAccountTrash(db)
+        return HisaabState(
+            settings = settings,
+            parties = parties,
+            registerEntries = registerEntries,
+            journalEntries = journalEntries,
+            cashCounts = cashCounts,
+            khataAccounts = khataAccounts,
+            khataEntries = khataEntries,
+            khataTrash = khataTrash,
+            khataAccountTrash = khataAccountTrash
+        )
+    }
+
+    fun saveFullState(state: HisaabState) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            writeSettings(db, state.settings)
+
+            db.delete("parties", null, null)
+            state.parties.forEachIndexed { idx, p ->
+                db.insertOrThrow("parties", null, ContentValues().apply {
+                    put("name", p.name)
+                    put("currency", if (p.currency == "afn") "afn" else "pkr")
+                    put("position", idx)
+                })
+            }
+
+            db.delete("register_entries", null, null)
+            state.registerEntries.forEachIndexed { idx, r ->
+                db.insertOrThrow("register_entries", null, ContentValues().apply {
+                    put("id", r.id)
+                    put("position", idx)
+                    put("entry_date", r.entryDate)
+                    put("sender", r.sender)
+                    put("mobile", r.mobile)
+                    put("receiver", r.receiver)
+                    put("place", r.place)
+                    put("branch", r.branch)
+                    put("balance", r.balance)
+                    put("aed", r.aed)
+                    put("pkr", r.pkr)
+                    put("order_type", r.orderType)
+                    put("balance_type", r.balanceType)
+                })
+            }
+
+            db.delete("journal_entries", null, null)
+            state.journalEntries.forEachIndexed { idx, j ->
+                db.insertOrThrow("journal_entries", null, ContentValues().apply {
+                    put("id", j.id)
+                    put("position", idx)
+                    put("entry_date", j.date)
+                    put("detail", j.detail)
+                    put("debit", j.debit)
+                    put("credit", j.credit)
+                })
+            }
+
+            db.delete("cash_counts", null, null)
+            state.cashCounts.forEach { (date, amount) ->
+                if (amount.isNotBlank()) {
+                    db.insertOrThrow("cash_counts", null, ContentValues().apply {
+                        put("entry_date", date)
+                        put("amount", amount)
+                    })
+                }
+            }
+
+            db.delete("khata_entries", null, null)
+            db.delete("khata_accounts", null, null)
+            state.khataAccounts.forEachIndexed { idx, k ->
+                db.insertOrThrow("khata_accounts", null, ContentValues().apply {
+                    put("id", k.id)
+                    put("position", idx)
+                    put("code", k.code.trim().uppercase())
+                    put("name", k.name.trim())
+                    put("mobile", k.mobile)
+                    put("address", k.address)
+                    put("currency", if (k.currency == "aed") "aed" else "pkr")
+                })
+            }
+            state.khataEntries.forEachIndexed { idx, e ->
+                db.insertOrThrow("khata_entries", null, ContentValues().apply {
+                    put("id", e.id)
+                    put("khata_id", e.khataId)
+                    put("position", idx)
+                    put("entry_date", e.date)
+                    put("entry_time", e.time)
+                    put("detail", e.detail)
+                    put("debit", e.debit)
+                    put("credit", e.credit)
+                })
+            }
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun saveSettingsOnly(settings: AppSettings) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            writeSettings(db, settings)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun upsertRegisterRow(entry: RegisterEntry) {
+        writableDatabase.insertWithOnConflict(
+            "register_entries",
+            null,
+            ContentValues().apply {
+                put("id", entry.id)
+                put("position", entry.position)
+                put("entry_date", entry.entryDate)
+                put("sender", entry.sender)
+                put("mobile", entry.mobile)
+                put("receiver", entry.receiver)
+                put("place", entry.place)
+                put("branch", entry.branch)
+                put("balance", entry.balance)
+                put("aed", entry.aed)
+                put("pkr", entry.pkr)
+                put("order_type", entry.orderType)
+                put("balance_type", entry.balanceType)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun deleteRegisterRow(id: String) {
+        writableDatabase.delete("register_entries", "id = ?", arrayOf(id))
+    }
+
+    fun upsertJournalRow(entry: JournalEntry) {
+        writableDatabase.insertWithOnConflict(
+            "journal_entries",
+            null,
+            ContentValues().apply {
+                put("id", entry.id)
+                put("position", entry.position)
+                put("entry_date", entry.date)
+                put("detail", entry.detail)
+                put("debit", entry.debit)
+                put("credit", entry.credit)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun deleteJournalRow(id: String) {
+        writableDatabase.delete("journal_entries", "id = ?", arrayOf(id))
+    }
+
+    fun upsertKhataAccountRow(account: KhataAccount) {
+        val cv = ContentValues().apply {
+            put("id", account.id)
+            put("position", account.position)
+            put("code", account.code.trim().uppercase())
+            put("name", account.name.trim())
+            put("mobile", account.mobile)
+            put("address", account.address)
+            put("currency", if (account.currency == "aed") "aed" else "pkr")
+        }
+        val db = writableDatabase
+        // Use UPDATE-first instead of CONFLICT_REPLACE so ON DELETE CASCADE never wipes child khata_entries
+        val updated = db.update("khata_accounts", cv, "id = ?", arrayOf(account.id))
+        if (updated == 0) {
+            db.insertOrThrow("khata_accounts", null, cv)
+        }
+    }
+
+    fun deleteKhataAccountRow(id: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("khata_entries", "khata_id = ?", arrayOf(id))
+            db.delete("khata_accounts", "id = ?", arrayOf(id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun upsertKhataEntryRow(entry: KhataEntry) {
+        writableDatabase.insertWithOnConflict(
+            "khata_entries",
+            null,
+            ContentValues().apply {
+                put("id", entry.id)
+                put("khata_id", entry.khataId)
+                put("position", entry.position)
+                put("entry_date", entry.date)
+                put("entry_time", entry.time)
+                put("detail", entry.detail)
+                put("debit", entry.debit)
+                put("credit", entry.credit)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun deleteKhataEntryRow(id: String) {
+        writableDatabase.delete("khata_entries", "id = ?", arrayOf(id))
+    }
+
+    fun insertKhataTrashRow(item: KhataTrashItem) {
+        writableDatabase.insertWithOnConflict(
+            "khata_trash",
+            null,
+            ContentValues().apply {
+                put("id", item.id)
+                put("khata_id", item.khataId)
+                put("khata_name", item.khataName)
+                put("khata_code", item.khataCode)
+                put("entry_date", item.date)
+                put("entry_time", item.time)
+                put("detail", item.detail)
+                put("debit", item.debit)
+                put("credit", item.credit)
+                put("deleted_at_ms", item.deletedAtMs)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun deleteKhataTrashRow(id: String) {
+        writableDatabase.delete("khata_trash", "id = ?", arrayOf(id))
+    }
+
+    fun purgeExpiredKhataTrash(cutoffMs: Long) {
+        writableDatabase.delete("khata_trash", "deleted_at_ms < ?", arrayOf(cutoffMs.toString()))
+    }
+
+    fun clearKhataTrash(khataId: String? = null) {
+        if (khataId.isNullOrBlank()) {
+            writableDatabase.delete("khata_trash", null, null)
+        } else {
+            writableDatabase.delete("khata_trash", "khata_id = ?", arrayOf(khataId))
+        }
+    }
+
+    fun insertKhataAccountTrashRow(item: KhataAccountTrashItem) {
+        val entriesArr = JSONArray().apply {
+            item.entries.forEach { e ->
+                put(
+                    JSONObject().apply {
+                        put("id", e.id)
+                        put("khataId", e.khataId)
+                        put("position", e.position)
+                        put("date", e.date)
+                        put("time", e.time)
+                        put("detail", e.detail)
+                        put("debit", e.debit)
+                        put("credit", e.credit)
+                    }
+                )
+            }
+        }
+        writableDatabase.insertWithOnConflict(
+            "khata_account_trash",
+            null,
+            ContentValues().apply {
+                put("id", item.id)
+                put("code", item.code)
+                put("name", item.name)
+                put("mobile", item.mobile)
+                put("address", item.address)
+                put("currency", if (item.currency == "aed") "aed" else "pkr")
+                put("entries_json", entriesArr.toString())
+                put("deleted_at_ms", item.deletedAtMs)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun deleteKhataAccountTrashRow(id: String) {
+        writableDatabase.delete("khata_account_trash", "id = ?", arrayOf(id))
+    }
+
+    fun purgeExpiredKhataAccountTrash(cutoffMs: Long) {
+        writableDatabase.delete("khata_account_trash", "deleted_at_ms < ?", arrayOf(cutoffMs.toString()))
+    }
+
+    fun clearKhataAccountTrash() {
+        writableDatabase.delete("khata_account_trash", null, null)
+    }
+
+    fun restoreKhataAccountTransaction(account: KhataAccount, entries: List<KhataEntry>, trashId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertOrThrow("khata_accounts", null, ContentValues().apply {
+                put("id", account.id)
+                put("position", account.position)
+                put("code", account.code.trim().uppercase())
+                put("name", account.name.trim())
+                put("mobile", account.mobile)
+                put("address", account.address)
+                put("currency", if (account.currency == "aed") "aed" else "pkr")
+            })
+            entries.forEach { e ->
+                db.insertWithOnConflict(
+                    "khata_entries",
+                    null,
+                    ContentValues().apply {
+                        put("id", e.id)
+                        put("khata_id", e.khataId)
+                        put("position", e.position)
+                        put("entry_date", e.date)
+                        put("entry_time", e.time)
+                        put("detail", e.detail)
+                        put("debit", e.debit)
+                        put("credit", e.credit)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.delete("khata_account_trash", "id = ?", arrayOf(trashId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun upsertCashCount(isoDate: String, amount: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (amount.isBlank()) {
+                db.delete("cash_counts", "entry_date = ?", arrayOf(isoDate))
+            } else {
+                db.insertWithOnConflict(
+                    "cash_counts",
+                    null,
+                    ContentValues().apply {
+                        put("entry_date", isoDate)
+                        put("amount", amount)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun writeSettings(db: SQLiteDatabase, settings: AppSettings) {
+        val lockedJson = JSONArray(settings.lockedDates.toList()).toString()
+        val cv = ContentValues().apply {
+            put("title", settings.title)
+            put("dark_theme", if (settings.darkTheme) 1 else 0)
+            put("locked_dates", lockedJson)
+            put("audit_rate", settings.auditRate)
+            put("audit_fee", settings.auditFee)
+            put("last_backup_at", settings.lastBackupAt)
+        }
+        db.update("app_settings", cv, "id = 1", null)
+    }
+
+    private fun readSettings(db: SQLiteDatabase): AppSettings {
+        db.rawQuery("SELECT title, dark_theme, locked_dates, audit_rate, audit_fee, last_backup_at FROM app_settings WHERE id = 1", null).use { c ->
+            if (!c.moveToFirst()) return AppSettings()
+            val lockedSet = mutableSetOf<String>()
+            runCatching {
+                val arr = JSONArray(c.getString(2))
+                for (i in 0 until arr.length()) lockedSet.add(arr.getString(i))
+            }
+            return AppSettings(
+                title = c.getString(0),
+                darkTheme = c.getInt(1) == 1,
+                lockedDates = lockedSet,
+                auditRate = c.getString(3),
+                auditFee = c.getString(4),
+                lastBackupAt = c.getString(5)
+            )
+        }
+    }
+
+    private fun readParties(db: SQLiteDatabase): List<Party> {
+        val list = mutableListOf<Party>()
+        db.rawQuery("SELECT name, currency, position FROM parties ORDER BY position ASC", null).use { c ->
+            while (c.moveToNext()) {
+                list.add(Party(name = c.getString(0), currency = c.getString(1), position = c.getInt(2)))
+            }
+        }
+        return list
+    }
+
+    private fun readRegisterEntries(db: SQLiteDatabase): List<RegisterEntry> {
+        val list = mutableListOf<RegisterEntry>()
+        db.rawQuery(
+            "SELECT id, position, entry_date, sender, mobile, receiver, place, branch, balance, aed, pkr, order_type, balance_type FROM register_entries ORDER BY position ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    RegisterEntry(
+                        id = c.getString(0),
+                        position = c.getInt(1),
+                        entryDate = c.getString(2),
+                        sender = c.getString(3),
+                        mobile = c.getString(4),
+                        receiver = c.getString(5),
+                        place = c.getString(6),
+                        branch = c.getString(7),
+                        balance = c.getString(8),
+                        aed = c.getString(9),
+                        pkr = c.getString(10),
+                        orderType = c.getString(11),
+                        balanceType = c.getString(12)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readJournalEntries(db: SQLiteDatabase): List<JournalEntry> {
+        val list = mutableListOf<JournalEntry>()
+        db.rawQuery(
+            "SELECT id, position, entry_date, detail, debit, credit FROM journal_entries ORDER BY position ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    JournalEntry(
+                        id = c.getString(0),
+                        position = c.getInt(1),
+                        date = c.getString(2),
+                        detail = c.getString(3),
+                        debit = c.getString(4),
+                        credit = c.getString(5)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readCashCounts(db: SQLiteDatabase): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        db.rawQuery("SELECT entry_date, amount FROM cash_counts", null).use { c ->
+            while (c.moveToNext()) {
+                map[c.getString(0)] = c.getString(1)
+            }
+        }
+        return map
+    }
+
+    private fun readKhataAccounts(db: SQLiteDatabase): List<KhataAccount> {
+        val list = mutableListOf<KhataAccount>()
+        db.rawQuery(
+            "SELECT id, position, code, name, mobile, address, currency FROM khata_accounts ORDER BY position ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    KhataAccount(
+                        id = c.getString(0),
+                        position = c.getInt(1),
+                        code = c.getString(2),
+                        name = c.getString(3),
+                        mobile = c.getString(4),
+                        address = c.getString(5),
+                        currency = c.getString(6)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readKhataEntries(db: SQLiteDatabase): List<KhataEntry> {
+        val list = mutableListOf<KhataEntry>()
+        db.rawQuery(
+            "SELECT id, khata_id, position, entry_date, entry_time, detail, debit, credit FROM khata_entries ORDER BY position ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    KhataEntry(
+                        id = c.getString(0),
+                        khataId = c.getString(1),
+                        position = c.getInt(2),
+                        date = c.getString(3),
+                        time = c.getString(4),
+                        detail = c.getString(5),
+                        debit = c.getString(6),
+                        credit = c.getString(7)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readKhataTrash(db: SQLiteDatabase): List<KhataTrashItem> {
+        val list = mutableListOf<KhataTrashItem>()
+        db.rawQuery(
+            "SELECT id, khata_id, khata_name, khata_code, entry_date, entry_time, detail, debit, credit, deleted_at_ms FROM khata_trash ORDER BY deleted_at_ms DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    KhataTrashItem(
+                        id = c.getString(0),
+                        khataId = c.getString(1),
+                        khataName = c.getString(2),
+                        khataCode = c.getString(3),
+                        date = c.getString(4),
+                        time = c.getString(5),
+                        detail = c.getString(6),
+                        debit = c.getString(7),
+                        credit = c.getString(8),
+                        deletedAtMs = c.getLong(9)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    private fun readKhataAccountTrash(db: SQLiteDatabase): List<KhataAccountTrashItem> {
+        val list = mutableListOf<KhataAccountTrashItem>()
+        db.rawQuery(
+            "SELECT id, code, name, mobile, address, currency, entries_json, deleted_at_ms FROM khata_account_trash ORDER BY deleted_at_ms DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val entries = mutableListOf<KhataEntry>()
+                runCatching {
+                    val arr = JSONArray(c.getString(6))
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        entries.add(
+                            KhataEntry(
+                                id = o.optString("id"),
+                                khataId = o.optString("khataId"),
+                                position = o.optInt("position", i),
+                                date = o.optString("date"),
+                                time = o.optString("time"),
+                                detail = o.optString("detail"),
+                                debit = o.optString("debit"),
+                                credit = o.optString("credit")
+                            )
+                        )
+                    }
+                }
+                list.add(
+                    KhataAccountTrashItem(
+                        id = c.getString(0),
+                        code = c.getString(1),
+                        name = c.getString(2),
+                        mobile = c.getString(3),
+                        address = c.getString(4),
+                        currency = c.getString(5),
+                        entries = entries,
+                        deletedAtMs = c.getLong(7)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    companion object {
+        private const val DB_NAME = "hisaab_mobile.db"
+        private const val DB_VERSION = 5
+    }
+}

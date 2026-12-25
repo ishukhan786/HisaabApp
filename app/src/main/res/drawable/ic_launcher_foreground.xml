@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle inner border frame inside adaptive safe zone -->
+    <path
+        android:pathData="M33,26h42a7,7 0,0 1,7 7v42a7,7 0,0 1,-7 7h-42a7,7 0,0 1,-7 -7v-42a7,7 0,0 1,7 -7z"
+        android:fillColor="#0DFFFFFF"
+        android:strokeColor="#2EFFFFFF"
+        android:strokeWidth="1.2" />
+
+    <!-- Soft drop shadow for H pillars -->
+    <path
+        android:pathData="M42.2,40.8V68.6M67.2,40.8V68.6"
+        android:strokeColor="#38000000"
+        android:strokeWidth="6.2"
+        android:strokeLineCap="round" />
+
+    <!-- Crisp white H monogram pillars -->
+    <path
+        android:pathData="M41.5,39.8V67.8M66.5,39.8V67.8"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="6.0"
+        android:strokeLineCap="round" />
+
+    <!-- Soft shadow under checkmark crossbar -->
+    <path
+        android:pathData="M42.4,55.2L51.8,61.7L67.0,47.5"
+        android:strokeColor="#38000000"
+        android:strokeWidth="5.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Mint-emerald checkmark crossbar (balanced accounts) -->
+    <path
+        android:pathData="M41.7,54.4L51.1,60.9L66.3,46.7"
+        android:strokeColor="#96E7C4"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Warm gold accent dot -->
+    <path
+        android:pathData="M66.5,32.5m-2.3,0a2.3,2.3 0,1 1,4.6 0a2.3,2.3 0,1 1,-4.6 0"
+        android:fillColor="#F3C34F" />
+</vector>

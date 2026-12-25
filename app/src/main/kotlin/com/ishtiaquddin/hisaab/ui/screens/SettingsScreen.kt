@@ -1,0 +1,1189 @@
+package com.ishtiaquddin.hisaab.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.TableView
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import com.ishtiaquddin.hisaab.data.DriveBackupFile
+import com.ishtiaquddin.hisaab.data.HisaabState
+import com.ishtiaquddin.hisaab.ui.HisaabViewModel
+import com.ishtiaquddin.hisaab.ui.LocalIsEnglish
+import com.ishtiaquddin.hisaab.ui.UiFilters
+import com.ishtiaquddin.hisaab.ui.tr
+import com.ishtiaquddin.hisaab.ui.components.HeroGradientCard
+import com.ishtiaquddin.hisaab.ui.components.HeroMetricTile
+import com.ishtiaquddin.hisaab.ui.components.LtrText
+import com.ishtiaquddin.hisaab.ui.components.SectionHeader
+import com.ishtiaquddin.hisaab.ui.theme.HisaabGold
+import com.ishtiaquddin.hisaab.ui.theme.HisaabInk
+import com.ishtiaquddin.hisaab.util.UrduUtils
+
+@Composable
+fun SettingsScreen(
+    state: HisaabState,
+    filters: UiFilters,
+    viewModel: HisaabViewModel
+) {
+    val pendingRestore by viewModel.pendingRestore.collectAsState()
+    val loggedInUsername by viewModel.loggedInUsername.collectAsState()
+    val isAdmin by viewModel.isAdmin.collectAsState()
+    val isEnglish by viewModel.isEnglish.collectAsState()
+    val driveAccount by viewModel.driveAccount.collectAsState()
+    val driveAutoBackup by viewModel.driveAutoBackup.collectAsState()
+    val driveLastBackupAt by viewModel.driveLastBackupAt.collectAsState()
+    val driveBusy by viewModel.driveBusy.collectAsState()
+    val driveBackups by viewModel.driveBackups.collectAsState()
+    val driveConsentIntent by viewModel.driveConsentIntent.collectAsState()
+    var titleInput by remember(state.settings.title) { mutableStateOf(state.settings.title) }
+    var showPartyManager by remember { mutableStateOf(false) }
+    var showChangeAccount by remember { mutableStateOf(false) }
+    var showDriveBackupsSheet by remember { mutableStateOf(false) }
+    var showAdminPanel by remember { mutableStateOf(false) }
+
+    if (isAdmin && showAdminPanel) {
+        AdminPanelScreen(
+            viewModel = viewModel,
+            onBack = { showAdminPanel = false }
+        )
+        return
+    }
+
+    val googleSignInLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.onGoogleDriveSignInResult(result.data)
+    }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            viewModel.loadGoogleDriveBackups()
+        }
+    }
+
+    LaunchedEffect(driveConsentIntent) {
+        val intent = driveConsentIntent
+        if (intent != null) {
+            viewModel.consumeDriveConsentIntent()
+            driveConsentLauncher.launch(intent)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Section 1: Account & Access
+        item {
+            SectionHeader(title = tr("اکاؤنٹ اور رسائی", "Account & Access"))
+        }
+        // 1. Account & Profile Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Person,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LtrText(
+                                    text = loggedInUsername.ifBlank { "User" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isAdmin) HisaabGold else MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    LtrText(
+                                        text = if (isAdmin) "Admin" else "User",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isAdmin) HisaabInk else MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            LtrText(
+                                text = if (isAdmin) "Full Admin Access · Cloud Sync" else "Personal Database · Cloud Sync",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { viewModel.logout() },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = tr("لاگ آؤٹ", "Logout"),
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = tr("لاگ آؤٹ", "Logout"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+                OutlinedButton(
+                    onClick = { showChangeAccount = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ManageAccounts,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isAdmin) tr("یوزر نیم اور پاس ورڈ تبدیل کریں", "Change Username & Password")
+                        else tr("پاس ورڈ تبدیل کریں", "Change Password")
+                    )
+                }
+            }
+        }
+
+        // 1.5 Admin Panel Entry Card (visible only to Admin ID)
+        if (isAdmin) {
+            item {
+                Card(
+                    onClick = { showAdminPanel = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.2.dp, androidx.compose.ui.graphics.Color(0xFF7C3AED).copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(androidx.compose.ui.graphics.Color(0xFF7C3AED).copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.AdminPanelSettings,
+                                    contentDescription = null,
+                                    tint = androidx.compose.ui.graphics.Color(0xFF6D28D9),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = tr("ایڈمن پینل", "Admin Panel"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = tr("یوزرز بنائیں، حذف کریں اور سب کے کھاتے و بیلنس دیکھیں", "Manage users & inspect all customer khatas"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = androidx.compose.ui.graphics.Color(0xFF6D28D9),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Section 2: Database Summary
+        item {
+            SectionHeader(title = tr("ڈیٹا بیس کا خلاصہ", "Database Summary"))
+        }
+        // 2. Database Overview Hero
+        item {
+            HeroGradientCard(compact = true) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        tr("ڈیٹا کا خلاصہ", "Database Overview"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = androidx.compose.ui.graphics.Color.White
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f)
+                    ) {
+                        LtrText(
+                            text = "Offline SQLite",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HeroMetricTile(tr("پارٹیاں", "Parties"), state.parties.size.toString(), Modifier.weight(1f))
+                    HeroMetricTile(tr("رجسٹر", "Register"), state.registerEntries.size.toString(), Modifier.weight(1f), HisaabGold)
+                    HeroMetricTile(tr("روزنامچہ", "Journal"), state.journalEntries.size.toString(), Modifier.weight(1f))
+                    HeroMetricTile(tr("کھاتے", "Ledgers"), state.khataAccounts.size.toString(), Modifier.weight(1f))
+                }
+                if (state.settings.lastBackupAt.isNotBlank()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            tr("آخری بیک اَپ:", "Last Backup:"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f)
+                        )
+                        LtrText(
+                            text = state.settings.lastBackupAt,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = androidx.compose.ui.graphics.Color.White
+                        )
+                    }
+                }
+            }
+        }
+
+        // Section 3: App Preferences
+        item {
+            SectionHeader(title = tr("ایپ کی ترتیبات", "App Preferences"))
+        }
+        // 3. General Settings
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Text(tr("عمومی ترتیبات", "General Settings"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+
+                    // Language Switch (اردو / English)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Column {
+                                Text(tr("زبان (Language)", "Language"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = if (isEnglish) "English (LTR)" else "اردو (RTL)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Surface(
+                                    onClick = { viewModel.setEnglishLanguage(false) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (!isEnglish) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent
+                                ) {
+                                    Text(
+                                        text = "اردو",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (!isEnglish) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                                Surface(
+                                    onClick = { viewModel.setEnglishLanguage(true) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isEnglish) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent
+                                ) {
+                                    Text(
+                                        text = "English",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isEnglish) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Column {
+                                Text(tr("نائٹ موڈ", "Dark Mode"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                LtrText(
+                                    text = if (isEnglish) "Dark Theme" else "Dark Mode",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = state.settings.darkTheme,
+                            onCheckedChange = { viewModel.toggleDarkTheme() }
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = { titleInput = it },
+                        label = { Text(tr("رجسٹر کا عنوان", "Register Title")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.updateTitle(titleInput) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("عنوان محفوظ کریں", "Save Title"))
+                        }
+                        OutlinedButton(
+                            onClick = { showPartyManager = true },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("پارٹیاں (${state.parties.size})", "Parties (${state.parties.size})"))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 4: Cloud Backup
+        item {
+            SectionHeader(title = tr("کلاؤڈ بیک اَپ", "Cloud Backup"))
+        }
+        // 3.5 Google Drive Cloud Backup
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (driveAccount != null) Icons.Default.CloudDone else Icons.Default.Cloud,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                tr("گوگل ڈرائیو بیک اَپ", "Google Drive Backup"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (driveAccount != null) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = if (driveAccount != null) tr("کنیکٹڈ", "Connected") else tr("آف", "Not Linked"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (driveAccount != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    if (driveAccount == null) {
+                        Text(
+                            tr(
+                                "اپنا Gmail اکاؤنٹ لاگ ان کریں تاکہ آپ کے تمام کھاتے، رجسٹر اور روزنامچہ کا بیک اَپ آپ کی اپنی گوگل ڈرائیو (Hisaab App Backups فولڈر) میں محفوظ رہے۔",
+                                "Sign in with your Gmail account to safely back up and restore your ledgers, register & journal directly in your Google Drive (Hisaab App Backups folder)."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = { googleSignInLauncher.launch(viewModel.getGoogleDriveSignInIntent()) },
+                            enabled = !driveBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("گوگل اکاؤنٹ سے لاگ ان کریں", "Sign in with Google"))
+                        }
+                    } else {
+                        val acct = driveAccount!!
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    LtrText(
+                                        text = acct.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    LtrText(
+                                        text = acct.email,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (driveLastBackupAt.isNotBlank()) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = tr("آخری ڈرائیو بیک اَپ:", "Last Drive Backup:"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            LtrText(
+                                                text = driveLastBackupAt,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { viewModel.signOutGoogleDrive() },
+                                    enabled = !driveBusy
+                                ) {
+                                    Text(
+                                        tr("لاگ آؤٹ", "Disconnect"),
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    tr("روزانہ خودکار بیک اَپ", "Daily Auto Backup"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    tr("ہر 24 گھنٹے بعد گوگل ڈرائیو میں خودکار کاپی محفوظ ہوگی", "Automatically saves a fresh copy to Google Drive every 24h"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = driveAutoBackup,
+                                onCheckedChange = { viewModel.setDriveAutoBackup(it) }
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { viewModel.backupToGoogleDriveNow() },
+                                enabled = !driveBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (driveBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("ڈرائیو بیک اَپ", "Backup Now"), maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.restoreLatestFromGoogleDrive() },
+                                enabled = !driveBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("ڈرائیو سے بحال", "Restore"), maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. App Footer
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                LtrText(
+                    text = "Hisaab App v${com.ishtiaquddin.hisaab.BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = tr("آف لائن روزانہ کھاتہ، اندراج رجسٹر اور روزنامچہ", "Offline Daily Register, Cash Journal & Customer Ledger"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    if (showPartyManager) {
+        PartyManagerDialog(
+            parties = state.parties,
+            onAdd = { name, curr, onOk, onErr -> viewModel.addParty(name, curr, onOk, onErr) },
+            onUpdate = { old, new, curr, onErr -> viewModel.updateParty(old, new, curr, onErr) },
+            onDelete = { viewModel.deleteParty(it) },
+            onDismiss = { showPartyManager = false }
+        )
+    }
+
+    if (showDriveBackupsSheet) {
+        DriveBackupsBottomSheet(
+            backups = driveBackups,
+            isLoading = driveBusy,
+            onRefresh = { viewModel.loadGoogleDriveBackups() },
+            onRestore = { file ->
+                showDriveBackupsSheet = false
+                viewModel.restoreFromGoogleDrive(file)
+            },
+            onDelete = { file -> viewModel.deleteGoogleDriveBackup(file) },
+            onDismiss = { showDriveBackupsSheet = false }
+        )
+    }
+
+    if (showChangeAccount) {
+        ChangeAccountBottomSheet(
+            currentUsername = loggedInUsername,
+            allowUsernameChange = isAdmin,
+            onDismiss = { showChangeAccount = false },
+            onSubmit = { currentPass, newUser, newPass, onDone, onErr ->
+                viewModel.changeAccountCredentials(
+                    currentPassword = currentPass,
+                    newUsername = if (isAdmin) newUser else loggedInUsername,
+                    newPassword = newPass,
+                    onSuccess = {
+                        onDone()
+                        showChangeAccount = false
+                    },
+                    onError = onErr
+                )
+            }
+        )
+    }
+
+    pendingRestore?.let { (_, preview) ->
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelRestore() },
+            title = { Text(tr("بیک اَپ بحال کریں؟", "Restore Backup?")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(tr("عنوان: ${preview.title}", "Title: ${preview.title}"), fontWeight = FontWeight.Bold)
+                    Text(tr("تاریخوں کا دورانیہ: ${preview.dateRange}", "Date Range: ${preview.dateRange}"))
+                    HorizontalDivider()
+                    Text(tr("بیک اَپ میں موجود ریکارڈز:", "Records in Backup:"), fontWeight = FontWeight.SemiBold)
+                    Text(tr("• پارٹیاں: ${preview.partyCount} (موجودہ: ${state.parties.size})", "• Parties: ${preview.partyCount} (Current: ${state.parties.size})"))
+                    Text(tr("• رجسٹر اندراجات: ${preview.registerCount} (موجودہ: ${state.registerEntries.size})", "• Register Entries: ${preview.registerCount} (Current: ${state.registerEntries.size})"))
+                    Text(tr("• روزنامچہ اندراجات: ${preview.journalCount} (موجودہ: ${state.journalEntries.size})", "• Journal Entries: ${preview.journalCount} (Current: ${state.journalEntries.size})"))
+                    Text(tr("• کیش کاؤنٹ دن: ${preview.cashCountDays} (موجودہ: ${state.cashCounts.size})", "• Cash Count Days: ${preview.cashCountDays} (Current: ${state.cashCounts.size})"))
+                    Text(tr("• کسٹمر کھاتے: ${preview.khataCount} (موجودہ: ${state.khataAccounts.size})", "• Customer Ledgers: ${preview.khataCount} (Current: ${state.khataAccounts.size})"))
+                    HorizontalDivider()
+                    Text(
+                        tr("نوٹ: بحال کرنے پر موجودہ ڈیٹا اس بیک اَپ سے تبدیل ہو جائے گا۔", "Note: Restoring will replace current data with this backup."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.confirmRestore() }) {
+                    Text(tr("ہاں، بحال کریں", "Yes, Restore"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelRestore() }) {
+                    Text(tr("منسوخ", "Cancel"))
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChangeAccountBottomSheet(
+    currentUsername: String,
+    allowUsernameChange: Boolean = false,
+    onDismiss: () -> Unit,
+    onSubmit: (
+        currentPassword: String,
+        newUsername: String,
+        newPassword: String,
+        onDone: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var currentPassword by remember { mutableStateOf("") }
+    var newUsername by remember(currentUsername) { mutableStateOf(currentUsername) }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showCurrentPass by remember { mutableStateOf(false) }
+    var showNewPass by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.ManageAccounts,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Column {
+                    Text(
+                        text = if (allowUsernameChange) {
+                            tr("یوزر نیم اور پاس ورڈ تبدیل کریں", "Change Username & Password")
+                        } else {
+                            tr("پاس ورڈ تبدیل کریں", "Change Password")
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = tr("موجودہ اکاؤنٹ: ${currentUsername.ifBlank { "User" }}", "Current Account: ${currentUsername.ifBlank { "User" }}"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
+            OutlinedTextField(
+                value = currentPassword,
+                onValueChange = {
+                    currentPassword = it
+                    errorMsg = null
+                },
+                label = { Text(tr("موجودہ پاس ورڈ *", "Current Password *")) },
+                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                trailingIcon = {
+                    IconButton(onClick = { showCurrentPass = !showCurrentPass }) {
+                        Icon(
+                            if (showCurrentPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null
+                        )
+                    }
+                },
+                visualTransformation = if (showCurrentPass) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true,
+                enabled = !isSaving,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (allowUsernameChange) {
+                OutlinedTextField(
+                    value = newUsername,
+                    onValueChange = {
+                        newUsername = it
+                        errorMsg = null
+                    },
+                    label = { Text(tr("نیا یوزر نیم (کم از کم 3 حروف)", "New Username (min 3 chars)")) },
+                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            OutlinedTextField(
+                value = newPassword,
+                onValueChange = {
+                    newPassword = it
+                    errorMsg = null
+                },
+                label = {
+                    Text(
+                        if (allowUsernameChange) tr("نیا پاس ورڈ (اختیاری، کم از کم 4 ہندسے)", "New Password (optional, min 4 digits)")
+                        else tr("نیا پاس ورڈ (کم از کم 4 ہندسے) *", "New Password (min 4 digits) *")
+                    )
+                },
+                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                trailingIcon = {
+                    IconButton(onClick = { showNewPass = !showNewPass }) {
+                        Icon(
+                            if (showNewPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null
+                        )
+                    }
+                },
+                visualTransformation = if (showNewPass) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true,
+                enabled = !isSaving,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (newPassword.isNotBlank()) {
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        confirmPassword = it
+                        errorMsg = null
+                    },
+                    label = { Text(tr("نئے پاس ورڈ کی تصدیق", "Confirm New Password")) },
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                    visualTransformation = if (showNewPass) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    enabled = !isSaving,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (!errorMsg.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = errorMsg.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = !isSaving,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(tr("منسوخ", "Cancel"))
+                }
+                val isEn = LocalIsEnglish.current
+                Button(
+                    onClick = {
+                        val curr = currentPassword.trim()
+                        val user = newUsername.trim()
+                        val pass = newPassword.trim()
+                        val conf = confirmPassword.trim()
+                        when {
+                            curr.isEmpty() -> errorMsg = tr(isEn, "موجودہ پاس ورڈ درج کریں", "Enter current password")
+                            user == currentUsername && pass.isEmpty() ->
+                                errorMsg = tr(isEn, "تبدیلی کے لیے نیا یوزر نیم یا نیا پاس ورڈ درج کریں", "Enter a new username or password")
+                            user.length < 3 ->
+                                errorMsg = tr(isEn, "نیا یوزر نیم کم از کم 3 حروف کا ہونا چاہیے", "Username must be at least 3 characters")
+                            pass.isNotEmpty() && pass.length < 4 ->
+                                errorMsg = tr(isEn, "نیا پاس ورڈ کم از کم 4 ہندسوں/حروف کا ہونا چاہیے", "Password must be at least 4 characters")
+                            pass.isNotEmpty() && pass != conf ->
+                                errorMsg = tr(isEn, "نیا پاس ورڈ اور تصدیقی پاس ورڈ ایک جیسے نہیں ہیں", "Passwords do not match")
+                            else -> {
+                                errorMsg = null
+                                isSaving = true
+                                onSubmit(
+                                    curr,
+                                    user,
+                                    pass,
+                                    { isSaving = false },
+                                    { err ->
+                                        isSaving = false
+                                        errorMsg = err
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    modifier = Modifier.weight(1.4f)
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(tr("محفوظ کریں", "Save"))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DriveBackupsBottomSheet(
+    backups: List<DriveBackupFile>,
+    isLoading: Boolean,
+    onRefresh: () -> Unit,
+    onRestore: (DriveBackupFile) -> Unit,
+    onDelete: (DriveBackupFile) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        tr("گوگل ڈرائیو بیک اَپس", "Google Drive Backups"),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        tr("بحال کرنے کے لیے کوئی بیک اَپ منتخب کریں", "Select a backup to preview and restore"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onRefresh, enabled = !isLoading) {
+                    Icon(Icons.Default.Refresh, contentDescription = tr("ریفریش", "Refresh"))
+                }
+            }
+
+            if (isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
+            } else if (backups.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = tr(
+                            "گوگل ڈرائیو میں ابھی کوئی بیک اَپ موجود نہیں۔ پہلے 'ڈرائیو بیک اَپ' بٹن دبائیں۔",
+                            "No backups found in Google Drive yet. Tap 'Backup Now' first."
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    backups.forEach { file ->
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    LtrText(
+                                        text = file.formattedDate(),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    LtrText(
+                                        text = "${file.name} · ${file.formattedSize()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onRestore(file) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(tr("بحال", "Restore"), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    IconButton(onClick = { onDelete(file) }) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = tr("حذف", "Delete"),
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1106 @@
+package com.ishtiaquddin.hisaab.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.ishtiaquddin.hisaab.data.AdminUserSummary
+import com.ishtiaquddin.hisaab.data.AppSettings
+import com.ishtiaquddin.hisaab.data.BackupManager
+import com.ishtiaquddin.hisaab.data.BackupPreview
+import com.ishtiaquddin.hisaab.data.CloudSyncManager
+import com.ishtiaquddin.hisaab.data.DailySummaryRow
+import com.ishtiaquddin.hisaab.data.DriveAccountInfo
+import com.ishtiaquddin.hisaab.data.DriveBackupFile
+import com.ishtiaquddin.hisaab.data.DriveRecoverableAuthException
+import com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager
+import com.ishtiaquddin.hisaab.data.HisaabRepository
+import com.ishtiaquddin.hisaab.data.HisaabState
+import com.ishtiaquddin.hisaab.data.JournalEntry
+import com.ishtiaquddin.hisaab.data.KhataAccount
+import com.ishtiaquddin.hisaab.data.KhataEntry
+import com.ishtiaquddin.hisaab.data.RegisterEntry
+import com.ishtiaquddin.hisaab.util.UrduUtils
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+enum class MainTab { REGISTER, JOURNAL, KHATA, ADMIN, SETTINGS }
+enum class DateFilterMode { DAY, RANGE, ALL }
+enum class KhataFilterTab { ALL, RECEIVABLES, PAYABLES, OVERDUE }
+
+data class UiFilters(
+    val activeTab: MainTab = MainTab.REGISTER,
+    val registerDate: String = UrduUtils.todayIso(),
+    val dateFilterMode: DateFilterMode = DateFilterMode.DAY,
+    val rangeFrom: String = UrduUtils.todayIso(),
+    val rangeTo: String = UrduUtils.todayIso(),
+    val registerSearch: String = "",
+    val selectedParty: String? = null, // null = تمام پارٹیاں
+    val journalDate: String = UrduUtils.todayIso(),
+    val selectedKhataId: String? = null,
+    val khataSearch: String = "",
+    val khataFilterTab: KhataFilterTab = KhataFilterTab.ALL
+)
+
+class HisaabViewModel(application: Application) : AndroidViewModel(application) {
+
+    val repository = HisaabRepository(application)
+    private val cloudSync = CloudSyncManager(application)
+    private val driveBackup = GoogleDriveBackupManager(application)
+    val state: StateFlow<HisaabState> = repository.state
+
+    private val _filters = MutableStateFlow(UiFilters())
+    val filters: StateFlow<UiFilters> = _filters.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _pendingRestore = MutableStateFlow<Pair<HisaabState, BackupPreview>?>(null)
+    val pendingRestore: StateFlow<Pair<HisaabState, BackupPreview>?> = _pendingRestore.asStateFlow()
+
+    private val uiPrefs = application.getSharedPreferences("hisaab_ui_prefs", android.content.Context.MODE_PRIVATE)
+    private val _isEnglish = MutableStateFlow(uiPrefs.getBoolean("is_english", false))
+    val isEnglish: StateFlow<Boolean> = _isEnglish.asStateFlow()
+
+    fun setEnglishLanguage(english: Boolean) {
+        _isEnglish.value = english
+        uiPrefs.edit().putBoolean("is_english", english).apply()
+    }
+
+    fun toggleLanguage() {
+        setEnglishLanguage(!_isEnglish.value)
+    }
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _isLoggedIn = MutableStateFlow(cloudSync.isLoggedIn)
+    val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
+
+    private val _isAdmin = MutableStateFlow(cloudSync.isAdmin)
+    val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
+
+    private val _loggedInUsername = MutableStateFlow(cloudSync.loggedInUsername)
+    val loggedInUsername: StateFlow<String> = _loggedInUsername.asStateFlow()
+
+    private val _adminUsers = MutableStateFlow<List<AdminUserSummary>>(emptyList())
+    val adminUsers: StateFlow<List<AdminUserSummary>> = _adminUsers.asStateFlow()
+
+    private val _adminLoading = MutableStateFlow(false)
+    val adminLoading: StateFlow<Boolean> = _adminLoading.asStateFlow()
+
+    private val _inspectedUser = MutableStateFlow<Pair<String, HisaabState?>?>(null)
+    val inspectedUser: StateFlow<Pair<String, HisaabState?>?> = _inspectedUser.asStateFlow()
+
+    private val _isLoggingIn = MutableStateFlow(false)
+    val isLoggingIn: StateFlow<Boolean> = _isLoggingIn.asStateFlow()
+
+    private val _loginError = MutableStateFlow<String?>(null)
+    val loginError: StateFlow<String?> = _loginError.asStateFlow()
+
+    // --- Google Drive Backup State ---
+    private val _driveAccount = MutableStateFlow(driveBackup.getSignedInAccount())
+    val driveAccount: StateFlow<DriveAccountInfo?> = _driveAccount.asStateFlow()
+
+    private val _driveAutoBackup = MutableStateFlow(driveBackup.autoBackupEnabled)
+    val driveAutoBackup: StateFlow<Boolean> = _driveAutoBackup.asStateFlow()
+
+    private val _driveLastBackupAt = MutableStateFlow(driveBackup.lastDriveBackupAt)
+    val driveLastBackupAt: StateFlow<String> = _driveLastBackupAt.asStateFlow()
+
+    private val _driveBusy = MutableStateFlow(false)
+    val driveBusy: StateFlow<Boolean> = _driveBusy.asStateFlow()
+
+    private val _driveBackups = MutableStateFlow<List<DriveBackupFile>>(emptyList())
+    val driveBackups: StateFlow<List<DriveBackupFile>> = _driveBackups.asStateFlow()
+
+    private val _driveConsentIntent = MutableStateFlow<Intent?>(null)
+    val driveConsentIntent: StateFlow<Intent?> = _driveConsentIntent.asStateFlow()
+
+    private var autoPushJob: Job? = null
+    private var pollJob: Job? = null
+    private var cashCountJob: Job? = null
+
+    // Deleted entries that can still be brought back from their snackbar, by entry id
+    private val pendingRegisterUndos = mutableMapOf<String, Pair<Int, RegisterEntry>>()
+    private val pendingJournalUndos = mutableMapOf<String, Pair<Int, JournalEntry>>()
+    private val pendingKhataUndos = mutableMapOf<String, Pair<Int, KhataEntry>>()
+
+    // False while the app is in the background; the sync loop waits on it instead of polling
+    private val inForeground = MutableStateFlow(false)
+
+    init {
+        launchSafely {
+            repository.load()
+            if (_isLoggedIn.value && cloudSync.isEnabled) {
+                startBackgroundSyncLoop()
+            }
+        }
+    }
+
+    /** Runs [block] on the main thread; a failure is reported with [errorPrefix] instead of crashing the app. */
+    private fun launchSafely(errorPrefix: String = "خرابی", block: suspend () -> Unit): Job = viewModelScope.launch {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            showMessage("$errorPrefix: ${e.message ?: "نامعلوم خرابی"}")
+        }
+    }
+
+    private fun startBackgroundSyncLoop() {
+        if (!cloudSync.isEnabled) return
+        pollJob?.cancel()
+        pollJob = viewModelScope.launch {
+            var intervalMs = SYNC_INTERVAL_MS
+            while (isActive) {
+                inForeground.first { it }
+                val reachedServer = cloudSync.syncNow(repository)
+                // Retry slower and slower while the server is unreachable, normally once it answers again
+                intervalMs = if (reachedServer) SYNC_INTERVAL_MS else (intervalMs * 2).coerceAtMost(SYNC_MAX_BACKOFF_MS)
+                // Wait for the next poll, or wake early when the app leaves and comes back to the foreground
+                withTimeoutOrNull(intervalMs) {
+                    inForeground.first { !it }
+                    inForeground.first { it }
+                }
+            }
+        }
+    }
+
+    /** Called from the activity's onStart/onStop. */
+    fun onAppForeground(foreground: Boolean) {
+        inForeground.value = foreground
+        if (foreground) {
+            maybeRunAutoDriveBackup()
+        }
+    }
+
+    fun login(username: String, password: String) {
+        if (_isLoggingIn.value) return
+        _loginError.value = null
+        launchSafely {
+            _isLoggingIn.value = true
+            try {
+                cloudSync.loginWithCredentials(username, password).fold(
+                    onSuccess = { confirmedUser ->
+                        _isLoggedIn.value = true
+                        _isAdmin.value = cloudSync.isAdmin
+                        _loggedInUsername.value = confirmedUser
+                        _loginError.value = null
+                        if (cloudSync.isEnabled) {
+                            startBackgroundSyncLoop()
+                        }
+                    },
+                    onFailure = { err ->
+                        _loginError.value = err.message ?: "لاگ ان ناکام"
+                    }
+                )
+            } finally {
+                _isLoggingIn.value = false
+            }
+        }
+    }
+
+    fun register(username: String, password: String) {
+        if (_isLoggingIn.value) return
+        _loginError.value = null
+        launchSafely {
+            _isLoggingIn.value = true
+            try {
+                cloudSync.registerWithCredentials(username, password).fold(
+                    onSuccess = { createdUser ->
+                        repository.emptyKhataTrash(null)
+                        repository.emptyKhataAccountTrash()
+                        repository.restoreState(emptyLedger(state.value.settings))
+                        _isLoggedIn.value = true
+                        _isAdmin.value = false
+                        _loggedInUsername.value = createdUser
+                        _loginError.value = null
+                        if (cloudSync.isEnabled) {
+                            startBackgroundSyncLoop()
+                        }
+                    },
+                    onFailure = { err ->
+                        _loginError.value = err.message ?: "Registration failed."
+                    }
+                )
+            } finally {
+                _isLoggingIn.value = false
+            }
+        }
+    }
+
+    /** An empty ledger that keeps the settings belonging to this device rather than to the account. */
+    private fun emptyLedger(keep: AppSettings) =
+        HisaabState(settings = keep.copy(title = AppSettings().title, lockedDates = emptySet(), lastBackupAt = ""))
+
+    fun logout() {
+        pollJob?.cancel()
+        autoPushJob?.cancel()
+        cashCountJob?.cancel()
+        cloudSync.logout()
+        val deviceSettings = state.value.settings
+        launchSafely {
+            repository.emptyKhataTrash(null)
+            repository.emptyKhataAccountTrash()
+            repository.restoreState(emptyLedger(deviceSettings))
+        }
+        pendingRegisterUndos.clear()
+        pendingJournalUndos.clear()
+        pendingKhataUndos.clear()
+        _isLoggedIn.value = false
+        _isAdmin.value = false
+        _loggedInUsername.value = ""
+        _adminUsers.value = emptyList()
+        _inspectedUser.value = null
+        _loginError.value = null
+    }
+
+    fun loadAdminUsers() {
+        launchSafely {
+            _adminLoading.value = true
+            try {
+                cloudSync.fetchAdminUsers().fold(
+                    onSuccess = { _adminUsers.value = it },
+                    onFailure = { showMessage("یوزرز لوڈ نہ ہو سکے: ${it.message}") }
+                )
+            } finally {
+                _adminLoading.value = false
+            }
+        }
+    }
+
+    fun createAdminUser(username: String, password: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        launchSafely {
+            _adminLoading.value = true
+            try {
+                cloudSync.createAdminUser(username, password).fold(
+                    onSuccess = { created ->
+                        showMessage("نیا یوزر «$created» بن گیا")
+                        onSuccess()
+                        loadAdminUsers()
+                    },
+                    onFailure = { err -> onError(err.message ?: "خرابی") }
+                )
+            } finally {
+                _adminLoading.value = false
+            }
+        }
+    }
+
+    fun inspectUserData(username: String) {
+        launchSafely {
+            _adminLoading.value = true
+            try {
+                cloudSync.fetchAdminUserState(username).fold(
+                    onSuccess = { st -> _inspectedUser.value = username to st },
+                    onFailure = { err -> showMessage("ڈیٹا لوڈ نہ ہو سکا: ${err.message}") }
+                )
+            } finally {
+                _adminLoading.value = false
+            }
+        }
+    }
+
+    fun closeInspectedUser() {
+        _inspectedUser.value = null
+    }
+
+    fun updateAdminUserCredentials(
+        targetUsername: String,
+        newUsername: String,
+        newPassword: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        launchSafely {
+            _adminLoading.value = true
+            try {
+                cloudSync.updateAdminUserCredentials(targetUsername, newUsername, newPassword).fold(
+                    onSuccess = { updatedUser ->
+                        showMessage(
+                            msg(
+                                "✓ یوزر «$updatedUser» کا یوزر نیم / پاس ورڈ اپ ڈیٹ ہو گیا",
+                                "✓ Updated credentials for \"$updatedUser\""
+                            )
+                        )
+                        onSuccess()
+                        loadAdminUsers()
+                    },
+                    onFailure = { err ->
+                        onError(err.message ?: msg("اپ ڈیٹ ناکام", "Update failed"))
+                    }
+                )
+            } finally {
+                _adminLoading.value = false
+            }
+        }
+    }
+
+    fun deleteAdminUser(username: String) {
+        launchSafely {
+            _adminLoading.value = true
+            try {
+                cloudSync.deleteAdminUser(username).fold(
+                    onSuccess = {
+                        if (_inspectedUser.value?.first?.equals(username, ignoreCase = true) == true) {
+                            _inspectedUser.value = null
+                        }
+                        showMessage("یوزر «$username» حذف ہو گیا")
+                        loadAdminUsers()
+                    },
+                    onFailure = { err -> showMessage("یوزر حذف نہ ہو سکا: ${err.message}") }
+                )
+            } finally {
+                _adminLoading.value = false
+            }
+        }
+    }
+
+    fun changeAccountCredentials(
+        currentPassword: String,
+        newUsername: String,
+        newPassword: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            cloudSync.changeCredentials(currentPassword, newUsername, newPassword).fold(
+                onSuccess = { updatedUser ->
+                    _loggedInUsername.value = updatedUser
+                    showMessage(msg("✓ اکاؤنٹ (یوزر نیم / پاس ورڈ) کامیابی سے تبدیل ہو گیا", "✓ Account credentials updated successfully"))
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    onError(err.message ?: "خرابی")
+                }
+            )
+        }
+    }
+
+    private fun scheduleAutoPush() {
+        if (!cloudSync.isEnabled) return
+        cloudSync.markDirty()
+        autoPushJob?.cancel()
+        autoPushJob = viewModelScope.launch {
+            delay(450)
+            cloudSync.syncNow(repository)
+        }
+    }
+
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    private fun msg(ur: String, en: String): String = if (_isEnglish.value) en else ur
+
+    fun showMessage(msg: String) {
+        _snackbarMessage.value = msg
+    }
+
+    // --- Navigation & Filters ---
+
+    fun selectTab(tab: MainTab) = _filters.update { it.copy(activeTab = tab) }
+
+    fun setRegisterDate(iso: String) {
+        if (UrduUtils.isValidIsoDate(iso)) {
+            _filters.update { it.copy(registerDate = iso, dateFilterMode = DateFilterMode.DAY) }
+        }
+    }
+
+    fun shiftRegisterDate(delta: Long) = _filters.update {
+        it.copy(registerDate = UrduUtils.shiftDate(it.registerDate, delta), dateFilterMode = DateFilterMode.DAY)
+    }
+
+    fun setDateFilterMode(mode: DateFilterMode) = _filters.update { it.copy(dateFilterMode = mode) }
+
+    fun setDateRange(from: String, to: String) = _filters.update {
+        it.copy(rangeFrom = from, rangeTo = to, dateFilterMode = DateFilterMode.RANGE)
+    }
+
+    fun setRegisterSearch(q: String) = _filters.update { it.copy(registerSearch = q) }
+
+    fun selectParty(partyName: String?) = _filters.update { it.copy(selectedParty = partyName) }
+
+    fun setJournalDate(iso: String) {
+        if (UrduUtils.isValidIsoDate(iso)) _filters.update { it.copy(journalDate = iso) }
+    }
+
+    fun shiftJournalDate(delta: Long) = _filters.update {
+        it.copy(journalDate = UrduUtils.shiftDate(it.journalDate, delta))
+    }
+
+    fun openKhata(khataId: String?) = _filters.update { it.copy(selectedKhataId = khataId) }
+    fun setKhataSearch(q: String) = _filters.update { it.copy(khataSearch = q) }
+    fun setKhataFilterTab(tab: KhataFilterTab) = _filters.update { it.copy(khataFilterTab = tab) }
+
+    // --- Register helpers ---
+
+    fun filteredRegisterEntries(s: HisaabState, f: UiFilters): List<RegisterEntry> {
+        val activeParty = f.selectedParty?.takeIf { name -> s.parties.any { it.name == name } }
+            ?: s.parties.firstOrNull()?.name
+            ?: return emptyList()
+        val q = f.registerSearch.trim().lowercase()
+        return s.registerEntries.filter { r ->
+            val partyOk = r.branch == activeParty
+            val dateOk = when (f.dateFilterMode) {
+                DateFilterMode.ALL -> true
+                DateFilterMode.DAY -> r.entryDate == f.registerDate
+                DateFilterMode.RANGE -> r.entryDate >= f.rangeFrom && r.entryDate <= f.rangeTo
+            }
+            val searchOk = q.isEmpty() ||
+                r.sender.lowercase().contains(q) ||
+                r.receiver.lowercase().contains(q) ||
+                r.mobile.lowercase().contains(q) ||
+                r.place.lowercase().contains(q) ||
+                r.branch.lowercase().contains(q)
+            partyOk && dateOk && searchOk
+        }
+    }
+
+    fun activeCurrencyCode(s: HisaabState, selectedParty: String?): String {
+        val activeParty = selectedParty?.takeIf { name -> s.parties.any { it.name == name } }
+            ?: s.parties.firstOrNull()?.name
+            ?: return "pkr"
+        return s.parties.find { it.name == activeParty }?.currency ?: "pkr"
+    }
+
+    fun computeDailySummary(s: HisaabState, selectedParty: String?): List<DailySummaryRow> {
+        val activeParty = selectedParty?.takeIf { name -> s.parties.any { it.name == name } }
+            ?: s.parties.firstOrNull()?.name
+            ?: return emptyList()
+        val list = s.registerEntries.filter { it.branch == activeParty }
+        return list.groupBy { it.entryDate }
+            .entries
+            .sortedByDescending { it.key }
+            .map { (date, rows) ->
+                DailySummaryRow(
+                    date = date,
+                    count = rows.size,
+                    totalBalance = rows.sumOf { UrduUtils.parseAmount(it.balance) },
+                    totalAed = rows.sumOf { UrduUtils.parseAmount(it.aed) },
+                    totalPkr = rows.sumOf { UrduUtils.parseAmount(it.pkr) }
+                )
+            }
+    }
+
+    // --- Mutations ---
+
+    fun addParty(name: String, currency: String, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+        launchSafely {
+            repository.addParty(name, currency).fold(
+                onSuccess = {
+                    val trimmed = name.trim()
+                    _filters.update { it.copy(selectedParty = trimmed) }
+                    showMessage(msg("پارٹی «$trimmed» شامل کر دی گئی", "Party \"$trimmed\" added"))
+                    onSuccess()
+                    scheduleAutoPush()
+                },
+                onFailure = { onError(it.message ?: "خرابی") }
+            )
+        }
+    }
+
+    fun updateParty(oldName: String, newName: String, currency: String, onError: (String) -> Unit = {}) {
+        launchSafely {
+            repository.updateParty(oldName, newName, currency).fold(
+                onSuccess = {
+                    if (_filters.value.selectedParty == oldName) {
+                        _filters.update { it.copy(selectedParty = newName.trim()) }
+                    }
+                    showMessage(msg("پارٹی اپ ڈیٹ ہو گئی", "Party updated"))
+                    scheduleAutoPush()
+                },
+                onFailure = { onError(it.message ?: "خرابی") }
+            )
+        }
+    }
+
+    fun deleteParty(name: String) {
+        launchSafely {
+            repository.deleteParty(name)
+            if (_filters.value.selectedParty == name) {
+                val fallback = state.value.parties.firstOrNull()?.name
+                _filters.update { it.copy(selectedParty = fallback) }
+            }
+            showMessage(msg("پارٹی حذف کر دی گئی", "Party deleted"))
+            scheduleAutoPush()
+        }
+    }
+
+    fun saveRegisterEntry(entry: RegisterEntry, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+        launchSafely {
+            repository.upsertRegisterEntry(entry).fold(
+                onSuccess = {
+                    onSuccess()
+                    scheduleAutoPush()
+                },
+                onFailure = { onError(it.message ?: "خرابی") }
+            )
+        }
+    }
+
+    fun deleteRegisterEntry(id: String) {
+        val list = state.value.registerEntries
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx >= 0) pendingRegisterUndos[id] = idx to list[idx]
+        launchSafely {
+            repository.deleteRegisterEntry(id).fold(
+                onSuccess = { scheduleAutoPush() },
+                onFailure = {
+                    pendingRegisterUndos.remove(id)
+                    showMessage(it.message ?: "خرابی")
+                }
+            )
+        }
+    }
+
+    /** Brings back the entry deleted under [id], if its snackbar undo was tapped in time. */
+    fun undoRegisterDelete(id: String) {
+        val (index, entry) = pendingRegisterUndos.remove(id) ?: return
+        launchSafely {
+            if (repository.restoreRegisterEntry(index, entry)) {
+                showMessage(msg("حذف شدہ اندراج واپس آ گیا", "Deleted entry restored"))
+                scheduleAutoPush()
+            }
+        }
+    }
+
+    /** Called when the undo snackbar for [id] goes away untouched. */
+    fun discardRegisterUndo(id: String) {
+        pendingRegisterUndos.remove(id)
+    }
+
+    fun toggleLockDate(isoDate: String) {
+        launchSafely {
+            repository.toggleLockDate(isoDate)
+            scheduleAutoPush()
+        }
+    }
+
+    fun saveJournalEntry(entry: JournalEntry) {
+        launchSafely {
+            repository.upsertJournalEntry(entry)
+            scheduleAutoPush()
+        }
+    }
+
+    fun deleteJournalEntry(id: String) {
+        val list = state.value.journalEntries
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx >= 0) pendingJournalUndos[id] = idx to list[idx]
+        launchSafely {
+            repository.deleteJournalEntry(id)
+            scheduleAutoPush()
+        }
+    }
+
+    fun undoJournalDelete(id: String) {
+        val (index, entry) = pendingJournalUndos.remove(id) ?: return
+        launchSafely {
+            if (repository.restoreJournalEntry(index, entry)) {
+                showMessage(msg("روزنامچہ اندراج واپس آ گیا", "Journal entry restored"))
+                scheduleAutoPush()
+            }
+        }
+    }
+
+    fun discardJournalUndo(id: String) {
+        pendingJournalUndos.remove(id)
+    }
+
+    fun setCashCount(isoDate: String, amount: String) {
+        // Typed one character at a time: write (and push) once the user pauses rather than on every keystroke
+        cashCountJob?.cancel()
+        cashCountJob = launchSafely {
+            delay(CASH_COUNT_DEBOUNCE_MS)
+            repository.setCashCount(isoDate, amount)
+            scheduleAutoPush()
+        }
+    }
+
+    fun saveKhataAccount(account: KhataAccount, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+        launchSafely {
+            repository.upsertKhataAccount(account).fold(
+                onSuccess = {
+                    onSuccess()
+                    scheduleAutoPush()
+                },
+                onFailure = { onError(it.message ?: "خرابی") }
+            )
+        }
+    }
+
+    fun deleteKhataAccount(id: String) {
+        launchSafely {
+            repository.deleteKhataAccount(id)
+            if (_filters.value.selectedKhataId == id) {
+                _filters.update { it.copy(selectedKhataId = null) }
+            }
+            showMessage(
+                msg(
+                    "کھاتہ ری سائیکل بن میں منتقل ہو گیا (30 دن تک محفوظ)",
+                    "Account moved to Recycle Bin (kept for 30 days)"
+                )
+            )
+            scheduleAutoPush()
+        }
+    }
+
+    fun restoreKhataAccountFromTrash(trashId: String) {
+        launchSafely {
+            repository.restoreKhataAccountFromTrash(trashId).fold(
+                onSuccess = { name ->
+                    showMessage(
+                        msg(
+                            "کھاتہ «$name» بحال ہو گیا",
+                            "Account \"$name\" restored"
+                        )
+                    )
+                    scheduleAutoPush()
+                },
+                onFailure = { err ->
+                    showMessage(err.message ?: msg("بحالی ناکام", "Restore failed"))
+                }
+            )
+        }
+    }
+
+    fun permanentlyDeleteKhataAccountTrash(trashId: String) {
+        launchSafely {
+            repository.permanentlyDeleteKhataAccountTrash(trashId)
+        }
+    }
+
+    fun emptyKhataAccountTrash() {
+        launchSafely {
+            repository.emptyKhataAccountTrash()
+            showMessage(
+                msg(
+                    "حذف شدہ کھاتوں کا ری سائیکل بن خالی کر دیا گیا",
+                    "Deleted accounts Recycle Bin emptied"
+                )
+            )
+        }
+    }
+
+    fun saveKhataEntry(entry: KhataEntry, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+        launchSafely {
+            repository.upsertKhataEntry(entry).fold(
+                onSuccess = {
+                    onSuccess()
+                    scheduleAutoPush()
+                },
+                onFailure = { onError(it.message ?: "خرابی") }
+            )
+        }
+    }
+
+    fun deleteKhataEntry(id: String) {
+        val list = state.value.khataEntries
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx >= 0) pendingKhataUndos[id] = idx to list[idx]
+        launchSafely {
+            repository.deleteKhataEntry(id)
+            scheduleAutoPush()
+        }
+    }
+
+    fun undoKhataDelete(id: String) {
+        val (index, entry) = pendingKhataUndos.remove(id) ?: return
+        launchSafely {
+            if (repository.restoreKhataEntry(index, entry)) {
+                showMessage(msg("کھاتہ اندراج واپس آ گیا", "Khata entry restored"))
+                scheduleAutoPush()
+            }
+        }
+    }
+
+    fun discardKhataUndo(id: String) {
+        pendingKhataUndos.remove(id)
+    }
+
+    fun restoreKhataFromTrash(trashId: String) {
+        launchSafely {
+            repository.restoreKhataFromTrash(trashId).fold(
+                onSuccess = {
+                    showMessage(
+                        if (_isEnglish.value) "Entry restored from Recycle Bin"
+                        else "اندراج ری سائیکل بن سے بحال ہو گیا"
+                    )
+                    scheduleAutoPush()
+                },
+                onFailure = { err ->
+                    showMessage(err.message ?: "Restore failed")
+                }
+            )
+        }
+    }
+
+    fun permanentlyDeleteKhataTrash(trashId: String) {
+        launchSafely {
+            repository.permanentlyDeleteKhataTrash(trashId)
+        }
+    }
+
+    fun emptyKhataTrash(khataId: String? = null) {
+        launchSafely {
+            repository.emptyKhataTrash(khataId)
+            showMessage(
+                if (_isEnglish.value) "Recycle Bin emptied"
+                else "ری سائیکل بن خالی کر دیا گیا"
+            )
+        }
+    }
+
+    fun updateTitle(title: String) {
+        launchSafely {
+            repository.updateTitle(title)
+            showMessage(msg("رجسٹر کا عنوان محفوظ ہو گیا", "Register title saved"))
+            scheduleAutoPush()
+        }
+    }
+
+    fun toggleDarkTheme() {
+        launchSafely { repository.toggleDarkTheme() }
+    }
+
+    fun updateAuditParams(rate: String, fee: String) {
+        launchSafely { repository.updateAuditParams(rate, fee) }
+    }
+
+    // --- Backup & Restore ---
+
+    fun exportBackupJson(uri: Uri) {
+        launchSafely("بیک اَپ محفوظ کرنے میں خرابی") {
+            withContext(Dispatchers.IO) {
+                val json = BackupManager.exportToDesktopV4Json(state.value, _filters.value.registerDate)
+                writeTextTo(uri, json)
+            }
+            repository.markBackupCompleted()
+            showMessage("بیک اَپ کامیابی سے محفوظ ہو گیا")
+        }
+    }
+
+    fun importBackupJson(uri: Uri) {
+        launchSafely("فائل پڑھنے میں خرابی") {
+            val raw = withContext(Dispatchers.IO) {
+                getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: error("فائل نہیں کھل سکی")
+            }
+            prepareRestoreFromJson(raw)
+        }
+    }
+
+    fun prepareRestoreFromJson(rawJson: String) {
+        launchSafely("بیک اَپ فائل درست نہیں") {
+            val (newState, preview) = withContext(Dispatchers.IO) {
+                BackupManager.parseDesktopV4Json(rawJson, state.value.settings)
+            }
+            _pendingRestore.value = newState to preview
+        }
+    }
+
+    fun cancelRestore() {
+        _pendingRestore.value = null
+    }
+
+    fun confirmRestore() {
+        val target = _pendingRestore.value?.first ?: return
+        _pendingRestore.value = null
+        launchSafely {
+            repository.restoreState(target)
+            _filters.update { it.copy(selectedParty = null, selectedKhataId = null) }
+            showMessage(msg("بیک اَپ کامیابی سے بحال ہو گیا", "Backup restored successfully"))
+            scheduleAutoPush()
+        }
+    }
+
+    fun exportRegisterCsv(uri: Uri) {
+        launchSafely("ایکسپورٹ میں خرابی") {
+            withContext(Dispatchers.IO) {
+                val s = state.value
+                val csv = BackupManager.exportRegisterCsv(
+                    filteredRegisterEntries(s, _filters.value),
+                    activeCurrencyCode(s, _filters.value.selectedParty)
+                )
+                writeTextTo(uri, csv)
+            }
+            showMessage("رجسٹر CSV ایکسپورٹ ہو گیا")
+        }
+    }
+
+    fun exportJournalCsv(uri: Uri) {
+        launchSafely("ایکسپورٹ میں خرابی") {
+            withContext(Dispatchers.IO) {
+                val s = state.value
+                val date = _filters.value.journalDate
+                val csv = BackupManager.exportJournalCsv(
+                    s.journalEntries.filter { it.date == date },
+                    repository.computeOpeningCash(s, date)
+                )
+                writeTextTo(uri, csv)
+            }
+            showMessage("روزنامچہ CSV ایکسپورٹ ہو گیا")
+        }
+    }
+
+    /** Content-provider streams must be opened off the main thread; a null one means the target refused to open. */
+    private fun writeTextTo(uri: Uri, text: String) {
+        val out = getApplication<Application>().contentResolver.openOutputStream(uri) ?: error("فائل نہیں کھل سکی")
+        out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+    }
+
+    fun syncToMongoNow() {
+        if (_isSyncing.value) return
+        launchSafely {
+            _isSyncing.value = true
+            try {
+                cloudSync.manualSyncToMongo(repository).fold(
+                    onSuccess = { rev ->
+                        showMessage(msg("✓ ڈیٹا MongoDB میں کامیابی سے محفوظ و سنک ہو گیا (Rev #$rev)", "✓ Synced to cloud successfully (Rev #$rev)"))
+                    },
+                    onFailure = { err ->
+                        showMessage(msg("سنک ناکام — سرور یا Wi-Fi کنیکشن چیک کریں (${err.message})", "Sync failed — check connection (${err.message})"))
+                    }
+                )
+            } finally {
+                _isSyncing.value = false
+            }
+        }
+    }
+
+    // --- Google Drive Backup & Restore ---
+
+    fun getGoogleDriveSignInIntent(): Intent = driveBackup.getSignInIntent()
+
+    fun onGoogleDriveSignInResult(data: Intent?) {
+        driveBackup.handleSignInResult(data).fold(
+            onSuccess = { info ->
+                _driveAccount.value = info
+                showMessage(
+                    if (_isEnglish.value) "Connected Google Drive: ${info.email}"
+                    else "گوگل ڈرائیو کنیکٹ ہو گیا: ${info.email}"
+                )
+                loadGoogleDriveBackups()
+            },
+            onFailure = { err ->
+                showMessage(err.message ?: "Google Sign-In failed")
+            }
+        )
+    }
+
+    fun consumeDriveConsentIntent() {
+        _driveConsentIntent.value = null
+    }
+
+    fun signOutGoogleDrive() {
+        launchSafely {
+            driveBackup.signOut()
+            _driveAccount.value = null
+            _driveBackups.value = emptyList()
+            showMessage(
+                if (_isEnglish.value) "Disconnected Google Drive"
+                else "گوگل ڈرائیو ڈس کنیکٹ کر دیا گیا"
+            )
+        }
+    }
+
+    fun setDriveAutoBackup(enabled: Boolean) {
+        driveBackup.autoBackupEnabled = enabled
+        _driveAutoBackup.value = enabled
+    }
+
+    private fun maybeRunAutoDriveBackup() {
+        if (!_isLoggedIn.value || _driveBusy.value) return
+        if (!driveBackup.shouldRunAutoBackup()) return
+        val s = state.value
+        val hasData = s.registerEntries.isNotEmpty() || s.journalEntries.isNotEmpty() || s.khataAccounts.isNotEmpty()
+        if (!hasData) return
+        backupToGoogleDriveNow(silent = true)
+    }
+
+    fun backupToGoogleDriveNow(silent: Boolean = false) {
+        if (_driveBusy.value) return
+        launchSafely {
+            _driveBusy.value = true
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    BackupManager.exportToDesktopV4Json(state.value, _filters.value.registerDate)
+                }
+                driveBackup.uploadBackup(json, _loggedInUsername.value).fold(
+                    onSuccess = { file ->
+                        _driveLastBackupAt.value = driveBackup.lastDriveBackupAt
+                        repository.markBackupCompleted()
+                        if (!silent) {
+                            showMessage(
+                                if (_isEnglish.value) "✓ Backup saved to Google Drive (${file.name})"
+                                else "✓ بیک اَپ گوگل ڈرائیو میں محفوظ ہو گیا"
+                            )
+                        }
+                        // Refresh list quietly
+                        driveBackup.listBackups().onSuccess { _driveBackups.value = it }
+                    },
+                    onFailure = { err ->
+                        if (err is DriveRecoverableAuthException && err.recoveryIntent != null) {
+                            if (!silent) _driveConsentIntent.value = err.recoveryIntent
+                        } else if (!silent) {
+                            showMessage(
+                                if (_isEnglish.value) "Google Drive backup failed: ${err.message}"
+                                else "گوگل ڈرائیو بیک اَپ ناکام: ${err.message}"
+                            )
+                        }
+                    }
+                )
+            } finally {
+                _driveBusy.value = false
+            }
+        }
+    }
+
+    fun loadGoogleDriveBackups() {
+        if (_driveAccount.value == null) return
+        launchSafely {
+            _driveBusy.value = true
+            try {
+                driveBackup.listBackups().fold(
+                    onSuccess = { list -> _driveBackups.value = list },
+                    onFailure = { err ->
+                        if (err is DriveRecoverableAuthException && err.recoveryIntent != null) {
+                            _driveConsentIntent.value = err.recoveryIntent
+                        } else {
+                            showMessage(
+                                if (_isEnglish.value) "Could not load Drive backups: ${err.message}"
+                                else "گوگل ڈرائیو بیک اَپ لسٹ لوڈ نہیں ہو سکی: ${err.message}"
+                            )
+                        }
+                    }
+                )
+            } finally {
+                _driveBusy.value = false
+            }
+        }
+    }
+
+    fun restoreLatestFromGoogleDrive() {
+        if (_driveBusy.value || _driveAccount.value == null) return
+        launchSafely {
+            _driveBusy.value = true
+            try {
+                driveBackup.listBackups().fold(
+                    onSuccess = { list ->
+                        _driveBackups.value = list
+                        if (list.isEmpty()) {
+                            showMessage(
+                                if (_isEnglish.value) "No backup found in Google Drive yet."
+                                else "گوگل ڈرائیو میں ابھی کوئی بیک اَپ موجود نہیں۔"
+                            )
+                            return@fold
+                        }
+                        // Prefer the latest backup matching the current logged-in user; otherwise overall latest
+                        val safeUser = _loggedInUsername.value.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
+                        val latest = if (safeUser.isNotEmpty()) {
+                            list.firstOrNull { it.name.startsWith("Hisaab-$safeUser-", ignoreCase = true) } ?: list.first()
+                        } else {
+                            list.first()
+                        }
+                        driveBackup.downloadBackup(latest.id).fold(
+                            onSuccess = { raw -> prepareRestoreFromJson(raw) },
+                            onFailure = { err ->
+                                if (err is DriveRecoverableAuthException && err.recoveryIntent != null) {
+                                    _driveConsentIntent.value = err.recoveryIntent
+                                } else {
+                                    showMessage(
+                                        if (_isEnglish.value) "Failed to download latest backup: ${err.message}"
+                                        else "تازہ ترین بیک اَپ ڈاؤن لوڈ ناکام: ${err.message}"
+                                    )
+                                }
+                            }
+                        )
+                    },
+                    onFailure = { err ->
+                        if (err is DriveRecoverableAuthException && err.recoveryIntent != null) {
+                            _driveConsentIntent.value = err.recoveryIntent
+                        } else {
+                            showMessage(
+                                if (_isEnglish.value) "Could not fetch Drive backup: ${err.message}"
+                                else "گوگل ڈرائیو بیک اَپ نہیں مل سکا: ${err.message}"
+                            )
+                        }
+                    }
+                )
+            } finally {
+                _driveBusy.value = false
+            }
+        }
+    }
+
+    fun restoreFromGoogleDrive(file: DriveBackupFile) {
+        if (_driveBusy.value) return
+        launchSafely {
+            _driveBusy.value = true
+            try {
+                driveBackup.downloadBackup(file.id).fold(
+                    onSuccess = { raw -> prepareRestoreFromJson(raw) },
+                    onFailure = { err ->
+                        if (err is DriveRecoverableAuthException && err.recoveryIntent != null) {
+                            _driveConsentIntent.value = err.recoveryIntent
+                        } else {
+                            showMessage(
+                                if (_isEnglish.value) "Failed to download backup: ${err.message}"
+                                else "بیک اَپ ڈاؤن لوڈ ناکام: ${err.message}"
+                            )
+                        }
+                    }
+                )
+            } finally {
+                _driveBusy.value = false
+            }
+        }
+    }
+
+    fun deleteGoogleDriveBackup(file: DriveBackupFile) {
+        if (_driveBusy.value) return
+        launchSafely {
+            _driveBusy.value = true
+            try {
+                driveBackup.deleteBackup(file.id).fold(
+                    onSuccess = {
+                        _driveBackups.value = _driveBackups.value.filterNot { it.id == file.id }
+                        showMessage(
+                            if (_isEnglish.value) "Backup deleted from Google Drive"
+                            else "بیک اَپ گوگل ڈرائیو سے حذف کر دیا گیا"
+                        )
+                    },
+                    onFailure = { err ->
+                        showMessage(
+                            if (_isEnglish.value) "Delete failed: ${err.message}"
+                            else "حذف ناکام: ${err.message}"
+                        )
+                    }
+                )
+            } finally {
+                _driveBusy.value = false
+            }
+        }
+    }
+
+    companion object {
+        private const val SYNC_INTERVAL_MS = 15_000L
+        private const val SYNC_MAX_BACKOFF_MS = 5 * 60_000L
+        private const val CASH_COUNT_DEBOUNCE_MS = 600L
+    }
+}
