@@ -413,7 +413,6 @@ object BackupManager {
         account: KhataAccount,
         entries: List<KhataEntry>
     ): String {
-        val currLabel = UrduUtils.currencyLabel(account.currency)
         var totalDebit = 0.0
         var totalCredit = 0.0
         entries.forEach {
@@ -439,7 +438,7 @@ object BackupManager {
             appendLine("کھاتہ کوڈ: ${account.code}")
             appendLine("موبائیل: ${account.mobile.ifBlank { "—" }}")
             appendLine("پتہ / مقام: ${account.address.ifBlank { "—" }}")
-            appendLine("کرنسی: $currLabel | دورانیہ: $period")
+            appendLine("دورانیہ: $period")
             appendLine("━━━━━━━━━━━━━━━━━━")
             var running = 0.0
             entries.forEachIndexed { idx, e ->
@@ -450,10 +449,10 @@ object BackupManager {
                 appendLine("${idx + 1}. ${UrduUtils.formatDisplayDate(e.date)} | ${e.detail.ifBlank { "اندراج" }} | $side | بقایا: ${UrduUtils.formatAmount(running)}")
             }
             appendLine("━━━━━━━━━━━━━━━━━━")
-            appendLine("کل بنام: ${UrduUtils.formatAmount(totalDebit)} $currLabel")
-            appendLine("کل جمع: ${UrduUtils.formatAmount(totalCredit)} $currLabel")
-            appendLine("خالص بقایا: ${UrduUtils.formatAmount(kotlin.math.abs(net))} $currLabel ($status)")
-            if (words.isNotBlank()) append("لفظوں میں: $words $currLabel")
+            appendLine("کل بنام: ${UrduUtils.formatAmount(totalDebit)}")
+            appendLine("کل جمع: ${UrduUtils.formatAmount(totalCredit)}")
+            appendLine("خالص بقایا: ${UrduUtils.formatAmount(kotlin.math.abs(net))} ($status)")
+            if (words.isNotBlank()) append("لفظوں میں: $words")
         }
     }
 

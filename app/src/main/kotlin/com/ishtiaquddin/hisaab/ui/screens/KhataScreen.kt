@@ -104,6 +104,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -212,22 +213,9 @@ private fun KhataDirectoryView(
         }
     }
 
-    val hasMixedCurrencies = remember(summaries) {
-        summaries.map { it.account.currency }.distinct().size > 1
-    }
-    var summaryCurrency by remember { mutableStateOf("pkr") }
-    val activeSummaryCurrency = if (hasMixedCurrencies) {
-        summaryCurrency
-    } else {
-        summaries.firstOrNull()?.account?.currency ?: "pkr"
-    }
-    val currSummaries = remember(summaries, activeSummaryCurrency) {
-        summaries.filter { it.account.currency == activeSummaryCurrency }
-    }
-    val totalReceivables = remember(currSummaries) { currSummaries.filter { it.netBalance > 0.005 }.sumOf { it.netBalance } }
-    val totalPayables = remember(currSummaries) { currSummaries.filter { it.netBalance < -0.005 }.sumOf { abs(it.netBalance) } }
+    val totalReceivables = remember(summaries) { summaries.filter { it.netBalance > 0.005 }.sumOf { it.netBalance } }
+    val totalPayables = remember(summaries) { summaries.filter { it.netBalance < -0.005 }.sumOf { abs(it.netBalance) } }
     val netAll = totalReceivables - totalPayables
-    val summaryCurrLabel = UrduUtils.currencyLabel(activeSummaryCurrency)
 
     val filtered = remember(summaries, filters.khataSearch, filters.khataFilterTab) {
         val q = filters.khataSearch.trim().lowercase()
@@ -347,39 +335,6 @@ private fun KhataDirectoryView(
                                 )
                             }
                         }
-                        if (hasMixedCurrencies) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                listOf("pkr" to "PKR", "aed" to "AED").forEach { (code, lbl) ->
-                                    val sel = activeSummaryCurrency == code
-                                    Surface(
-                                        onClick = { summaryCurrency = code },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (sel) HisaabGold else Color.White.copy(alpha = 0.15f)
-                                    ) {
-                                        LtrText(
-                                            text = lbl,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (sel) Color(0xFF0F291E) else Color.White,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color.White.copy(alpha = 0.16f)
-                            ) {
-                                LtrText(
-                                    text = activeSummaryCurrency.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = HisaabGold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -493,13 +448,11 @@ private fun KhataDirectoryView(
                 }
             } else {
                 items(filtered, key = { it.account.id }) { item ->
-                    val currLabel = if (LocalIsEnglish.current) item.account.currency.uppercase() else UrduUtils.currencyLabel(item.account.currency)
                     val (badgeBg, badgeFg, statusLabel) = when {
                         item.netBalance > 0.005 -> Triple(HisaabDebitRedBg, HisaabDebitRed, tr("لینا ہے", "Receivable"))
                         item.netBalance < -0.005 -> Triple(HisaabCreditGreenBg, HisaabCreditGreen, tr("دینا ہے", "Payable"))
                         else -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, tr("برابر", "Settled"))
                     }
-                    val initialChar = item.account.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "•"
                     Card(
                         onClick = { viewModel.openKhata(item.account.id) },
                         modifier = Modifier.fillMaxWidth(),
@@ -508,63 +461,46 @@ private fun KhataDirectoryView(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = badgeBg,
-                                    modifier = Modifier.size(38.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = initialChar,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = badgeFg
-                                        )
-                                    }
-                                }
                                 Text(
                                     text = item.account.name,
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         textDirection = TextDirection.Content
                                     ),
+                                    textAlign = TextAlign.Left,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                LtrText(
-                                    text = "${UrduUtils.formatAmount(abs(item.netBalance))} $currLabel",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = badgeFg
-                                )
-                                Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
-                                    Text(
-                                        text = statusLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = badgeFg,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    LtrText(
+                                        text = UrduUtils.formatAmount(abs(item.netBalance)),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = badgeFg
                                     )
+                                    Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
+                                        Text(
+                                            text = statusLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = badgeFg,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -762,9 +698,9 @@ private fun KhataDetailView(
                         )
                         CompactKhataMetricTile(
                             label = if (netBalance >= 0) {
-                                tr("لینا ہے ($currLabel)", "Receivable (${account.currency.uppercase()})")
+                                tr("لینا ہے", "Receivable")
                             } else {
-                                tr("دینا ہے ($currLabel)", "Payable (${account.currency.uppercase()})")
+                                tr("دینا ہے", "Payable")
                             },
                             value = UrduUtils.formatAmount(abs(netBalance)),
                             modifier = Modifier.weight(1f),
@@ -922,7 +858,6 @@ private fun KhataDetailView(
                 val rowJamaBg = HisaabCreditGreen.copy(alpha = 0.08f)
                 val rowBalRedBg = HisaabDebitRed.copy(alpha = 0.11f)
                 val rowBalGreenBg = HisaabCreditGreen.copy(alpha = 0.11f)
-                val currShort = if (account.currency == "aed") "AED" else "Rs"
                 itemsIndexed(
                     items = entriesNewestFirst,
                     key = { _, (e, _) -> e.id },
@@ -995,9 +930,9 @@ private fun KhataDetailView(
                                     ) {
                                         AutoSizeLtrText(
                                             text = if (balSign.isNotEmpty()) {
-                                                "$balPrefix $currShort ${UrduUtils.formatAmount(abs(runBal))} ($balSign)"
+                                                "$balPrefix ${UrduUtils.formatAmount(abs(runBal))} ($balSign)"
                                             } else {
-                                                "$balPrefix $currShort 0"
+                                                "$balPrefix 0"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             maxFontSize = 11.sp,
@@ -1582,10 +1517,6 @@ private fun AllKhataListReportDialog(
     onPrint: (List<KhataAccount>, String) -> Unit
 ) {
     var filterMode by remember { mutableStateOf(AllKhataReportFilter.ALL) }
-    val distinctCurrencies = remember(accounts) {
-        accounts.map { it.currency.lowercase() }.distinct()
-    }
-    var currencyFilter by remember { mutableStateOf("all") } // "all", "pkr", "aed"
 
     val balancesByAccount = remember(accounts, entries) {
         val grouped = entries.groupBy { it.khataId }
@@ -1596,30 +1527,21 @@ private fun AllKhataListReportDialog(
         }
     }
 
-    val filteredAccounts = remember(accounts, balancesByAccount, filterMode, currencyFilter) {
+    val filteredAccounts = remember(accounts, balancesByAccount, filterMode) {
         accounts.filter { acc ->
             val net = balancesByAccount[acc.id] ?: 0.0
-            val statusOk = when (filterMode) {
+            when (filterMode) {
                 AllKhataReportFilter.ALL -> true
                 AllKhataReportFilter.RECEIVABLE -> net > 0.005
                 AllKhataReportFilter.PAYABLE -> net < -0.005
             }
-            val currOk = currencyFilter == "all" || acc.currency.equals(currencyFilter, ignoreCase = true)
-            statusOk && currOk
         }
     }
 
-    val filterLabelUr = buildString {
-        append(
-            when (filterMode) {
-                AllKhataReportFilter.ALL -> "تمام کھاتے"
-                AllKhataReportFilter.RECEIVABLE -> "قابلِ وصول (لینا ہے)"
-                AllKhataReportFilter.PAYABLE -> "واجب الادا (دینا ہے)"
-            }
-        )
-        if (currencyFilter != "all") {
-            append(" · ${currencyFilter.uppercase()}")
-        }
+    val filterLabelUr = when (filterMode) {
+        AllKhataReportFilter.ALL -> "تمام کھاتے"
+        AllKhataReportFilter.RECEIVABLE -> "قابلِ وصول (لینا ہے)"
+        AllKhataReportFilter.PAYABLE -> "واجب الادا (دینا ہے)"
     }
 
     val html = remember(title, filteredAccounts, entries, filterLabelUr) {
@@ -1678,44 +1600,6 @@ private fun AllKhataListReportDialog(
                                     color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1
                                 )
-                            }
-                        }
-                    }
-                }
-                if (distinctCurrencies.size > 1) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val currOptions = listOf(
-                            "all" to tr("تمام کرنسی", "All Currencies"),
-                            "pkr" to "PKR",
-                            "aed" to "AED"
-                        )
-                        currOptions.forEach { (code, label) ->
-                            val selected = currencyFilter == code
-                            Surface(
-                                onClick = { currencyFilter = code },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                                )
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
                             }
                         }
                     }
@@ -2146,53 +2030,6 @@ private fun KhataAccountDialog(
                 }
             }
 
-            // Currency Segmented Selector
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        tr("کرنسی", "Currency"),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("pkr" to tr("روپیہ (PKR)", "PKR"), "aed" to tr("درہم (AED)", "AED")).forEach { (code2, label) ->
-                            val selected = currency == code2
-                            Surface(
-                                onClick = { currency = code2 },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                                )
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 11.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             if (errorMsg != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -2468,18 +2305,6 @@ private fun KhataEntryDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = accentColor.copy(alpha = 0.12f)
-                                ) {
-                                    Text(
-                                        text = currencySymbol,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = accentColor,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
                                 Text(
                                     text = if (amount.isEmpty()) "0" else UrduUtils.formatPakistaniExpression(amount),
                                     style = MaterialTheme.typography.headlineSmall.copy(
@@ -3461,8 +3286,6 @@ private fun CustomerDetailsBottomSheet(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DetailInfoRow(Icons.Default.LocationOn, tr("پتہ / مقام", "Address"), account.address.ifBlank { tr("درج نہیں", "Not provided") })
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                    DetailInfoRow(Icons.Default.Description, tr("کرنسی", "Currency"), currFull)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DetailInfoRow(Icons.Default.People, tr("کل اندراجات", "Total Entries"), entriesCount.toString())
                 }
             }
@@ -3580,8 +3403,8 @@ private fun KhataEntryDetailSheet(
             text = {
                 Text(
                     tr(
-                        "کیا آپ واقعی یہ اندراج ($currSymbol $formattedAmount) حذف کرنا چاہتے ہیں؟ یہ 30 دن تک ری سائیکل بن میں محفوظ رہے گا۔",
-                        "Are you sure you want to delete this entry ($currSymbol $formattedAmount)? It will stay in the Recycle Bin for 30 days."
+                        "کیا آپ واقعی یہ اندراج ($formattedAmount) حذف کرنا چاہتے ہیں؟ یہ 30 دن تک ری سائیکل بن میں محفوظ رہے گا۔",
+                        "Are you sure you want to delete this entry ($formattedAmount)? It will stay in the Recycle Bin for 30 days."
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3650,7 +3473,7 @@ private fun KhataEntryDetailSheet(
                             )
                         }
                         LtrText(
-                            text = "$currSymbol $formattedAmount",
+                            text = formattedAmount,
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
@@ -3925,7 +3748,7 @@ private fun KhataAccountRecycleBinSheet(
                                     }
                                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         LtrText(
-                                            text = "${UrduUtils.formatAmount(abs(net))} $currLabel",
+                                            text = UrduUtils.formatAmount(abs(net)),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = netColor

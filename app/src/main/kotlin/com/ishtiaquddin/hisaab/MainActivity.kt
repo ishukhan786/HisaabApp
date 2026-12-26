@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Settings
@@ -78,6 +79,7 @@ import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.MainTab
 import com.ishtiaquddin.hisaab.ui.tr
 import com.ishtiaquddin.hisaab.ui.screens.AdminPanelScreen
+import com.ishtiaquddin.hisaab.ui.screens.DashboardScreen
 import com.ishtiaquddin.hisaab.ui.screens.JournalScreen
 import com.ishtiaquddin.hisaab.ui.screens.KhataScreen
 import com.ishtiaquddin.hisaab.ui.screens.LoginScreen
@@ -153,6 +155,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                             Column {
                                 Text(
                                         text = when (filters.activeTab) {
+                                            MainTab.DASHBOARD -> state.settings.title.ifBlank { tr("ڈیش بورڈ", "Dashboard") }
                                             MainTab.REGISTER -> state.settings.title
                                             MainTab.JOURNAL -> tr("روزنامچہ", "Journal")
                                             MainTab.KHATA -> tr("کسٹمرز کھاتے", "Customer Khata")
@@ -165,6 +168,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                                     val userTag = if (loggedInUsername.isNotBlank()) " · $loggedInUsername" else ""
                                     Text(
                                         text = when (filters.activeTab) {
+                                            MainTab.DASHBOARD -> tr("کاروباری ڈیش بورڈ", "Business Dashboard") + userTag
                                             MainTab.REGISTER -> tr("آف لائن روزانہ کھاتہ", "Offline Daily Register") + userTag
                                             MainTab.JOURNAL -> tr("روزانہ کیش بُک", "Daily Cash Book") + userTag
                                             MainTab.KHATA -> tr("کسٹمرز کھاتے", "Customer Accounts") + userTag
@@ -269,6 +273,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                     label = "tab_crossfade"
                 ) { tab ->
                     when (tab) {
+                        MainTab.DASHBOARD -> DashboardScreen(state = state, viewModel = viewModel)
                         MainTab.REGISTER -> RegisterScreen(state = state, filters = filters, viewModel = viewModel)
                         MainTab.JOURNAL -> JournalScreen(state = state, filters = filters, viewModel = viewModel)
                         MainTab.KHATA -> KhataScreen(state = state, filters = filters, viewModel = viewModel)
@@ -298,6 +303,7 @@ private fun Hisaab3DBottomBar(
 ) {
     val tabs = remember {
         listOf(
+            NavTabSpec(MainTab.DASHBOARD, "ڈیش بورڈ", "Home", Icons.Default.Dashboard, Color(0xFF6366F1), Color(0xFF4338CA)),
             NavTabSpec(MainTab.REGISTER, "رجسٹر", "Register", Icons.Default.Book, Color(0xFF3B82F6), Color(0xFF1D4ED8)),
             NavTabSpec(MainTab.JOURNAL, "روزنامچہ", "Journal", Icons.Default.AccountBalanceWallet, Color(0xFFF59E0B), Color(0xFFD97706)),
             NavTabSpec(MainTab.KHATA, "کھاتے", "Khata", Icons.Default.People, Color(0xFF10B981), Color(0xFF047857)),

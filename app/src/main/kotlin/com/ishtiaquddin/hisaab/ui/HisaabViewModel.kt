@@ -36,12 +36,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-enum class MainTab { REGISTER, JOURNAL, KHATA, ADMIN, SETTINGS }
+enum class MainTab { DASHBOARD, REGISTER, JOURNAL, KHATA, ADMIN, SETTINGS }
 enum class DateFilterMode { DAY, RANGE, ALL }
 enum class KhataFilterTab { ALL, RECEIVABLES, PAYABLES, OVERDUE }
 
 data class UiFilters(
-    val activeTab: MainTab = MainTab.REGISTER,
+    val activeTab: MainTab = MainTab.DASHBOARD,
     val registerDate: String = UrduUtils.todayIso(),
     val dateFilterMode: DateFilterMode = DateFilterMode.DAY,
     val rangeFrom: String = UrduUtils.todayIso(),

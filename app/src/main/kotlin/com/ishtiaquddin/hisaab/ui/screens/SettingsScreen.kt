@@ -113,12 +113,16 @@ fun SettingsScreen(
     var showPartyManager by remember { mutableStateOf(false) }
     var showChangeAccount by remember { mutableStateOf(false) }
     var showDriveBackupsSheet by remember { mutableStateOf(false) }
-    var showAdminPanel by remember { mutableStateOf(false) }
+    var activeAdminMode by remember { mutableStateOf<AdminSectionMode?>(null) }
 
-    if (isAdmin && showAdminPanel) {
+    if (isAdmin && activeAdminMode != null) {
         AdminPanelScreen(
             viewModel = viewModel,
-            onBack = { showAdminPanel = false }
+            mode = activeAdminMode!!,
+            onBack = {
+                viewModel.closeInspectedUser()
+                activeAdminMode = null
+            }
         )
         return
     }
@@ -268,11 +272,71 @@ fun SettingsScreen(
             }
         }
 
-        // 1.5 Admin Panel Entry Card (visible only to Admin ID)
+        // 1.5 Admin Sections (visible only to Admin ID): Separate User Inspection & User Management
         if (isAdmin) {
             item {
+                SectionHeader(title = tr("ایڈمن کنٹرولز", "Admin Controls"))
+            }
+            item {
                 Card(
-                    onClick = { showAdminPanel = true },
+                    onClick = { activeAdminMode = AdminSectionMode.INSPECTION },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Visibility,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = tr("یوزر معائنہ اور رپورٹس", "User Inspection & Reports"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = tr("کسی بھی یوزر کے کھاتے، روزنامچہ اور رجسٹر دیکھیں اور رپورٹ پرنٹ کریں", "Inspect any user's Khata, Journal & Register and print reports"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+            item {
+                Card(
+                    onClick = { activeAdminMode = AdminSectionMode.MANAGEMENT },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -298,7 +362,7 @@ fun SettingsScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    Icons.Default.AdminPanelSettings,
+                                    Icons.Default.ManageAccounts,
                                     contentDescription = null,
                                     tint = androidx.compose.ui.graphics.Color(0xFF6D28D9),
                                     modifier = Modifier.size(24.dp)
@@ -306,13 +370,13 @@ fun SettingsScreen(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = tr("ایڈمن پینل", "Admin Panel"),
+                                    text = tr("یوزر منیجمنٹ", "User Management"),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = tr("یوزرز بنائیں، حذف کریں اور سب کے کھاتے و بیلنس دیکھیں", "Manage users & inspect all customer khatas"),
+                                    text = tr("نئے یوزر بنائیں، یوزر نیم و پاس ورڈ بدلیں یا اکاؤنٹ حذف کریں", "Create users, update username/password & delete accounts"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

@@ -1072,12 +1072,12 @@ $CALIBRI_FONT_CSS
               .lh-title h1 { margin: 0; font-family: 'Bombay Black Unicode', 'Calibri', sans-serif !important; font-size: 22px; font-weight: 700; color: #17634C; line-height: 1.4; white-space: nowrap; }
               .lh-title p { margin: 2px 0 0; font-size: 10.5px; color: #5a7066; }
               .lh-meta { text-align: left; font-size: 10.5px; line-height: 1.6; color: #334b41; white-space: nowrap; }
-              .customer-card { border: 1.5px solid #b8cfc1; border-right: 4px solid #17634C; border-radius: 8px; background: #f6faf7; padding: 8px 10px; margin-bottom: 8px; }
-              .customer-card-title { font-size: 12px; font-weight: bold; color: #17634C; border-bottom: 1px solid #d5e4db; padding-bottom: 4px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
-              .status-pill { font-size: 10.5px; padding: 2px 8px; border-radius: 12px; font-weight: bold; color: $statusColor; background: $statusBg; border: 1px solid ${statusColor}44; white-space: nowrap; }
-              .details-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px 12px; }
-              .detail-item { display: flex; gap: 5px; font-size: 11px; }
-              .detail-label { color: #466156; min-width: 72px; font-weight: bold; white-space: nowrap; }
+              .customer-card { border: 1.5px solid #b8cfc1; border-right: 4px solid #17634C; border-radius: 8px; background: #f6faf7; padding: 9px 12px; margin-bottom: 8px; }
+              .customer-card-title { font-size: 15px; font-weight: bold; color: #17634C; border-bottom: 1px solid #d5e4db; padding-bottom: 5px; margin-bottom: 7px; display: flex; justify-content: space-between; align-items: center; }
+              .status-pill { font-size: 13px; padding: 2px 10px; border-radius: 12px; font-weight: bold; color: $statusColor; background: $statusBg; border: 1px solid ${statusColor}44; white-space: nowrap; }
+              .details-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px 14px; }
+              .detail-item { display: flex; gap: 6px; font-size: 15px; line-height: 1.35; }
+              .detail-label { color: #466156; min-width: 94px; font-weight: bold; white-space: nowrap; }
               .detail-val { color: #000000; font-weight: bold; }
               .summary-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
               .sum-box { border: 1.5px solid #c9dcd1; border-radius: 7px; padding: 4px 5px; text-align: center; background: #fff; line-height: 1.25; }
@@ -1140,7 +1140,6 @@ $CALIBRI_FONT_CSS
                   <div class="detail-item"><span class="detail-label">کھاتہ کوڈ:</span><span class="detail-val num">${esc(account.code)}</span></div>
                   <div class="detail-item"><span class="detail-label">موبائیل نمبر:</span><span class="detail-val num">${esc(account.mobile.ifBlank { "—" })}</span></div>
                   <div class="detail-item"><span class="detail-label">پتہ / مقام:</span><span class="detail-val">${esc(account.address.ifBlank { "—" })}</span></div>
-                  <div class="detail-item"><span class="detail-label">کرنسی:</span><span class="detail-val">$currFull</span></div>
                   <div class="detail-item"><span class="detail-label">دورانیہ:</span><span class="detail-val num">$periodText</span></div>
                 </div>
               </div>
@@ -1151,15 +1150,15 @@ $CALIBRI_FONT_CSS
                   <div class="val num">${entries.size}</div>
                 </div>
                 <div class="sum-box sum-debit">
-                  <div class="lbl">کل بنام ($currLabel)</div>
+                  <div class="lbl">کل بنام</div>
                   <div class="val num">${UrduUtils.formatAmount(totalDebit)}</div>
                 </div>
                 <div class="sum-box sum-credit">
-                  <div class="lbl">کل جمع ($currLabel)</div>
+                  <div class="lbl">کل جمع</div>
                   <div class="val num">${UrduUtils.formatAmount(totalCredit)}</div>
                 </div>
                 <div class="sum-box sum-net">
-                  <div class="lbl">خالص بقایا ($currLabel)</div>
+                  <div class="lbl">خالص بقایا</div>
                   <div class="val num">${UrduUtils.formatAmount(abs(net))}</div>
                 </div>
               </div>
@@ -1208,11 +1207,6 @@ $CALIBRI_FONT_CSS
         filterLabel: String = "تمام کھاتے"
     ): String {
         val entriesByAccount = entries.groupBy { it.khataId }
-        val distinctCurrencies = accounts.map { it.currency.lowercase() }.distinct()
-        val isMixedCurrency = distinctCurrencies.size > 1
-        val singleCurrLabel = if (!isMixedCurrency && distinctCurrencies.isNotEmpty()) {
-            UrduUtils.currencyLabel(distinctCurrencies.first())
-        } else ""
 
         data class RowCalc(
             val account: KhataAccount,
@@ -1235,33 +1229,26 @@ $CALIBRI_FONT_CSS
                     r.net < -0.005 -> "bal-jama" to "جمع"
                     else -> "bal-zero" to "برابر"
                 }
-                val currBadge = if (isMixedCurrency) " <span class='curr-tag'>${r.account.currency.uppercase()}</span>" else ""
                 append("<tr>")
                 append("<td class='num'>${idx + 1}</td>")
                 append("<td class='num'>${esc(r.account.code)}</td>")
-                append("<td class='col-detail' dir='auto'>${esc(r.account.name)}$currBadge</td>")
+                append("<td class='col-detail' dir='auto'>${esc(r.account.name)}</td>")
                 append("<td class='bal-cell bold $balClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(abs(r.net))}</span><span class='bal-tag'>$balTag</span></div></td>")
                 append("</tr>")
             }
         }
 
-        val currenciesToSummarize = if (distinctCurrencies.isEmpty()) listOf("pkr") else distinctCurrencies
-
+        val totalNet = calcs.sumOf { it.net }
+        val (netClass, netTag) = when {
+            totalNet > 0.005 -> "bal-banam" to "بنام"
+            totalNet < -0.005 -> "bal-jama" to "جمع"
+            else -> "bal-zero" to "برابر"
+        }
         val tfootRowsHtml = buildString {
-            currenciesToSummarize.forEach { curr ->
-                val subset = calcs.filter { it.account.currency.equals(curr, ignoreCase = true) }
-                val net = subset.sumOf { it.net }
-                val (netClass, netTag) = when {
-                    net > 0.005 -> "bal-banam" to "بنام"
-                    net < -0.005 -> "bal-jama" to "جمع"
-                    else -> "bal-zero" to "برابر"
-                }
-                val label = if (isMixedCurrency) "کل میزان (${UrduUtils.currencyLabel(curr)})" else "کل میزان ($singleCurrLabel)"
-                append("<tr>")
-                append("<th colspan='3'>${esc(label)}</th>")
-                append("<td class='bal-cell $netClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(abs(net))}</span><span class='bal-tag'>$netTag</span></div></td>")
-                append("</tr>")
-            }
+            append("<tr>")
+            append("<th colspan='3'>کل میزان</th>")
+            append("<td class='bal-cell $netClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(abs(totalNet))}</span><span class='bal-tag'>$netTag</span></div></td>")
+            append("</tr>")
         }
 
         val now = LocalDateTime.now()

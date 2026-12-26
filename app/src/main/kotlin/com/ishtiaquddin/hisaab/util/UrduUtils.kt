@@ -1,8 +1,6 @@
 package com.ishtiaquddin.hisaab.util
 
 import java.math.BigInteger
-import java.text.DecimalFormat
-import java.text.DecimalFormatSymbols
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -41,9 +39,6 @@ object UrduUtils {
 
     private val ISO_FMT = DateTimeFormatter.ISO_LOCAL_DATE
     private val DISPLAY_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH)
-    // DecimalFormat is not thread-safe, and amounts are formatted from both the UI and IO coroutines
-    private val AMOUNT_INT_FMT = ThreadLocal.withInitial { DecimalFormat("#,##0", DecimalFormatSymbols(Locale.ENGLISH)) }
-    private val AMOUNT_DEC_FMT = ThreadLocal.withInitial { DecimalFormat("#,##0.##", DecimalFormatSymbols(Locale.ENGLISH)) }
 
     fun normalizeDigits(input: String): String {
         if (input.isEmpty()) return ""
@@ -72,13 +67,15 @@ object UrduUtils {
     }
 
     fun formatAmount(amount: Double): String {
-        if (!amount.isFinite()) return "0"
-        val rounded = if (abs(amount - amount.toLong()) < 0.005) {
-            AMOUNT_INT_FMT.get().format(amount.toLong())
+        if (!amount.isFinite() || abs(amount) < 0.005) return "0"
+        val raw = if (abs(amount - amount.toLong()) < 0.005) {
+            amount.toLong().toString()
         } else {
-            AMOUNT_DEC_FMT.get().format(amount)
+            String.format(Locale.ENGLISH, "%.2f", amount)
+                .trimEnd('0')
+                .trimEnd('.')
         }
-        return rounded
+        return formatPakistaniNumber(raw)
     }
 
     fun formatAmountString(raw: String): String {
