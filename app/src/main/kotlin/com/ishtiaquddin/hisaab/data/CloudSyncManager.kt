@@ -377,6 +377,9 @@ class CloudSyncManager(context: Context) {
     /** Ids of everything the server and this device had in common at the last successful sync, for the signed-in account. */
     private var syncedIds: Map<String, Set<String>>? = null
 
+    /** Cash count values (date -> amount) both sides had at the last successful sync, for accurate 3-way value merge. */
+    private var syncedCashValues: Map<String, String>? = null
+
     /** Repository version at the last successful sync; -1 until the first one in this process. */
     private var syncedVersion = -1L
 
@@ -388,6 +391,7 @@ class CloudSyncManager(context: Context) {
         lastRevision = 0L
         isDirty = false
         syncedIds = null
+        syncedCashValues = null
         syncedVersion = -1L
         sessionId++
     }
@@ -465,6 +469,7 @@ class CloudSyncManager(context: Context) {
         // An edit can land just before its dirty flag is written; the repository version still knows about it
         val dirty = isDirty || (syncedVersion >= 0 && snap.version != syncedVersion)
         val base = baseline(repository)
+        val baseCashValues = baselineCashValues()
 
         fun sessionChanged() = session != sessionId
 
@@ -480,7 +485,13 @@ class CloudSyncManager(context: Context) {
                         markSynced(repository, pull.state, pull.revision, snap.version, session)
                         return PassResult.Done(pull.revision)
                     }
-                    val merged = mergeStates(server = pull.state, local = currentLocal, base = base)
+                    val merged = mergeStates(
+                        server = pull.state,
+                        local = currentLocal,
+                        base = base,
+                        baseCashValues = baseCashValues,
+                        preferServerOnUnbasedConflict = !dirty
+                    )
                     if (sessionChanged()) return PassResult.Done(lastRevision, reachedServer = false)
                     if (!repository.applyRemote(snap.version, merged)) return PassResult.Retry
                     when (val push = executePush(merged, pull.revision)) {
@@ -532,7 +543,12 @@ class CloudSyncManager(context: Context) {
                 is PushOutcome.Conflict -> {
                     val serverState = push.serverState
                     if (serverState != null) {
-                        val merged = mergeStates(server = serverState, local = currentLocal, base = base)
+                        val merged = mergeStates(
+                            server = serverState,
+                            local = currentLocal,
+                            base = base,
+                            baseCashValues = baseCashValues
+                        )
                         if (sessionChanged()) return PassResult.Done(lastRevision, reachedServer = false)
                         if (!repository.applyRemote(snap.version, merged)) return PassResult.Retry
                         when (val retry = executePush(merged, push.serverRevision)) {
@@ -625,12 +641,20 @@ class CloudSyncManager(context: Context) {
     private suspend fun markSynced(repository: HisaabRepository, synced: HisaabState, revision: Long, syncedAtVersion: Long, session: Long) {
         if (session != sessionId) return
         val ids = idsOf(synced)
+        val cashSnapshot = LinkedHashMap(synced.cashCounts)
         lastRevision = revision
         syncedVersion = syncedAtVersion
         // Anything edited after the snapshot it pushed is still unpushed
         isDirty = repository.version != syncedAtVersion
         syncedIds = ids
-        prefs.edit().putString("synced_ids_user", loggedInUsername).apply()
+        syncedCashValues = cashSnapshot
+        val cashJson = JSONObject().apply {
+            cashSnapshot.forEach { (d, amt) -> put(d, amt) }
+        }.toString()
+        prefs.edit()
+            .putString("synced_ids_user", loggedInUsername)
+            .putString("synced_cash_values", cashJson)
+            .apply()
         repository.saveSyncedIds(ids)
     }
 
@@ -639,6 +663,28 @@ class CloudSyncManager(context: Context) {
         syncedIds?.let { return it }
         val loaded = if (prefs.getString("synced_ids_user", "") == loggedInUsername) repository.loadSyncedIds() else emptyMap()
         syncedIds = loaded
+        return loaded
+    }
+
+    /** Common baseline cashCount values from the last successful sync for this account. */
+    private fun baselineCashValues(): Map<String, String> {
+        syncedCashValues?.let { return it }
+        val loaded = if (prefs.getString("synced_ids_user", "") == loggedInUsername) {
+            val raw = prefs.getString("synced_cash_values", "").orEmpty()
+            if (raw.isBlank()) {
+                emptyMap()
+            } else {
+                runCatching {
+                    val obj = JSONObject(raw)
+                    val map = LinkedHashMap<String, String>()
+                    obj.keys().forEach { k -> map[k] = obj.optString(k, "") }
+                    map
+                }.getOrDefault(emptyMap())
+            }
+        } else {
+            emptyMap()
+        }
+        syncedCashValues = loaded
         return loaded
     }
 
@@ -765,7 +811,13 @@ class CloudSyncManager(context: Context) {
          * are kept, and local values win on same-id edits. Two devices can also hand out the same khata code, so a
          * local account that is new to the server but collides gets the next free code instead of being dropped.
          */
-        internal fun mergeStates(server: HisaabState, local: HisaabState, base: Map<String, Set<String>>): HisaabState {
+        internal fun mergeStates(
+            server: HisaabState,
+            local: HisaabState,
+            base: Map<String, Set<String>>,
+            baseCashValues: Map<String, String> = emptyMap(),
+            preferServerOnUnbasedConflict: Boolean = false
+        ): HisaabState {
             val mergedParties = mergeByKey(server.parties, local.parties, base[PARTIES].orEmpty()) { it.name }
                 .mapIndexed { idx, p -> p.copy(position = idx) }
 
@@ -775,10 +827,40 @@ class CloudSyncManager(context: Context) {
             val mergedJournal = mergeByKey(server.journalEntries, local.journalEntries, base[JOURNAL].orEmpty()) { it.id }
                 .mapIndexed { idx, j -> j.copy(position = idx) }
 
-            val baseCash = base[CASH].orEmpty()
+            val baseCash = base[CASH].orEmpty() + baseCashValues.keys
             val mergedCash = LinkedHashMap<String, String>()
-            server.cashCounts.forEach { (d, amt) -> if (d !in baseCash || d in local.cashCounts) mergedCash[d] = amt }
-            local.cashCounts.forEach { (d, amt) -> if (d !in baseCash || mergedCash.containsKey(d)) mergedCash[d] = amt }
+            val allCashDates = LinkedHashSet<String>().apply {
+                addAll(server.cashCounts.keys)
+                addAll(local.cashCounts.keys)
+            }
+            allCashDates.forEach { d ->
+                val srvAmt = server.cashCounts[d]
+                val locAmt = local.cashCounts[d]
+                val baseAmt = baseCashValues[d]
+                val resolved: String? = when {
+                    srvAmt != null && locAmt != null -> {
+                        val srvNorm = UrduUtils.normalizeNumericInput(srvAmt)
+                        val locNorm = UrduUtils.normalizeNumericInput(locAmt)
+                        val baseNorm = baseAmt?.let { UrduUtils.normalizeNumericInput(it) }
+                        when {
+                            srvNorm == locNorm -> srvAmt
+                            // Server changed since base while local still holds the stale base value -> keep server's update!
+                            baseNorm != null && locNorm == baseNorm && srvNorm != baseNorm -> srvAmt
+                            // Local changed since base while server still holds the base value -> keep local's update!
+                            baseNorm != null && srvNorm == baseNorm && locNorm != baseNorm -> locAmt
+                            // No base value recorded (e.g. first sync on an older device) -> honor server when local isn't dirty
+                            baseNorm == null && preferServerOnUnbasedConflict -> srvAmt
+                            else -> locAmt
+                        }
+                    }
+                    srvAmt != null -> if (d !in baseCash) srvAmt else null // deleted locally if present in base
+                    locAmt != null -> if (d !in baseCash) locAmt else null // deleted on server if present in base
+                    else -> null
+                }
+                if (!resolved.isNullOrBlank()) {
+                    mergedCash[d] = resolved
+                }
+            }
 
             val baseAccounts = base[KHATA_ACCOUNTS].orEmpty()
             val khataMap = LinkedHashMap<String, KhataAccount>()

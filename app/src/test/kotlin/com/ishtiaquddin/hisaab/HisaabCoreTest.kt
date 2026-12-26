@@ -201,4 +201,54 @@ class HisaabCoreTest {
         assertEquals(1050.0, timeline.openingCash("2026-01-04"), 0.001)
         assertEquals(0.0, timeline.openingCash("2025-12-31"), 0.001)
     }
+
+    @Test
+    fun mergePrefersServerCashCountWhenLocalIsStale() {
+        val baseCash = mapOf("2026-12-25" to "50000")
+        val base = CloudSyncManager.idsOf(HisaabState(cashCounts = baseCash))
+        val server = HisaabState(cashCounts = mapOf("2026-12-25" to "75000")) // updated on server
+        val local = HisaabState(cashCounts = mapOf("2026-12-25" to "50000"))  // stale unchanged local value
+
+        val merged = CloudSyncManager.mergeStates(
+            server = server,
+            local = local,
+            base = base,
+            baseCashValues = baseCash
+        )
+
+        assertEquals("75000", merged.cashCounts["2026-12-25"])
+    }
+
+    @Test
+    fun mergePrefersLocalCashCountWhenLocalUpdatedAndServerUnchanged() {
+        val baseCash = mapOf("2026-12-25" to "50000")
+        val base = CloudSyncManager.idsOf(HisaabState(cashCounts = baseCash))
+        val server = HisaabState(cashCounts = mapOf("2026-12-25" to "50000")) // unchanged on server
+        val local = HisaabState(cashCounts = mapOf("2026-12-25" to "62000"))  // updated locally
+
+        val merged = CloudSyncManager.mergeStates(
+            server = server,
+            local = local,
+            base = base,
+            baseCashValues = baseCash
+        )
+
+        assertEquals("62000", merged.cashCounts["2026-12-25"])
+    }
+
+    @Test
+    fun mergePrefersServerCashCountOnUnbasedFirstSyncWhenLocalNotDirty() {
+        val server = HisaabState(cashCounts = mapOf("2026-12-25" to "80000"))
+        val local = HisaabState(cashCounts = mapOf("2026-12-25" to "50000"))
+
+        val merged = CloudSyncManager.mergeStates(
+            server = server,
+            local = local,
+            base = emptyMap(),
+            baseCashValues = emptyMap(),
+            preferServerOnUnbasedConflict = true
+        )
+
+        assertEquals("80000", merged.cashCounts["2026-12-25"])
+    }
 }
