@@ -54,6 +54,13 @@ data class KhataEntry(
     val credit: String = ""
 )
 
+/**
+ * Sorts khata entries in chronological order: Date (YYYY-MM-DD) -> Time (24h HH:mm) -> insertion position.
+ * Ensures editing an entry's date or time immediately repositions it and recalculates running balances accurately.
+ */
+fun List<KhataEntry>.sortedChronologically(): List<KhataEntry> =
+    sortedWith(compareBy<KhataEntry>({ it.date }, { it.time }, { it.position }))
+
 data class AppSettings(
     val title: String = "Hisaab Register",
     val darkTheme: Boolean = false,

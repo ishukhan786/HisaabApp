@@ -116,6 +116,7 @@ import com.ishtiaquddin.hisaab.data.KhataAccount
 import com.ishtiaquddin.hisaab.data.KhataAccountTrashItem
 import com.ishtiaquddin.hisaab.data.KhataEntry
 import com.ishtiaquddin.hisaab.data.KhataTrashItem
+import com.ishtiaquddin.hisaab.data.sortedChronologically
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.KhataFilterTab
 import com.ishtiaquddin.hisaab.ui.LocalIsEnglish
@@ -165,7 +166,9 @@ fun KhataScreen(
 
     if (selectedAccount != null) {
         val accountEntries = remember(state.khataEntries, selectedAccount.id) {
-            state.khataEntries.filter { it.khataId == selectedAccount.id }
+            state.khataEntries
+                .filter { it.khataId == selectedAccount.id }
+                .sortedChronologically()
         }
         val accountTrash = remember(state.khataTrash, selectedAccount.id) {
             state.khataTrash.filter { it.khataId == selectedAccount.id }

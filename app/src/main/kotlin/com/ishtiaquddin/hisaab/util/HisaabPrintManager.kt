@@ -20,6 +20,7 @@ import com.ishtiaquddin.hisaab.data.JournalEntry
 import com.ishtiaquddin.hisaab.data.KhataAccount
 import com.ishtiaquddin.hisaab.data.KhataEntry
 import com.ishtiaquddin.hisaab.data.RegisterEntry
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.time.LocalDateTime
@@ -300,6 +301,7 @@ object HisaabPrintManager {
         val scaleToPdfPt = pageWidthPt.toFloat() / viewWidthPx.toFloat()
         val webView = WebView(context).apply {
             settings.allowFileAccess = true
+            settings.javaScriptEnabled = true
             settings.textZoom = 100
             settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
             settings.useWideViewPort = false
@@ -319,48 +321,216 @@ object HisaabPrintManager {
                 view.layout(0, 0, viewWidthPx, view.measuredHeight.coerceAtLeast(viewHeightPx))
 
                 Handler(Looper.getMainLooper()).postDelayed({
-                    try {
-                        val contentH = view.measuredHeight.coerceAtLeast(viewHeightPx)
-                        val totalPages = ceil(contentH.toDouble() / viewHeightPx.toDouble()).toInt().coerceAtLeast(1)
-                        val pdfDoc = PdfDocument()
-                        val outFile = try {
-                            for (pageIdx in 0 until totalPages) {
-                                val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, pageIdx + 1).create()
-                                val page = pdfDoc.startPage(pageInfo)
-                                val canvas = page.canvas
-                                canvas.save()
-                                canvas.scale(scaleToPdfPt, scaleToPdfPt)
-                                canvas.translate(0f, -(pageIdx * viewHeightPx).toFloat())
-                                view.draw(canvas)
-                                canvas.restore()
-                                pdfDoc.finishPage(page)
-                            }
-                            val pdfDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
-                            val file = File(pdfDir, "$fileName.pdf")
-                            FileOutputStream(file).use { pdfDoc.writeTo(it) }
-                            file
-                        } finally {
-                            pdfDoc.close()
-                        }
+                    val js = """
+                        (function() {
+                          var thead = document.querySelector('table thead');
+                          var thRect = thead ? thead.getBoundingClientRect() : null;
+                          var rows = Array.prototype.slice.call(document.querySelectorAll('table tbody tr, table tfoot tr:not(.tfoot-gap)')).map(function(tr) {
+                            var r = tr.getBoundingClientRect();
+                            return { top: r.top, bottom: r.bottom };
+                          });
+                          var table = document.querySelector('table');
+                          var tblBottom = table ? table.getBoundingClientRect().bottom : 0;
+                          var extraEls = document.querySelectorAll('.summary-box, .foot, .words-line');
+                          var extraBottom = 0;
+                          for (var i = 0; i < extraEls.length; i++) {
+                            var er = extraEls[i].getBoundingClientRect();
+                            if (er.height > 1 && er.bottom > extraBottom) extraBottom = er.bottom;
+                          }
+                          var trueBottom = Math.max(tblBottom, extraBottom);
+                          if (trueBottom <= 0) {
+                            trueBottom = document.body.scrollHeight;
+                          }
+                          return JSON.stringify({
+                            docHeight: trueBottom,
+                            extraBottom: extraBottom,
+                            theadTop: thRect ? thRect.top : -1,
+                            theadBottom: thRect ? thRect.bottom : -1,
+                            rows: rows
+                          });
+                        })();
+                    """.trimIndent()
+                    view.evaluateJavascript(js) { rawResult ->
+                        try {
+                            val contentH = view.measuredHeight.coerceAtLeast(1)
+                            val topMarginNextPagePx = (24f * density) // ~0.63 cm top margin on page 2+
+                            val bottomMarginPx = topMarginNextPagePx  // exact same clean bottom margin as page 2 top margin
 
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/pdf"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, fileName)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        val chooser = Intent.createChooser(shareIntent, "PDF شیئر کریں").apply {
-                            if (context !is android.app.Activity) {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            var theadTopPx = -1f
+                            var theadBottomPx = -1f
+                            val rowBoundsPx = mutableListOf<Pair<Float, Float>>()
+                            var docBottomPx = contentH.toFloat()
+                            var extraBottomPx = 0f
+
+                            runCatching {
+                                if (!rawResult.isNullOrBlank() && rawResult != "null") {
+                                    // evaluateJavascript returns a JSON-encoded string literal
+                                    val unescaped = JSONObject("{\"v\":$rawResult}").getString("v")
+                                    val obj = JSONObject(unescaped)
+                                    val dh = obj.optDouble("docHeight", 0.0).toFloat() * density
+                                    if (dh > 0f) docBottomPx = dh
+                                    val eb = obj.optDouble("extraBottom", 0.0).toFloat() * density
+                                    if (eb > 0f) extraBottomPx = eb
+                                    val tt = obj.optDouble("theadTop", -1.0).toFloat()
+                                    val tb = obj.optDouble("theadBottom", -1.0).toFloat()
+                                    if (tt >= 0f && tb > tt) {
+                                        theadTopPx = tt * density
+                                        theadBottomPx = tb * density
+                                    }
+                                    val arr = obj.optJSONArray("rows")
+                                    if (arr != null) {
+                                        for (i in 0 until arr.length()) {
+                                            val r = arr.getJSONObject(i)
+                                            val rt = r.optDouble("top", 0.0).toFloat() * density
+                                            val rb = r.optDouble("bottom", 0.0).toFloat() * density
+                                            if (rb > rt) rowBoundsPx.add(rt to rb)
+                                        }
+                                    }
+                                }
                             }
+
+                            val maxRowBottom = rowBoundsPx.maxOfOrNull { it.second } ?: 0f
+                            docBottomPx = maxOf(docBottomPx, maxRowBottom + 2f * density)
+                            // Ensure the WebView is laid out tall enough to draw the very last row (e.g. tfoot total) without clipping
+                            val neededViewH = ceil(docBottomPx + 8f * density).toInt().coerceAtLeast(viewHeightPx)
+                            if (neededViewH > view.height) {
+                                view.measure(
+                                    View.MeasureSpec.makeMeasureSpec(viewWidthPx, View.MeasureSpec.EXACTLY),
+                                    View.MeasureSpec.makeMeasureSpec(neededViewH, View.MeasureSpec.EXACTLY)
+                                )
+                                view.layout(0, 0, viewWidthPx, neededViewH)
+                            }
+
+                            data class PdfSlice(
+                                val srcTop: Float,
+                                val srcBottom: Float,
+                                val destTop: Float,
+                                val repeatThead: Boolean
+                            )
+
+                            val slices = mutableListOf<PdfSlice>()
+                            val hasTableRows = rowBoundsPx.isNotEmpty()
+                            val theadH = if (theadTopPx >= 0f && theadBottomPx > theadTopPx) (theadBottomPx - theadTopPx) else 0f
+                            val usablePage1Bottom = viewHeightPx - bottomMarginPx
+                            val usableNextBottom = viewHeightPx - bottomMarginPx
+
+                            if (hasTableRows && (docBottomPx > usablePage1Bottom || maxRowBottom > usablePage1Bottom)) {
+                                // Page 1: starts at 0, ends at the last row bottom that fits above the 1cm bottom margin
+                                val firstOverflowIdx = rowBoundsPx.indexOfFirst { it.second > usablePage1Bottom }
+                                if (firstOverflowIdx <= 0) {
+                                    // Fallback if even header+row1 is taller than page 1
+                                    slices.add(PdfSlice(0f, usablePage1Bottom.coerceAtMost(docBottomPx), 0f, false))
+                                } else {
+                                    val page1End = rowBoundsPx[firstOverflowIdx - 1].second
+                                    slices.add(PdfSlice(0f, page1End, 0f, false))
+
+                                    var idx = firstOverflowIdx
+                                    while (idx < rowBoundsPx.size) {
+                                        val repeatHead = theadH > 0f
+                                        val destStart = topMarginNextPagePx + (if (repeatHead) theadH else 0f)
+                                        val availH = (usableNextBottom - destStart).coerceAtLeast(100f)
+                                        val sliceStart = rowBoundsPx[idx].first
+                                        var lastIdx = idx
+                                        while (lastIdx + 1 < rowBoundsPx.size &&
+                                            (rowBoundsPx[lastIdx + 1].second - sliceStart) <= availH
+                                        ) {
+                                            lastIdx++
+                                        }
+                                        val isFinalBatch = lastIdx == rowBoundsPx.lastIndex
+                                        val sliceEnd = if (isFinalBatch && (docBottomPx - sliceStart) <= availH) {
+                                            docBottomPx
+                                        } else {
+                                            rowBoundsPx[lastIdx].second
+                                        }
+                                        slices.add(PdfSlice(sliceStart, sliceEnd, destStart, repeatHead))
+                                        idx = lastIdx + 1
+                                    }
+                                    // Only add a trailing page if an actual footer/summary box exists below the last table row
+                                    val lastRendered = slices.last().srcBottom
+                                    if (extraBottomPx - lastRendered > 8f * density) {
+                                        slices.add(PdfSlice(lastRendered, extraBottomPx + 2f * density, topMarginNextPagePx, false))
+                                    }
+                                }
+                            } else {
+                                // Fits on a single page (or non-table document)
+                                val usableH = (viewHeightPx - bottomMarginPx).coerceAtLeast(200f)
+                                var y = 0f
+                                while (y < docBottomPx - 4f) {
+                                    val end = (y + usableH).coerceAtMost(docBottomPx)
+                                    slices.add(PdfSlice(y, end, if (y == 0f) 0f else topMarginNextPagePx, false))
+                                    y = end
+                                }
+                            }
+                            if (slices.isEmpty()) {
+                                slices.add(PdfSlice(0f, docBottomPx.coerceAtMost(usablePage1Bottom), 0f, false))
+                            }
+
+                            val pdfDoc = PdfDocument()
+                            val outFile = try {
+                                slices.forEachIndexed { pageIdx, slice ->
+                                    val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, pageIdx + 1).create()
+                                    val page = pdfDoc.startPage(pageInfo)
+                                    val canvas = page.canvas
+                                    canvas.drawColor(Color.WHITE)
+
+                                    // 1. Draw repeating table header on page 2+
+                                    if (slice.repeatThead && theadH > 0f) {
+                                        canvas.save()
+                                        canvas.scale(scaleToPdfPt, scaleToPdfPt)
+                                        canvas.clipRect(
+                                            0f,
+                                            topMarginNextPagePx,
+                                            viewWidthPx.toFloat(),
+                                            topMarginNextPagePx + theadH + 1f
+                                        )
+                                        canvas.translate(0f, topMarginNextPagePx - theadTopPx)
+                                        view.draw(canvas)
+                                        canvas.restore()
+                                    }
+
+                                    // 2. Draw exact row slice clipped cleanly above the 1cm bottom margin
+                                    val sliceH = (slice.srcBottom - slice.srcTop).coerceAtLeast(1f)
+                                    canvas.save()
+                                    canvas.scale(scaleToPdfPt, scaleToPdfPt)
+                                    canvas.clipRect(
+                                        0f,
+                                        slice.destTop,
+                                        viewWidthPx.toFloat(),
+                                        (slice.destTop + sliceH + 1f).coerceAtMost(viewHeightPx - bottomMarginPx + 2f)
+                                    )
+                                    canvas.translate(0f, slice.destTop - slice.srcTop)
+                                    view.draw(canvas)
+                                    canvas.restore()
+
+                                    pdfDoc.finishPage(page)
+                                }
+                                val pdfDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
+                                val file = File(pdfDir, "$fileName.pdf")
+                                FileOutputStream(file).use { pdfDoc.writeTo(it) }
+                                file
+                            } finally {
+                                pdfDoc.close()
+                            }
+
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/pdf"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, fileName)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            val chooser = Intent.createChooser(shareIntent, "PDF شیئر کریں").apply {
+                                if (context !is android.app.Activity) {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            }
+                            runCatching { context.startActivity(chooser) }
+                        } finally {
+                            activeWebView = null
+                            view.destroy()
                         }
-                        runCatching { context.startActivity(chooser) }
-                    } finally {
-                        activeWebView = null
-                        view.destroy()
                     }
-                }, 300L)
+                }, 320L)
             }
         }
         webView.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", null)
@@ -879,8 +1049,9 @@ $CALIBRI_FONT_CSS
             <head>
             <meta charset="UTF-8">
             <style>
-              @page { size: A4 portrait; margin: 8mm 5mm; }
+              @page { size: A4 portrait; margin: 6mm 5mm; }
 $CALIBRI_FONT_CSS
+              html, body { height: auto !important; min-height: 0 !important; }
               body { font-family: 'Calibri', sans-serif; color: #000000; margin: 0; padding: 6px 0.5cm; box-sizing: border-box; font-size: 11px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
               @media print { body { padding: 0; } }
               .letterhead { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; border-bottom: 2px solid #17634C; padding-bottom: 8px; margin-bottom: 8px; }
@@ -1004,7 +1175,7 @@ $CALIBRI_FONT_CSS
                 </colgroup>
                 <thead>
                   <tr>
-                    <th class="col-fit">سریل</th>
+                    <th class="col-fit">نمبر</th>
                     <th class="col-fit">تاریخ</th>
                     <th class="col-detail">تفصیل</th>
                     <th class="col-amt col-banam">بنام</th>
@@ -1103,7 +1274,7 @@ $CALIBRI_FONT_CSS
             <head>
             <meta charset="UTF-8">
             <style>
-              @page { size: A4 portrait; margin: 8mm 5mm; }
+              @page { size: A4 portrait; margin: 6mm 5mm; }
 $CALIBRI_FONT_CSS
               body { font-family: 'Calibri', sans-serif; color: #000000; margin: 0; padding: 6px 0.5cm; box-sizing: border-box; font-size: 12.5px; }
               @media print { body { padding: 0; } }

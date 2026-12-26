@@ -71,6 +71,7 @@ import com.ishtiaquddin.hisaab.data.AdminUserSummary
 import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.data.KhataAccount
 import com.ishtiaquddin.hisaab.data.KhataEntry
+import com.ishtiaquddin.hisaab.data.sortedChronologically
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.tr
 import com.ishtiaquddin.hisaab.ui.components.EmptyStateCard
@@ -701,7 +702,9 @@ private fun UserDataInspectorView(
     val inspectingKhata = selectedKhata
     if (inspectingKhata != null && userState != null) {
         val khataEntries = remember(userState.khataEntries, inspectingKhata.id) {
-            userState.khataEntries.filter { it.khataId == inspectingKhata.id }
+            userState.khataEntries
+                .filter { it.khataId == inspectingKhata.id }
+                .sortedChronologically()
         }
         AdminKhataDetailView(
             username = username,
