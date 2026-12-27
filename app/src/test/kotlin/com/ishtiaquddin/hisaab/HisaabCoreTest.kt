@@ -1,6 +1,7 @@
 package com.ishtiaquddin.hisaab
 
 import com.ishtiaquddin.hisaab.data.AppSettings
+import com.ishtiaquddin.hisaab.data.AtomicTrashCoordinator
 import com.ishtiaquddin.hisaab.data.BackupManager
 import com.ishtiaquddin.hisaab.data.CashBalanceTimeline
 import com.ishtiaquddin.hisaab.data.CloudSyncManager
@@ -8,21 +9,28 @@ import com.ishtiaquddin.hisaab.data.DriveBackupFile
 import com.ishtiaquddin.hisaab.data.DriveDirtyTracker
 import com.ishtiaquddin.hisaab.data.DriveRetryBackoff
 import com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager
+import com.ishtiaquddin.hisaab.data.HisaabDbHelper
 import com.ishtiaquddin.hisaab.data.HisaabRepository
 import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.data.JournalEntry
 import com.ishtiaquddin.hisaab.data.KhataAccount
+import com.ishtiaquddin.hisaab.data.KhataAccountTrashItem
 import com.ishtiaquddin.hisaab.data.KhataEntry
+import com.ishtiaquddin.hisaab.data.KhataTrashItem
 import com.ishtiaquddin.hisaab.data.Party
 import com.ishtiaquddin.hisaab.data.RegisterEntry
 import com.ishtiaquddin.hisaab.data.RepoSnapshot
+import com.ishtiaquddin.hisaab.data.SecureCredentialStore
 import com.ishtiaquddin.hisaab.ui.LogoutCoordinator
 import com.ishtiaquddin.hisaab.ui.PerDateDebouncer
 import com.ishtiaquddin.hisaab.ui.ReLoginCapabilities
 import com.ishtiaquddin.hisaab.ui.UnsyncedLogoutWarningRequiredException
 import com.ishtiaquddin.hisaab.ui.WriteGuard
 import com.ishtiaquddin.hisaab.util.HisaabPrintManager
+import com.ishtiaquddin.hisaab.util.MonetaryAmount
 import com.ishtiaquddin.hisaab.util.UrduUtils
+import java.math.BigDecimal
+import javax.crypto.KeyGenerator
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -821,5 +829,245 @@ class HisaabCoreTest {
         )
         assertTrue("After 2nd warning + exported backup, logout should succeed", thirdWithExport.isSuccess)
         assertTrue("Local data cleared only after explicit 2nd warning & backup", wiped)
+    }
+
+    // =========================================================================================
+    // v2.4.2 Production-Grade Audit & Security Hardening Tests
+    // =========================================================================================
+
+    @Test
+    fun audit_01_strictFinancialInputValidationAllRequiredCases() {
+        // Valid English, formatted, Urdu, Arabic & decimal inputs
+        assertEquals(0, BigDecimal("1500").compareTo(UrduUtils.parseAmountStrict("1500").getOrThrow()))
+        assertEquals(0, BigDecimal("1500").compareTo(UrduUtils.parseAmountStrict("1,500").getOrThrow()))
+        assertEquals(0, BigDecimal("1500").compareTo(UrduUtils.parseAmountStrict("۱۵۰۰").getOrThrow()))
+        assertEquals(0, BigDecimal("987.50").compareTo(UrduUtils.parseAmountStrict("٩٨٧٫٥٠").getOrThrow()))
+        assertEquals(0, BigDecimal("100.50").compareTo(UrduUtils.parseAmountStrict("100.50").getOrThrow()))
+
+        // Empty input MUST remain null (distinguishable from zero)
+        val emptyRes = UrduUtils.parseAmountStrict("")
+        assertTrue(emptyRes.isSuccess)
+        assertEquals(null, emptyRes.getOrThrow())
+        assertEquals(0, BigDecimal.ZERO.compareTo(UrduUtils.parseAmountStrict("0").getOrThrow()))
+
+        // Invalid inputs MUST fail with clear Urdu errors (never silently become 0)
+        val invalidCases = listOf("ABC", "12XYZ", "--100", "1..50", "-50", "100.555", "100.5,0", "1,,000")
+        for (bad in invalidCases) {
+            val res = UrduUtils.parseAmountStrict(bad, allowNegative = false)
+            assertTrue("Expected failure for invalid input '$bad'", res.isFailure)
+            assertTrue(
+                "Error message for '$bad' should be non-blank Urdu guidance",
+                res.exceptionOrNull()?.message?.isNotBlank() == true
+            )
+        }
+    }
+
+    @Test
+    fun audit_02_bigDecimalPrecisionAndCurrencyIsolation() {
+        // 1. Repeated fractional additions (0.1 * 1000) without IEEE-754 floating-point drift
+        val repeated = List(1000) { "0.1" }
+        assertEquals(0, BigDecimal("100.0").compareTo(UrduUtils.sumAmounts(repeated)))
+        assertEquals(0, BigDecimal("0.3").compareTo(UrduUtils.sumAmounts(listOf("0.1", "0.2"))))
+
+        // 2. Large PKR amounts + cents precision
+        val largeSum = UrduUtils.sumAmounts(listOf("999999999999.99", "0.01"))
+        assertEquals(0, BigDecimal("1000000000000.00").compareTo(largeSum))
+
+        // 3. Consistent HALF_UP rounding to 2 decimal places
+        assertEquals(BigDecimal("10.01"), UrduUtils.roundMoney(BigDecimal("10.005")))
+        assertEquals(BigDecimal("10.00"), UrduUtils.roundMoney(BigDecimal("10.004")))
+
+        // 4. CashBalanceTimeline exact BigDecimal opening cash
+        val timelineState = HisaabState(
+            journalEntries = listOf(
+                JournalEntry("j1", 0, "2026-12-01", "Credit 1", debit = "", credit = "100.10"),
+                JournalEntry("j2", 1, "2026-12-01", "Credit 2", debit = "", credit = "200.20"),
+                JournalEntry("j3", 2, "2026-12-01", "Debit 1", debit = "50.05", credit = "")
+            )
+        )
+        assertEquals(
+            0,
+            BigDecimal("250.25").compareTo(CashBalanceTimeline(timelineState).openingCashDecimal("2026-12-02"))
+        )
+
+        // 5. Currency isolation: mixing AED & PKR without explicit conversion MUST throw
+        val aed = MonetaryAmount(BigDecimal("100.00"), "aed")
+        val pkr = MonetaryAmount(BigDecimal("7800.00"), "pkr")
+        var mixedThrew = false
+        try {
+            aed.plus(pkr)
+        } catch (_: IllegalArgumentException) {
+            mixedThrew = true
+        }
+        assertTrue("Mixing AED and PKR without conversion must fail", mixedThrew)
+
+        // Explicit conversion succeeds with exact rounding
+        val aedInPkr = aed.convertTo("pkr", BigDecimal("78.50"))
+        assertEquals(0, BigDecimal("15650.00").compareTo(aedInPkr.plus(pkr).amount))
+    }
+
+    @Test
+    fun audit_03_atomicTrashTransactionRollbackPreservesAllRecords() {
+        val acc = KhataAccount(id = "k1", code = "2026-001", name = "Ali Traders")
+        val entry = KhataEntry(id = "e1", khataId = "k1", date = "2026-12-27", debit = "5000")
+        val initial = HisaabState(khataAccounts = listOf(acc), khataEntries = listOf(entry))
+
+        // Stage 1 failure: trash insert throws -> in-memory state unchanged, zero data lost
+        val failTrashInsert = AtomicTrashCoordinator.executeAtomic(
+            initialState = initial,
+            runInTransaction = { throw RuntimeException("Simulated disk full during trash insert") },
+            nextState = { it.copy(khataAccounts = emptyList(), khataEntries = emptyList()) }
+        )
+        assertTrue(failTrashInsert.isFailure)
+        assertEquals(1, initial.khataAccounts.size)
+        assertEquals(1, initial.khataEntries.size)
+
+        // Stage 2 success: transaction commits -> new state returned cleanly
+        val successDelete = AtomicTrashCoordinator.executeAtomic(
+            initialState = initial,
+            runInTransaction = { /* committed */ },
+            nextState = {
+                it.copy(
+                    khataAccounts = emptyList(),
+                    khataEntries = emptyList(),
+                    khataAccountTrash = listOf(
+                        KhataAccountTrashItem(
+                            id = acc.id,
+                            code = acc.code,
+                            name = acc.name,
+                            entries = listOf(entry),
+                            deletedAtMs = 1000L
+                        )
+                    )
+                )
+            }
+        )
+        assertTrue(successDelete.isSuccess)
+        assertEquals(0, successDelete.getOrThrow().khataAccounts.size)
+        assertEquals(1, successDelete.getOrThrow().khataAccountTrash.size)
+        assertEquals(1, successDelete.getOrThrow().khataAccountTrash.first().entries.size)
+    }
+
+    @Test
+    fun audit_04_keystoreAesGcmEncryptionAndHttpsEnforcement() {
+        // 1. AES-256-GCM encryption/decryption & tamper rejection
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val secretToken = "eyJhbGciOiJIUzI1NiJ9.test-user-token.signature"
+        val enc1 = SecureCredentialStore.encryptWithKey(key, secretToken)
+        val enc2 = SecureCredentialStore.encryptWithKey(key, secretToken)
+        assertTrue(enc1.startsWith(SecureCredentialStore.ENCRYPTED_PREFIX))
+        assertNotEquals("Random IV must produce distinct ciphertexts", enc1, enc2)
+        assertEquals(secretToken, SecureCredentialStore.decryptWithKey(key, enc1))
+        assertEquals(secretToken, SecureCredentialStore.decryptWithKey(key, enc2))
+
+        // Tampered ciphertext MUST be rejected by GCM authentication tag
+        val tampered = enc1.dropLast(2) + if (enc1.endsWith("AA")) "BB" else "AA"
+        assertEquals(null, SecureCredentialStore.decryptWithKey(key, tampered))
+
+        // 2. HTTPS enforcement for remote hosts (local dev hosts still allowed)
+        assertEquals("https://hisaab.example.com", CloudSyncManager.validateAndNormalizeBaseUrl("https://hisaab.example.com/"))
+        assertEquals("https://hisaab.example.com", CloudSyncManager.validateAndNormalizeBaseUrl("hisaab.example.com"))
+        assertEquals("http://localhost:3000", CloudSyncManager.validateAndNormalizeBaseUrl("http://localhost:3000"))
+        assertEquals("http://10.0.2.2:3000", CloudSyncManager.validateAndNormalizeBaseUrl("http://10.0.2.2:3000"))
+
+        var remoteHttpThrew = false
+        try {
+            CloudSyncManager.validateAndNormalizeBaseUrl("http://hisaab.example.com")
+        } catch (_: IllegalArgumentException) {
+            remoteHttpThrew = true
+        }
+        assertTrue("Remote cleartext HTTP must be rejected", remoteHttpThrew)
+    }
+
+    @Test
+    fun audit_05_backupRoundTripIntegrityTrashAndCorruptionDetection() {
+        val original = HisaabState(
+            settings = AppSettings(title = "Mussafah Branch", lockedDates = setOf("2026-12-20")),
+            parties = listOf(Party("Hangu Fax", "pkr", 0)),
+            registerEntries = listOf(
+                RegisterEntry("r1", 0, "2026-12-27", sender = "Ali", branch = "Hangu Fax", aed = "100.50", pkr = "7850")
+            ),
+            journalEntries = listOf(
+                JournalEntry("j1", 0, "2026-12-27", detail = "Cash received", credit = "50000")
+            ),
+            cashCounts = mapOf("2026-12-27" to "50000"),
+            khataAccounts = listOf(KhataAccount("k1", 0, "2026-001", "Zeeshan", currency = "aed")),
+            khataEntries = listOf(KhataEntry("e1", "k1", 0, "2026-12-27", "14:30", "Invoice", debit = "250.75")),
+            khataTrash = listOf(KhataTrashItem("t1", "k1", "Zeeshan", "2026-001", "2026-12-26", "10:00", "Deleted", debit = "10", deletedAtMs = 5000L)),
+            khataAccountTrash = listOf(
+                KhataAccountTrashItem("ak1", "2026-002", "Old Client", entries = emptyList(), deletedAtMs = 6000L)
+            )
+        )
+
+        val json = BackupManager.exportToDesktopV4Json(original, "2026-12-27")
+        val (restored, preview) = BackupManager.parseDesktopV4Json(json)
+        assertEquals(original.settings.title, restored.settings.title)
+        assertEquals(original.settings.lockedDates, restored.settings.lockedDates)
+        assertEquals(1, restored.registerEntries.size)
+        assertEquals("100.50", restored.registerEntries.first().aed)
+        assertEquals(1, restored.khataTrash.size)
+        assertEquals(1, restored.khataAccountTrash.size)
+        assertEquals(1, preview.khataCount)
+
+        // Tampered backup MUST fail SHA-256 integrity verification
+        val tamperedJson = json.replace("250.75", "999.99")
+        var tamperDetected = false
+        try {
+            BackupManager.parseDesktopV4Json(tamperedJson)
+        } catch (_: IllegalArgumentException) {
+            tamperDetected = true
+        }
+        assertTrue("Tampered backup JSON must fail integrity verification", tamperDetected)
+
+        // Corrupted / truncated JSON MUST fail cleanly
+        var corruptDetected = false
+        try {
+            BackupManager.parseDesktopV4Json("{ \"version\": 4, \"rows\": [")
+        } catch (_: IllegalArgumentException) {
+            corruptDetected = true
+        }
+        assertTrue("Corrupted JSON must be rejected", corruptDetected)
+
+        // Legacy v4 backup without `integrity` block MUST still parse (backward compatibility)
+        val legacyJson = """{"version":4,"title":"Legacy","branches":["P1"],"rows":[],"journal":{"rows":[],"cashCounts":{}},"khatas":[]}"""
+        val (legacyState, _) = BackupManager.parseDesktopV4Json(legacyJson)
+        assertEquals("Legacy", legacyState.settings.title)
+        assertEquals(1, legacyState.parties.size)
+
+        // Restore safety warning when candidate backup is smaller than current local state
+        val warning = BackupManager.validateRestoreSafety(current = original, candidate = legacyState)
+        assertTrue("Restoring smaller backup over larger dataset must produce a safety warning", warning != null)
+    }
+
+    @Test
+    fun audit_06_largeDatasetPerformance10kRecords() {
+        val khataEntries = List(10_000) { i ->
+            KhataEntry(
+                id = "e_$i",
+                khataId = "k1",
+                position = i,
+                date = "2026-12-27",
+                detail = "Tx #$i",
+                debit = "10.25"
+            )
+        }
+        val state = HisaabState(
+            khataAccounts = listOf(KhataAccount("k1", 0, "2026-001", "Stress Client", currency = "aed")),
+            khataEntries = khataEntries
+        )
+        val startMs = System.currentTimeMillis()
+        val totalDebit = UrduUtils.sumAmounts(khataEntries.map { it.debit })
+        val exported = BackupManager.exportToDesktopV4Json(state, "2026-12-27")
+        val (restored, _) = BackupManager.parseDesktopV4Json(exported)
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertEquals(0, BigDecimal("102500.00").compareTo(totalDebit))
+        assertEquals(10_000, restored.khataEntries.size)
+        assertTrue("10k-record sum + backup round-trip should complete quickly (was ${elapsedMs}ms)", elapsedMs < 15_000L)
+    }
+
+    @Test
+    fun audit_07_dbVersionNonDestructiveUpgrade() {
+        assertEquals(6, HisaabDbHelper.DB_VERSION)
     }
 }

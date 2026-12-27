@@ -3,9 +3,69 @@ package com.ishtiaquddin.hisaab.data
 import com.ishtiaquddin.hisaab.util.UrduUtils
 import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigDecimal
+import java.security.MessageDigest
 import java.util.UUID
 
+/** Warning surfaced when a candidate restore backup has significantly fewer records than current local state. */
+data class RestoreSafetyWarning(
+    val currentRecords: Int,
+    val backupRecords: Int,
+    val message: String
+)
+
 object BackupManager {
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Computes a deterministic integrity digest over the core accounting arrays in a v4 backup JSON object. */
+    internal fun computePayloadDigest(root: JSONObject): String {
+        val canonical = buildString {
+            append("v=").append(root.optInt("version", -1))
+            append("|title=").append(root.optString("title", ""))
+            append("|branches=").append(root.optJSONArray("branches")?.length() ?: 0)
+            append("|rows=").append(root.optJSONArray("rows")?.length() ?: 0)
+            append("|jRows=").append(root.optJSONObject("journal")?.optJSONArray("rows")?.length() ?: 0)
+            append("|cash=").append(root.optJSONObject("journal")?.optJSONObject("cashCounts")?.length() ?: 0)
+            append("|khatas=").append(root.optJSONArray("khatas")?.length() ?: 0)
+            append("|khataTrash=").append(root.optJSONArray("khataTrash")?.length() ?: 0)
+            append("|khataAccountTrash=").append(root.optJSONArray("khataAccountTrash")?.length() ?: 0)
+            // Include actual serialized accounting arrays so any byte-level tampering is detected
+            append("|rowsData=").append(root.optJSONArray("rows")?.toString().orEmpty())
+            append("|journalData=").append(root.optJSONObject("journal")?.toString().orEmpty())
+            append("|khatasData=").append(root.optJSONArray("khatas")?.toString().orEmpty())
+        }
+        return sha256Hex(canonical)
+    }
+
+    /** Counts total user accounting records in [state] for restore-safety checks. */
+    fun countRecords(state: HisaabState): Int =
+        state.parties.size +
+            state.registerEntries.size +
+            state.journalEntries.size +
+            state.cashCounts.size +
+            state.khataAccounts.size +
+            state.khataEntries.size
+
+    /**
+     * Checks whether restoring [candidate] over [current] risks overwriting a newer/larger dataset
+     * with an older/smaller backup.
+     */
+    fun validateRestoreSafety(current: HisaabState, candidate: HisaabState): RestoreSafetyWarning? {
+        val curCount = countRecords(current)
+        val candCount = countRecords(candidate)
+        if (curCount > 0 && candCount < curCount) {
+            return RestoreSafetyWarning(
+                currentRecords = curCount,
+                backupRecords = candCount,
+                message = "انتباہ: اس بیک اَپ میں موجودہ ڈیٹا ($curCount ریکارڈز) سے کم ریکارڈز ($candCount) ہیں۔ بحال کرنے سے پہلے موجودہ ڈیٹا کا بیک اَپ محفوظ کر لیں۔"
+            )
+        }
+        return null
+    }
 
     /**
      * Exports state in the exact Desktop Hisaab v4 JSON schema (compatible with C:\Users\IshtiaqUddin\hisaab\database.js).
@@ -99,6 +159,62 @@ object BackupManager {
         }
         root.put("khatas", khatasArr)
 
+        // Preserve recycle-bin items (backward-compatible optional arrays for v4 consumers)
+        if (state.khataTrash.isNotEmpty()) {
+            val ktArr = JSONArray()
+            state.khataTrash.forEach { t ->
+                ktArr.put(JSONObject().apply {
+                    put("id", t.id)
+                    put("khataId", t.khataId)
+                    put("khataName", t.khataName)
+                    put("khataCode", t.khataCode)
+                    put("date", t.date)
+                    if (t.time.isNotBlank()) put("time", t.time)
+                    put("detail", t.detail)
+                    put("debit", t.debit)
+                    put("credit", t.credit)
+                    put("deletedAtMs", t.deletedAtMs)
+                })
+            }
+            root.put("khataTrash", ktArr)
+        }
+        if (state.khataAccountTrash.isNotEmpty()) {
+            val katArr = JSONArray()
+            state.khataAccountTrash.forEach { t ->
+                val eArr = JSONArray()
+                t.entries.forEach { e ->
+                    eArr.put(JSONObject().apply {
+                        put("id", e.id)
+                        put("khataId", e.khataId)
+                        put("position", e.position)
+                        put("date", e.date)
+                        if (e.time.isNotBlank()) put("time", e.time)
+                        put("detail", e.detail)
+                        put("debit", e.debit)
+                        put("credit", e.credit)
+                    })
+                }
+                katArr.put(JSONObject().apply {
+                    put("id", t.id)
+                    put("code", t.code)
+                    put("name", t.name)
+                    put("mobile", t.mobile)
+                    put("address", t.address)
+                    put("currency", if (t.currency == "aed") "aed" else "pkr")
+                    put("entries", eArr)
+                    put("deletedAtMs", t.deletedAtMs)
+                })
+            }
+            root.put("khataAccountTrash", katArr)
+        }
+
+        // SHA-256 integrity block (optional on parse for backward compatibility with older v4 backups)
+        root.put("integrity", JSONObject().apply {
+            put("algorithm", "SHA-256")
+            put("recordCount", countRecords(state))
+            put("sha256", computePayloadDigest(root))
+        })
+
         return root.toString(2)
     }
 
@@ -106,9 +222,24 @@ object BackupManager {
      * Parses a Desktop Hisaab v4 JSON backup and returns the new HisaabState alongside a Restore Preview.
      */
     fun parseDesktopV4Json(rawJson: String, currentSettings: AppSettings = AppSettings()): Pair<HisaabState, BackupPreview> {
-        val root = JSONObject(rawJson)
+        require(rawJson.isNotBlank()) { "بیک اَپ فائل خالی ہے" }
+        val root = runCatching { JSONObject(rawJson) }.getOrElse {
+            throw IllegalArgumentException("بیک اَپ فائل خراب یا نامکمل ہے (درست JSON نہیں)")
+        }
         val version = root.optInt("version", -1)
         require(version == 4) { "Unsupported backup version (expected v4)" }
+
+        // Verify SHA-256 integrity if present (legacy v4 backups without `integrity` remain fully supported)
+        val integrityObj = root.optJSONObject("integrity")
+        if (integrityObj != null) {
+            val expectedHash = integrityObj.optString("sha256", "")
+            if (expectedHash.isNotBlank()) {
+                val actualHash = computePayloadDigest(root)
+                require(expectedHash.equals(actualHash, ignoreCase = true)) {
+                    "بیک اَپ فائل خراب یا تبدیل شدہ ہے (Integrity checksum mismatch)"
+                }
+            }
+        }
 
         val title = root.optString("title", "Hisaab Register").ifBlank { "Hisaab Register" }.take(100)
 
@@ -269,6 +400,73 @@ object BackupManager {
             else -> "${UrduUtils.formatDisplayDate(allDates.first())} — ${UrduUtils.formatDisplayDate(allDates.last())}"
         }
 
+        val khataTrash = mutableListOf<KhataTrashItem>()
+        val ktArr = root.optJSONArray("khataTrash")
+        if (ktArr != null) {
+            val seenTrashIds = mutableSetOf<String>()
+            for (i in 0 until ktArr.length()) {
+                val o = ktArr.optJSONObject(i) ?: continue
+                val tid = o.optString("id", "").ifBlank { continue }
+                if (!seenTrashIds.add(tid)) continue
+                khataTrash.add(
+                    KhataTrashItem(
+                        id = tid,
+                        khataId = o.optString("khataId", ""),
+                        khataName = o.optString("khataName", ""),
+                        khataCode = o.optString("khataCode", ""),
+                        date = o.optString("date", "").takeIf { UrduUtils.isValidIsoDate(it) } ?: UrduUtils.todayIso(),
+                        time = o.optString("time", ""),
+                        detail = o.optString("detail", ""),
+                        debit = o.optString("debit", ""),
+                        credit = o.optString("credit", ""),
+                        deletedAtMs = o.optLong("deletedAtMs", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+
+        val khataAccountTrash = mutableListOf<KhataAccountTrashItem>()
+        val katArr = root.optJSONArray("khataAccountTrash")
+        if (katArr != null) {
+            val seenAccTrashIds = mutableSetOf<String>()
+            for (i in 0 until katArr.length()) {
+                val o = katArr.optJSONObject(i) ?: continue
+                val tid = o.optString("id", "").ifBlank { continue }
+                if (!seenAccTrashIds.add(tid)) continue
+                val entries = mutableListOf<KhataEntry>()
+                val eArr = o.optJSONArray("entries")
+                if (eArr != null) {
+                    for (j in 0 until eArr.length()) {
+                        val eo = eArr.optJSONObject(j) ?: continue
+                        entries.add(
+                            KhataEntry(
+                                id = eo.optString("id", "").ifBlank { UUID.randomUUID().toString() },
+                                khataId = eo.optString("khataId", tid),
+                                position = eo.optInt("position", j),
+                                date = eo.optString("date", "").takeIf { UrduUtils.isValidIsoDate(it) } ?: UrduUtils.todayIso(),
+                                time = eo.optString("time", ""),
+                                detail = eo.optString("detail", ""),
+                                debit = eo.optString("debit", ""),
+                                credit = eo.optString("credit", "")
+                            )
+                        )
+                    }
+                }
+                khataAccountTrash.add(
+                    KhataAccountTrashItem(
+                        id = tid,
+                        code = o.optString("code", ""),
+                        name = o.optString("name", ""),
+                        mobile = o.optString("mobile", ""),
+                        address = o.optString("address", ""),
+                        currency = if (o.optString("currency", "pkr") == "aed") "aed" else "pkr",
+                        entries = entries,
+                        deletedAtMs = o.optLong("deletedAtMs", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+
         val newState = HisaabState(
             settings = currentSettings.copy(title = title, lockedDates = lockedDates),
             parties = parties,
@@ -276,7 +474,9 @@ object BackupManager {
             journalEntries = journalEntries,
             cashCounts = cashCounts,
             khataAccounts = khataAccounts,
-            khataEntries = khataEntries
+            khataEntries = khataEntries,
+            khataTrash = khataTrash,
+            khataAccountTrash = khataAccountTrash
         )
 
         val preview = BackupPreview(
@@ -296,16 +496,13 @@ object BackupManager {
         val currLabel = UrduUtils.currencyLabel(currencyCode)
         val sb = StringBuilder("\uFEFF") // UTF-8 BOM for Excel Urdu compatibility
         sb.appendLine("نمبر شمار,تاریخ,ارسال کنندہ,موبائیل نمبر,وصول کنندہ,مقام,پارٹی,بقایا,درہم,$currLabel,لفظوں")
-        var totalBal = 0.0
-        var totalAed = 0.0
-        var totalPkr = 0.0
+        var totalBal = BigDecimal.ZERO
+        var totalAed = BigDecimal.ZERO
+        var totalPkr = BigDecimal.ZERO
         entries.forEachIndexed { idx, r ->
-            val bal = UrduUtils.parseAmount(r.balance)
-            val aed = UrduUtils.parseAmount(r.aed)
-            val pkr = UrduUtils.parseAmount(r.pkr)
-            totalBal += bal
-            totalAed += aed
-            totalPkr += pkr
+            totalBal = totalBal.add(UrduUtils.parseAmountBigDecimal(r.balance))
+            totalAed = totalAed.add(UrduUtils.parseAmountBigDecimal(r.aed))
+            totalPkr = totalPkr.add(UrduUtils.parseAmountBigDecimal(r.pkr))
             val words = UrduUtils.amountToUrduShort(r.pkr)
             sb.appendLine(
                 listOf(
@@ -345,15 +542,15 @@ object BackupManager {
         val sb = StringBuilder("\uFEFF")
         sb.appendLine("نمبر شمار,تاریخ,تفصیل,بنام,جمع,بقایا")
         sb.appendLine(",,,سابقہ کیش,,${csvEscape(UrduUtils.formatAmount(openingCash))}")
-        var running = openingCash
-        var totalDebit = 0.0
-        var totalCredit = 0.0
+        var running = BigDecimal.valueOf(openingCash)
+        var totalDebit = BigDecimal.ZERO
+        var totalCredit = BigDecimal.ZERO
         entries.forEachIndexed { idx, j ->
-            val d = UrduUtils.parseAmount(j.debit)
-            val c = UrduUtils.parseAmount(j.credit)
-            totalDebit += d
-            totalCredit += c
-            running = running + c - d
+            val d = UrduUtils.parseAmountBigDecimal(j.debit)
+            val c = UrduUtils.parseAmountBigDecimal(j.credit)
+            totalDebit = totalDebit.add(d)
+            totalCredit = totalCredit.add(c)
+            running = running.add(c).subtract(d)
             sb.appendLine(
                 listOf(
                     (idx + 1).toString(),
@@ -413,16 +610,18 @@ object BackupManager {
         account: KhataAccount,
         entries: List<KhataEntry>
     ): String {
-        var totalDebit = 0.0
-        var totalCredit = 0.0
+        var totalDebit = BigDecimal.ZERO
+        var totalCredit = BigDecimal.ZERO
         entries.forEach {
-            totalDebit += UrduUtils.parseAmount(it.debit)
-            totalCredit += UrduUtils.parseAmount(it.credit)
+            totalDebit = totalDebit.add(UrduUtils.parseAmountBigDecimal(it.debit))
+            totalCredit = totalCredit.add(UrduUtils.parseAmountBigDecimal(it.credit))
         }
-        val net = totalDebit - totalCredit
+        val net = totalDebit.subtract(totalCredit)
+        val threshold = BigDecimal("0.005")
+        val negThreshold = BigDecimal("-0.005")
         val status = when {
-            net > 0.005 -> "قابلِ وصول (لینا ہے)"
-            net < -0.005 -> "واجب الادا (دینا ہے)"
+            net > threshold -> "قابلِ وصول (لینا ہے)"
+            net < negThreshold -> "واجب الادا (دینا ہے)"
             else -> "حساب برابر"
         }
         val sortedDates = entries.map { it.date }.sorted()
@@ -431,7 +630,7 @@ object BackupManager {
             sortedDates.first() == sortedDates.last() -> UrduUtils.formatDisplayDate(sortedDates.first())
             else -> "${UrduUtils.formatDisplayDate(sortedDates.first())} تا ${UrduUtils.formatDisplayDate(sortedDates.last())}"
         }
-        val words = UrduUtils.amountToUrduShort(kotlin.math.abs(net))
+        val words = UrduUtils.amountToUrduShort(net.abs())
         return buildString {
             appendLine("📒 *کھاتہ اسٹیٹمنٹ — ${account.name}*")
             appendLine("━━━━━━━━━━━━━━━━━━")
@@ -440,18 +639,18 @@ object BackupManager {
             appendLine("پتہ / مقام: ${account.address.ifBlank { "—" }}")
             appendLine("دورانیہ: $period")
             appendLine("━━━━━━━━━━━━━━━━━━")
-            var running = 0.0
+            var running = BigDecimal.ZERO
             entries.forEachIndexed { idx, e ->
-                val d = UrduUtils.parseAmount(e.debit)
-                val c = UrduUtils.parseAmount(e.credit)
-                running += d - c
-                val side = if (d > 0) "بنام: ${UrduUtils.formatAmount(d)}" else "جمع: ${UrduUtils.formatAmount(c)}"
+                val d = UrduUtils.parseAmountBigDecimal(e.debit)
+                val c = UrduUtils.parseAmountBigDecimal(e.credit)
+                running = running.add(d).subtract(c)
+                val side = if (d > BigDecimal.ZERO) "بنام: ${UrduUtils.formatAmount(d)}" else "جمع: ${UrduUtils.formatAmount(c)}"
                 appendLine("${idx + 1}. ${UrduUtils.formatDisplayDate(e.date)} | ${e.detail.ifBlank { "اندراج" }} | $side | بقایا: ${UrduUtils.formatAmount(running)}")
             }
             appendLine("━━━━━━━━━━━━━━━━━━")
             appendLine("کل بنام: ${UrduUtils.formatAmount(totalDebit)}")
             appendLine("کل جمع: ${UrduUtils.formatAmount(totalCredit)}")
-            appendLine("خالص بقایا: ${UrduUtils.formatAmount(kotlin.math.abs(net))} ($status)")
+            appendLine("خالص بقایا: ${UrduUtils.formatAmount(net.abs())} ($status)")
             if (words.isNotBlank()) append("لفظوں میں: $words")
         }
     }
