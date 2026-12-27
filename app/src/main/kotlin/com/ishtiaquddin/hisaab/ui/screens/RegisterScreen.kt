@@ -1532,7 +1532,7 @@ private fun RegisterEntryDialog(
                             onValueChange = { balance = it; errorMsg = null },
                             label = { Text(tr("بقایا", "Balance")) },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         )
@@ -1541,7 +1541,7 @@ private fun RegisterEntryDialog(
                             onValueChange = { aed = it; errorMsg = null },
                             label = { Text(tr("درہم", "AED")) },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         )
@@ -1551,7 +1551,7 @@ private fun RegisterEntryDialog(
                         onValueChange = { pkr = it; errorMsg = null },
                         label = { Text(currLabel) },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )

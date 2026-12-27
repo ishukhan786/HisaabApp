@@ -312,7 +312,7 @@ fun JournalScreen(
                             placeholder = { Text(tr("نقدی گن کر درج کریں...", "Enter physical cash count...")) },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -765,7 +765,7 @@ private fun JournalEntryDialog(
                             onValueChange = { debit = it; errorMsg = null },
                             label = { Text(tr("بنام (ادائیگی)", "Debit (Paid)")) },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         )
@@ -774,7 +774,7 @@ private fun JournalEntryDialog(
                             onValueChange = { credit = it; errorMsg = null },
                             label = { Text(tr("جمع (وصولی)", "Credit (Received)")) },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         )

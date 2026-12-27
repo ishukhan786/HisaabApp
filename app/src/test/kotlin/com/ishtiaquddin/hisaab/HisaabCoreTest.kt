@@ -841,12 +841,14 @@ class HisaabCoreTest {
 
     @Test
     fun audit_01_strictFinancialInputValidationAllRequiredCases() {
-        // Valid English, formatted, Urdu, Arabic & decimal inputs
+        // Valid English, formatted, Urdu & Arabic integer inputs (default maxDecimalPlaces = 0)
         assertEquals(0, BigDecimal("1500").compareTo(UrduUtils.parseAmountStrict("1500").getOrThrow()))
         assertEquals(0, BigDecimal("1500").compareTo(UrduUtils.parseAmountStrict("1,500").getOrThrow()))
         assertEquals(0, BigDecimal("1500").compareTo(UrduUtils.parseAmountStrict("۱۵۰۰").getOrThrow()))
-        assertEquals(0, BigDecimal("987.50").compareTo(UrduUtils.parseAmountStrict("٩٨٧٫٥٠").getOrThrow()))
-        assertEquals(0, BigDecimal("100.50").compareTo(UrduUtils.parseAmountStrict("100.50").getOrThrow()))
+        // Decimal inputs rejected by default (integer-only mode), allowed only when maxDecimalPlaces > 0 (e.g., auditRate)
+        assertTrue("Decimals rejected in default integer-only mode", UrduUtils.parseAmountStrict("100.50").isFailure)
+        assertEquals(0, BigDecimal("987.50").compareTo(UrduUtils.parseAmountStrict("٩٨٧٫٥٠", maxDecimalPlaces = 2).getOrThrow()))
+        assertEquals(0, BigDecimal("100.50").compareTo(UrduUtils.parseAmountStrict("100.50", maxDecimalPlaces = 2).getOrThrow()))
 
         // Empty input MUST remain null (distinguishable from zero)
         val emptyRes = UrduUtils.parseAmountStrict("")
@@ -877,9 +879,14 @@ class HisaabCoreTest {
         val largeSum = UrduUtils.sumAmounts(listOf("999999999999.99", "0.01"))
         assertEquals(0, BigDecimal("1000000000000.00").compareTo(largeSum))
 
-        // 3. Consistent HALF_UP rounding to 2 decimal places
-        assertEquals(BigDecimal("10.01"), UrduUtils.roundMoney(BigDecimal("10.005")))
-        assertEquals(BigDecimal("10.00"), UrduUtils.roundMoney(BigDecimal("10.004")))
+        // 3. Consistent HALF_UP rounding (integer default + explicit 2-decimal scale)
+        assertEquals(BigDecimal("10"), UrduUtils.roundMoney(BigDecimal("10.4")))
+        assertEquals(BigDecimal("11"), UrduUtils.roundMoney(BigDecimal("10.5")))
+        assertEquals(BigDecimal("10.01"), UrduUtils.roundMoney(BigDecimal("10.005"), 2))
+        assertEquals(BigDecimal("10.00"), UrduUtils.roundMoney(BigDecimal("10.004"), 2))
+        // formatAmount always outputs integer (no decimals)
+        assertEquals("1,235", UrduUtils.formatAmount(BigDecimal("1234.60")))
+        assertEquals("1,234", UrduUtils.formatAmount(BigDecimal("1234.40")))
 
         // 4. CashBalanceTimeline exact BigDecimal opening cash
         val timelineState = HisaabState(
@@ -1310,7 +1317,7 @@ class HisaabCoreTest {
         assertEquals("ایک لاکھ", UrduUtils.amountToUrduShort("100000"))
         assertEquals("ایک ہزار ایک", UrduUtils.amountToUrduShort("1001"))
         assertEquals("صفر", UrduUtils.amountToUrduShort("0"))
-        assertEquals("ایک سو پچاس اعشاریہ پچاس", UrduUtils.amountToUrduShort("150.50"))
+        assertEquals("ایک سو اکیاون", UrduUtils.amountToUrduShort("150.50"))
         assertEquals("منفی پانچ سو", UrduUtils.amountToUrduShort("-500"))
     }
 
@@ -1373,5 +1380,37 @@ class HisaabCoreTest {
         ).sortedChronologically()
         assertEquals(listOf("e1", "e2"), entries.map { it.id })
         assertEquals("09:00", UrduUtils.normalizeTime24("9:00"))
+    }
+
+    @Test
+    fun v253_jpgPagingNeverEmitsEmptyTrailingPage() {
+        // Portrait 794 CSS px @ 3x density = 2382 viewWidthPx, target 2160px wide -> maxSrcSliceH ~= 2140 px.
+        // Real content ends at 1950 px (fits in 1 page), but trailing CSS padding/viewport inflates total height to 2400 px.
+        val pages = HisaabPrintManager.planJpgPages(
+            viewWidthPx = 2382,
+            fullContentHeightPx = 2400,
+            targetBitmapWidth = 2160,
+            rowBottomsPx = listOf(400, 800, 1200, 1600, 1950),
+            lastContentBottomPx = 1950
+        )
+        assertEquals("Trailing whitespace must NOT spawn an empty 2nd JPG page", 1, pages.size)
+        assertEquals(0, pages[0].srcTopPx)
+        assertTrue("Single page must cover all real content", pages[0].srcHeightPx >= 1950)
+    }
+
+    @Test
+    fun v254_tabBackStackNavigatesBackThroughTabsToDashboard() {
+        val stack = com.ishtiaquddin.hisaab.ui.TabBackStack(com.ishtiaquddin.hisaab.ui.MainTab.DASHBOARD)
+        stack.navigateTo(com.ishtiaquddin.hisaab.ui.MainTab.REGISTER)
+        stack.navigateTo(com.ishtiaquddin.hisaab.ui.MainTab.JOURNAL)
+        stack.navigateTo(com.ishtiaquddin.hisaab.ui.MainTab.KHATA)
+        // Duplicate navigation to current tab must not pollute stack
+        stack.navigateTo(com.ishtiaquddin.hisaab.ui.MainTab.KHATA)
+
+        assertEquals(com.ishtiaquddin.hisaab.ui.MainTab.JOURNAL, stack.popBack())
+        assertEquals(com.ishtiaquddin.hisaab.ui.MainTab.REGISTER, stack.popBack())
+        assertEquals(com.ishtiaquddin.hisaab.ui.MainTab.DASHBOARD, stack.popBack())
+        // At root Dashboard with empty history, popBack returns null (triggers double-back exit)
+        assertEquals(null, stack.popBack())
     }
 }

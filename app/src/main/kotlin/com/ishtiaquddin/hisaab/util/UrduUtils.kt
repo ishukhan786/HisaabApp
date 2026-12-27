@@ -145,7 +145,7 @@ object UrduUtils {
     fun parseAmountStrict(
         input: String,
         allowNegative: Boolean = false,
-        maxDecimalPlaces: Int = 2,
+        maxDecimalPlaces: Int = 0,
         fieldLabelUr: String = "رقم"
     ): Result<BigDecimal?> {
         val trimmed = input.trim()
@@ -203,6 +203,11 @@ object UrduUtils {
             )
         }
         val fractional = noCommas.substringAfter('.', "")
+        if (maxDecimalPlaces == 0 && (noCommas.contains('.') || fractional.isNotEmpty())) {
+            return Result.failure(
+                IllegalArgumentException("$fieldLabelUr میں اعشاریہ (.) کی اجازت نہیں — صرف مکمل عدد درج کریں: «$trimmed»")
+            )
+        }
         if (fractional.length > maxDecimalPlaces) {
             return Result.failure(
                 IllegalArgumentException("$fieldLabelUr میں اعشاریہ کے بعد زیادہ سے زیادہ $maxDecimalPlaces ہندسے ہو سکتے ہیں: «$trimmed»")
@@ -219,7 +224,7 @@ object UrduUtils {
         input: String,
         fieldLabelUr: String = "رقم",
         allowNegative: Boolean = false,
-        maxDecimalPlaces: Int = 2
+        maxDecimalPlaces: Int = 0
     ): Result<String> {
         return parseAmountStrict(
             input = input,
@@ -251,26 +256,21 @@ object UrduUtils {
         return total
     }
 
-    /** Standard accounting rounding (HALF_UP, 2 decimal places by default). */
-    fun roundMoney(amount: BigDecimal, scale: Int = 2): BigDecimal =
+    /** Standard integer accounting rounding (HALF_UP, 0 decimal places by default). */
+    fun roundMoney(amount: BigDecimal, scale: Int = 0): BigDecimal =
         amount.setScale(scale, RoundingMode.HALF_UP)
 
     fun parseAmount(input: String): Double = parseAmountBigDecimal(input).toDouble()
 
     fun formatAmount(amount: BigDecimal): String {
-        val rounded = roundMoney(amount, 2)
-        if (rounded.abs() < ZERO_THRESHOLD) return "0"
-        val stripped = rounded.stripTrailingZeros()
-        val raw = if (stripped.scale() <= 0) {
-            stripped.toBigInteger().toString()
-        } else {
-            stripped.toPlainString()
-        }
+        val rounded = roundMoney(amount, 0)
+        if (rounded.compareTo(BigDecimal.ZERO) == 0) return "0"
+        val raw = rounded.toBigInteger().toString()
         return formatNumberBySystem(raw)
     }
 
     fun formatAmount(amount: Double): String {
-        if (!amount.isFinite() || abs(amount) < 0.005) return "0"
+        if (!amount.isFinite() || abs(amount) < 0.5) return "0"
         return formatAmount(BigDecimal.valueOf(amount))
     }
 
@@ -373,24 +373,11 @@ object UrduUtils {
     }
 
     fun amountToUrduShort(amount: BigDecimal): String {
-        val rounded = roundMoney(amount, 2)
+        val rounded = roundMoney(amount, 0)
         if (rounded.compareTo(BigDecimal.ZERO) == 0) return "صفر"
         val isNegative = rounded < BigDecimal.ZERO
-        val absVal = rounded.abs()
-        val intPart = absVal.toBigInteger()
-        val fracPart = absVal.subtract(BigDecimal(intPart))
-            .movePointRight(2)
-            .setScale(0, RoundingMode.HALF_UP)
-            .toInt()
-        val words = buildString {
-            if (isNegative) append("منفی ")
-            append(bigIntToUrduFull(intPart))
-            if (fracPart > 0) {
-                append(" اعشاریہ ")
-                append(URDU_NUMBERS_1_TO_99[fracPart] ?: bigIntToUrduFull(BigInteger.valueOf(fracPart.toLong())))
-            }
-        }
-        return words.trim()
+        val intPart = rounded.abs().toBigInteger()
+        return if (isNegative) "منفی ${bigIntToUrduFull(intPart)}" else bigIntToUrduFull(intPart)
     }
 
     fun amountToUrduShort(amount: Double): String {

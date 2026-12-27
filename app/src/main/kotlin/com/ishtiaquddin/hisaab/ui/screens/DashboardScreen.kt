@@ -135,47 +135,35 @@ fun DashboardScreen(
         }
     }
 
-    // Per-currency Khata totals using MonetaryAmount (NEVER mix PKR and AED!)
-    val receivableByCurrency = remember(khataSummaries) {
-        UrduUtils.sumByCurrency(
-            khataSummaries.filter { it.netBalance > 0.005 }.map {
-                MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency)
-            }
-        )
+    // Khata totals (exact BigDecimal arithmetic — clean numbers only, no currency label)
+    val totalReceivable = remember(khataSummaries) {
+        khataSummaries.filter { it.netBalance > 0.005 }.fold(BigDecimal.ZERO) { acc, s ->
+            acc.add(BigDecimal.valueOf(s.netBalance))
+        }
     }
-    val payableByCurrency = remember(khataSummaries) {
-        UrduUtils.sumByCurrency(
-            khataSummaries.filter { it.netBalance < -0.005 }.map {
-                MonetaryAmount(BigDecimal.valueOf(abs(it.netBalance)), it.account.currency)
-            }
-        )
+    val totalPayable = remember(khataSummaries) {
+        khataSummaries.filter { it.netBalance < -0.005 }.fold(BigDecimal.ZERO) { acc, s ->
+            acc.add(BigDecimal.valueOf(abs(s.netBalance)))
+        }
     }
-    val netByCurrency = remember(khataSummaries) {
-        UrduUtils.sumByCurrency(
-            khataSummaries.map {
-                MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency)
-            }
-        )
+    val netKhataPosition = totalReceivable.subtract(totalPayable)
+    val totalReceivableText = remember(totalReceivable, usePakistaniCommas) {
+        UrduUtils.formatAmount(totalReceivable)
     }
-    val totalReceivableText = remember(receivableByCurrency, usePakistaniCommas) {
-        UrduUtils.formatCurrencyTotals(receivableByCurrency, useAbs = true)
+    val totalPayableText = remember(totalPayable, usePakistaniCommas) {
+        UrduUtils.formatAmount(totalPayable)
     }
-    val totalPayableText = remember(payableByCurrency, usePakistaniCommas) {
-        UrduUtils.formatCurrencyTotals(payableByCurrency, useAbs = true)
-    }
-    val netKhataText = remember(netByCurrency, usePakistaniCommas) {
-        UrduUtils.formatCurrencyTotals(netByCurrency, useAbs = false)
+    val netKhataText = remember(netKhataPosition, usePakistaniCommas) {
+        UrduUtils.formatAmount(netKhataPosition.abs())
     }
     val overdueAccounts = remember(khataSummaries) { khataSummaries.filter { it.isOverdue30Days } }
-    val overdueByCurrency = remember(overdueAccounts) {
-        UrduUtils.sumByCurrency(
-            overdueAccounts.map { MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency) }
-        )
+    val overdueTotal = remember(overdueAccounts) {
+        overdueAccounts.fold(BigDecimal.ZERO) { acc, s -> acc.add(BigDecimal.valueOf(s.netBalance)) }
     }
-    val overdueTotalText = remember(overdueByCurrency, usePakistaniCommas) {
-        UrduUtils.formatCurrencyTotals(overdueByCurrency, useAbs = true)
+    val overdueTotalText = remember(overdueTotal, usePakistaniCommas) {
+        UrduUtils.formatAmount(overdueTotal)
     }
-    val singleCurrencyNet = if (netByCurrency.size == 1) netByCurrency.values.first().amount.toDouble() else 0.0
+    val singleCurrencyNet = netKhataPosition.toDouble()
     val receivableCount = remember(khataSummaries) { khataSummaries.count { it.netBalance > 0.005 } }
     val payableCount = remember(khataSummaries) { khataSummaries.count { it.netBalance < -0.005 } }
 
@@ -406,7 +394,6 @@ fun DashboardScreen(
                             color = Color.White.copy(alpha = 0.82f)
                         )
                         val posLabel = when {
-                            netByCurrency.size > 1 -> tr("کرنسی وار", "By Currency")
                             singleCurrencyNet > 0.005 -> tr("لینا ہے", "Receivable")
                             singleCurrencyNet < -0.005 -> tr("دینا ہے", "Payable")
                             else -> tr("برابر", "Settled")

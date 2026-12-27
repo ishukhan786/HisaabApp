@@ -562,7 +562,8 @@ object HisaabPrintManager {
         fullContentHeightPx: Int,
         targetBitmapWidth: Int,
         maxBitmapBytes: Long = MAX_JPG_BITMAP_BYTES,
-        rowBottomsPx: List<Int> = emptyList()
+        rowBottomsPx: List<Int> = emptyList(),
+        lastContentBottomPx: Int = 0
     ): List<JpgPageSlice> {
         val safeViewW = viewWidthPx.coerceAtLeast(1)
         val safeContentH = fullContentHeightPx.coerceAtLeast(1)
@@ -571,13 +572,24 @@ object HisaabPrintManager {
         val maxBmpH = (maxBitmapBytes / (bmpW.toLong() * 4L)).toInt().coerceAtLeast(400)
         val maxSrcSliceH = (maxBmpH / scale).toInt().coerceAtLeast(1)
         val sortedRowBottoms = rowBottomsPx.filter { it in 1..safeContentH }.distinct().sorted()
+        val effectiveContentEnd = if (lastContentBottomPx > 0) {
+            lastContentBottomPx.coerceAtMost(safeContentH)
+        } else {
+            safeContentH
+        }
 
         val pages = mutableListOf<JpgPageSlice>()
         var y = 0
         while (y < safeContentH) {
+            // Never emit a trailing slice that only contains empty bottom margin/padding
+            if (pages.isNotEmpty() && y >= effectiveContentEnd) break
+
             val remaining = safeContentH - y
             val sliceSrcH = if (remaining <= maxSrcSliceH) {
                 remaining
+            } else if (effectiveContentEnd - y <= maxSrcSliceH) {
+                // All remaining real content fits on this page; avoid spawning an empty trailing page
+                maxSrcSliceH.coerceAtMost(remaining)
             } else {
                 val limitY = y + maxSrcSliceH
                 val bestBoundary = sortedRowBottoms.lastOrNull { it > y && it <= limitY }
@@ -596,6 +608,28 @@ object HisaabPrintManager {
             y += sliceSrcH
         }
         return pages
+    }
+
+    private fun isBitmapBlank(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return true
+        val stepX = (w / 48).coerceAtLeast(8)
+        val stepY = (h / 48).coerceAtLeast(8)
+        var y = stepY / 2
+        while (y < h) {
+            var x = stepX / 2
+            while (x < w) {
+                val px = bitmap.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                if (r < 248 || g < 248 || b < 248) return false
+                x += stepX
+            }
+            y += stepY
+        }
+        return true
     }
 
     private fun shareHtmlAsJpg(
@@ -631,7 +665,8 @@ object HisaabPrintManager {
                 if (handedOff) return
                 handedOff = true
                 val widthSpec = View.MeasureSpec.makeMeasureSpec(viewWidthPx, View.MeasureSpec.EXACTLY)
-                val initHeight = (viewWidthPx * 1.414f).toInt()
+                // Use a compact initial viewport height so documentElement.scrollHeight is never inflated to an empty full page
+                val initHeight = (100 * density).toInt().coerceAtLeast(100)
                 view.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(initHeight, View.MeasureSpec.EXACTLY))
                 view.layout(0, 0, viewWidthPx, initHeight)
 
@@ -639,31 +674,39 @@ object HisaabPrintManager {
                 mainHandler.postDelayed({
                     val measureJs = """
                         (function() {
-                          var h = Math.max(
-                            document.body ? document.body.scrollHeight : 0,
-                            document.documentElement ? document.documentElement.scrollHeight : 0
-                          );
-                          var nodes = document.querySelectorAll('body > *, table, tfoot');
+                          var contentBottom = 0;
+                          var nodes = document.querySelectorAll('body > *, table, tfoot, tbody tr');
                           for (var i = 0; i < nodes.length; i++) {
                             var r = nodes[i].getBoundingClientRect();
-                            if (r.height > 0 && r.bottom > h) h = Math.ceil(r.bottom);
+                            if (r.height > 0 && r.bottom > contentBottom) contentBottom = Math.ceil(r.bottom);
                           }
+                          var bodyStyle = document.body ? window.getComputedStyle(document.body) : null;
+                          var padBottom = bodyStyle ? (parseFloat(bodyStyle.paddingBottom) || 0) : 0;
+                          var h = contentBottom > 0
+                            ? Math.ceil(contentBottom + padBottom + 16)
+                            : Math.ceil(document.body ? document.body.scrollHeight : 0);
                           var rowBottoms = [];
                           var trs = document.querySelectorAll('tbody tr, tfoot tr:not(.tfoot-gap)');
                           for (var j = 0; j < trs.length; j++) {
                             var tr = trs[j].getBoundingClientRect();
                             if (tr.height > 0) rowBottoms.push(Math.ceil(tr.bottom));
                           }
-                          return JSON.stringify({ height: Math.ceil(h + 24), rowBottoms: rowBottoms });
+                          return JSON.stringify({
+                            height: h,
+                            contentBottom: Math.ceil(contentBottom),
+                            rowBottoms: rowBottoms
+                          });
                         })();
                     """.trimIndent()
                     view.evaluateJavascript(measureJs) { rawResult ->
                         var jsCssHeight = 0f
+                        var jsContentBottom = 0f
                         val rowBottomsPx = mutableListOf<Int>()
                         runCatching {
                             val unescaped = JSONObject("{\"v\":$rawResult}").getString("v")
                             val obj = JSONObject(unescaped)
                             jsCssHeight = obj.optDouble("height", 0.0).toFloat()
+                            jsContentBottom = obj.optDouble("contentBottom", 0.0).toFloat()
                             val arr = obj.optJSONArray("rowBottoms")
                             if (arr != null) {
                                 for (i in 0 until arr.length()) {
@@ -672,9 +715,12 @@ object HisaabPrintManager {
                             }
                         }
                         val fromJsPx = (jsCssHeight * density).toInt()
+                        val lastContentBottomPx = (jsContentBottom * density).toInt()
                         @Suppress("DEPRECATION")
                         val fromContentPx = (view.contentHeight * density).toInt()
-                        val fullContentH = maxOf(fromJsPx, fromContentPx, (viewWidthPx * 0.4f).toInt())
+                        // Prefer actual JS content height so stale WebView viewport height never inflates into a blank 2nd JPG
+                        val fullContentH = (if (fromJsPx > 0) fromJsPx else fromContentPx)
+                            .coerceAtLeast((200 * density).toInt())
 
                         // Re-layout WebView to the full measured document height so Chromium paints every row
                         view.measure(
@@ -690,7 +736,8 @@ object HisaabPrintManager {
                                     fullContentHeightPx = fullContentH,
                                     targetBitmapWidth = targetBitmapWidth,
                                     maxBitmapBytes = MAX_JPG_BITMAP_BYTES,
-                                    rowBottomsPx = rowBottomsPx
+                                    rowBottomsPx = rowBottomsPx,
+                                    lastContentBottomPx = lastContentBottomPx
                                 )
                                 val outDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
                                 val uris = ArrayList<android.net.Uri>(pages.size)
@@ -705,7 +752,10 @@ object HisaabPrintManager {
                                         canvas.translate(0f, -slice.srcTopPx.toFloat())
                                         view.draw(canvas)
 
-                                        val outName = if (pages.size == 1) "$fileName.jpg" else "$fileName-p${idx + 1}.jpg"
+                                        // Skip any completely blank trailing slice
+                                        if (idx > 0 && isBitmapBlank(bitmap)) return@forEachIndexed
+
+                                        val outName = if (pages.size == 1) "$fileName.jpg" else "$fileName-p${uris.size + 1}.jpg"
                                         val outFile = File(outDir, outName)
                                         FileOutputStream(outFile).use { fos ->
                                             bitmap.compress(Bitmap.CompressFormat.JPEG, 95, fos)
@@ -1281,7 +1331,6 @@ $CALIBRI_FONT_CSS
                   <div class="detail-item"><span class="detail-label">کھاتہ کوڈ:</span><span class="detail-val num">${esc(account.code)}</span></div>
                   <div class="detail-item"><span class="detail-label">موبائیل نمبر:</span><span class="detail-val num">${esc(account.mobile.ifBlank { "—" })}</span></div>
                   <div class="detail-item"><span class="detail-label">پتہ / مقام:</span><span class="detail-val">${esc(account.address.ifBlank { "—" })}</span></div>
-                  <div class="detail-item"><span class="detail-label">کرنسی:</span><span class="detail-val">${esc(currFull)}</span></div>
                   <div class="detail-item"><span class="detail-label">دورانیہ:</span><span class="detail-val num">$periodText</span></div>
                 </div>
               </div>
@@ -1382,37 +1431,22 @@ $CALIBRI_FONT_CSS
             }
         }
 
-        // Compute per-currency Banam / Jama / Baqaya using MonetaryAmount (NEVER mix PKR and AED!)
-        val currenciesPresent = calcs.map { it.account.currency.lowercase().ifBlank { "pkr" } }
-            .distinct()
-            .sortedBy { if (it == "pkr") 0 else if (it == "aed") 1 else 2 }
-            .ifEmpty { listOf("pkr") }
-        val showCurrencyLabel = currenciesPresent.size > 1 || currenciesPresent.first() != "pkr"
-        val summaryRowsHtml = buildString {
-            currenciesPresent.forEach { curr ->
-                val group = calcs.filter { it.account.currency.lowercase().ifBlank { "pkr" } == curr }
-                val banamMap = UrduUtils.sumByCurrency(
-                    group.filter { it.net > threshold }.map { MonetaryAmount(it.net, curr) }
-                )
-                val jamaMap = UrduUtils.sumByCurrency(
-                    group.filter { it.net < negThreshold }.map { MonetaryAmount(it.net.abs(), curr) }
-                )
-                val cBanam = banamMap[curr]?.amount ?: BigDecimal.ZERO
-                val cJama = jamaMap[curr]?.amount ?: BigDecimal.ZERO
-                val cNet = cBanam.subtract(cJama)
-                val (cNetClass, cNetTag) = when {
-                    cNet > threshold -> "bal-banam" to "بنام"
-                    cNet < negThreshold -> "bal-jama" to "جمع"
-                    else -> "bal-zero" to "برابر"
-                }
-                val currBadge = if (showCurrencyLabel) "<span class='curr-tag'>${curr.uppercase()}</span>" else ""
-                append("<tr>")
-                append("<td class='sum-banam-cell num'>$currBadge ${UrduUtils.formatAmount(cBanam)}</td>")
-                append("<td class='sum-jama-cell num'>$currBadge ${UrduUtils.formatAmount(cJama)}</td>")
-                append("<td class='sum-net-cell $cNetClass'><span class='sum-net-inline'>$currBadge<span class='bal-amt num'>${UrduUtils.formatAmount(cNet.abs())}</span><span class='bal-tag'>$cNetTag</span></span></td>")
-                append("</tr>")
-            }
+        // Exact BigDecimal Banam / Jama / Baqaya totals (clean numbers only, no currency label)
+        val totalBanam = calcs.filter { it.net > threshold }.fold(BigDecimal.ZERO) { acc, r -> acc.add(r.net) }
+        val totalJama = calcs.filter { it.net < negThreshold }.fold(BigDecimal.ZERO) { acc, r -> acc.add(r.net.abs()) }
+        val totalNet = totalBanam.subtract(totalJama)
+        val (netClass, netTag) = when {
+            totalNet > threshold -> "bal-banam" to "بنام"
+            totalNet < negThreshold -> "bal-jama" to "جمع"
+            else -> "bal-zero" to "برابر"
         }
+        val summaryRowsHtml = """
+            <tr>
+              <td class='sum-banam-cell num'>${UrduUtils.formatAmount(totalBanam)}</td>
+              <td class='sum-jama-cell num'>${UrduUtils.formatAmount(totalJama)}</td>
+              <td class='sum-net-cell $netClass'><span class='sum-net-inline'><span class='bal-amt num'>${UrduUtils.formatAmount(totalNet.abs())}</span><span class='bal-tag'>$netTag</span></span></td>
+            </tr>
+        """.trimIndent()
 
         val now = LocalDateTime.now()
         val printDate = now.format(DateTimeFormatter.ofPattern("dd-MM-yyyy"))

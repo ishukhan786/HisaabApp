@@ -1,7 +1,10 @@
 package com.ishtiaquddin.hisaab
 
+import android.app.Activity
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -64,9 +67,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -195,6 +200,20 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                     }
                 }
             )
+        }
+        val context = LocalContext.current
+        var lastBackPressMs by remember { mutableLongStateOf(0L) }
+        val exitPrompt = tr("ایپ بند کرنے کے لیے دوبارہ بیک دبائیں", "Press Back again to exit")
+        BackHandler {
+            if (!viewModel.navigateBack()) {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs <= 2000L) {
+                    (context as? Activity)?.finish()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(context, exitPrompt, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
         Scaffold(
             modifier = Modifier.fillMaxSize(),

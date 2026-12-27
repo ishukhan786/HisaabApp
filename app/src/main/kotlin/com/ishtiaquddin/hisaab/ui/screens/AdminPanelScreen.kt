@@ -1274,20 +1274,20 @@ private fun UserDataInspectorView(
                             )
                         }
                     } else {
-                        // Per-currency Khata Totals (NEVER mix PKR and AED!)
+                        // Khata Totals (exact BigDecimal, clean numbers only)
                         item {
-                            val recvItems = mutableListOf<MonetaryAmount>()
-                            val payItems = mutableListOf<MonetaryAmount>()
+                            var totalRecv = BigDecimal.ZERO
+                            var totalPay = BigDecimal.ZERO
                             userState.khataAccounts.forEach { acc ->
                                 val rows = entriesByKhata[acc.id].orEmpty()
                                 val d = UrduUtils.sumAmounts(rows.map { it.debit })
                                 val c = UrduUtils.sumAmounts(rows.map { it.credit })
                                 val net = d.subtract(c)
-                                if (net > BigDecimal("0.005")) recvItems.add(MonetaryAmount(net, acc.currency))
-                                else if (net < BigDecimal("-0.005")) payItems.add(MonetaryAmount(net.abs(), acc.currency))
+                                if (net > BigDecimal("0.005")) totalRecv = totalRecv.add(net)
+                                else if (net < BigDecimal("-0.005")) totalPay = totalPay.add(net.abs())
                             }
-                            val recvText = UrduUtils.formatCurrencyTotals(UrduUtils.sumByCurrency(recvItems), useAbs = true)
-                            val payText = UrduUtils.formatCurrencyTotals(UrduUtils.sumByCurrency(payItems), useAbs = true)
+                            val recvText = UrduUtils.formatAmount(totalRecv)
+                            val payText = UrduUtils.formatAmount(totalPay)
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),

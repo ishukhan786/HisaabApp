@@ -45,6 +45,44 @@ enum class MainTab { DASHBOARD, REGISTER, JOURNAL, KHATA, ADMIN, SETTINGS }
 enum class DateFilterMode { DAY, RANGE, ALL }
 enum class KhataFilterTab { ALL, RECEIVABLES, PAYABLES, OVERDUE }
 
+/**
+ * Maintains an in-app tab history stack so hardware/gesture Back navigates to the previous
+ * screen/tab instead of immediately minimizing the app.
+ */
+internal class TabBackStack(initialTab: MainTab = MainTab.DASHBOARD) {
+    private val history = ArrayDeque<MainTab>()
+    var currentTab: MainTab = initialTab
+        private set
+
+    fun navigateTo(tab: MainTab) {
+        if (tab == currentTab) return
+        if (history.lastOrNull() != currentTab) {
+            history.addLast(currentTab)
+            while (history.size > 20) history.removeFirst()
+        }
+        currentTab = tab
+    }
+
+    /** Pops the previous tab, or falls back to DASHBOARD if not already there. Returns null at root. */
+    fun popBack(): MainTab? {
+        if (history.isNotEmpty()) {
+            val prev = history.removeLast()
+            currentTab = prev
+            return prev
+        }
+        if (currentTab != MainTab.DASHBOARD) {
+            currentTab = MainTab.DASHBOARD
+            return MainTab.DASHBOARD
+        }
+        return null
+    }
+
+    fun reset(tab: MainTab = MainTab.DASHBOARD) {
+        history.clear()
+        currentTab = tab
+    }
+}
+
 data class UiFilters(
     val activeTab: MainTab = MainTab.DASHBOARD,
     val registerDate: String = UrduUtils.todayIso(),
@@ -842,7 +880,27 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Navigation & Filters ---
 
-    fun selectTab(tab: MainTab) = _filters.update { it.copy(activeTab = tab) }
+    private val tabBackStack = TabBackStack(MainTab.DASHBOARD)
+
+    fun selectTab(tab: MainTab) {
+        tabBackStack.navigateTo(tab)
+        _filters.update { it.copy(activeTab = tab) }
+    }
+
+    /**
+     * Handles system Back press across sub-screens and tabs.
+     * Returns true if navigated back inside the app, false if already at Dashboard root.
+     */
+    fun navigateBack(): Boolean {
+        val f = _filters.value
+        if (f.activeTab == MainTab.KHATA && f.selectedKhataId != null) {
+            _filters.update { it.copy(selectedKhataId = null) }
+            return true
+        }
+        val prevTab = tabBackStack.popBack() ?: return false
+        _filters.update { it.copy(activeTab = prevTab) }
+        return true
+    }
 
     fun setRegisterDate(iso: String) {
         if (UrduUtils.isValidIsoDate(iso)) {

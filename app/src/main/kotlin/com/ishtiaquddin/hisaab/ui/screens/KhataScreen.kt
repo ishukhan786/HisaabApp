@@ -1,5 +1,6 @@
 package com.ishtiaquddin.hisaab.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -169,6 +170,7 @@ fun KhataScreen(
     }
 
     if (selectedAccount != null) {
+        BackHandler { viewModel.openKhata(null) }
         val accountEntries = remember(state.khataEntries, selectedAccount.id) {
             state.khataEntries
                 .filter { it.khataId == selectedAccount.id }
@@ -216,28 +218,20 @@ private fun KhataDirectoryView(
         }
     }
 
-    val receivablesByCurrency = remember(summaries) {
-        UrduUtils.sumByCurrency(
-            summaries.filter { it.netBalance > 0.005 }.map {
-                MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency)
-            }
-        )
+    val totalReceivables = remember(summaries) {
+        summaries.filter { it.netBalance > 0.005 }.fold(BigDecimal.ZERO) { acc, s ->
+            acc.add(BigDecimal.valueOf(s.netBalance))
+        }
     }
-    val payablesByCurrency = remember(summaries) {
-        UrduUtils.sumByCurrency(
-            summaries.filter { it.netBalance < -0.005 }.map {
-                MonetaryAmount(BigDecimal.valueOf(abs(it.netBalance)), it.account.currency)
-            }
-        )
+    val totalPayables = remember(summaries) {
+        summaries.filter { it.netBalance < -0.005 }.fold(BigDecimal.ZERO) { acc, s ->
+            acc.add(BigDecimal.valueOf(abs(s.netBalance)))
+        }
     }
-    val netByCurrency = remember(summaries) {
-        UrduUtils.sumByCurrency(
-            summaries.map { MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency) }
-        )
-    }
-    val totalReceivablesText = UrduUtils.formatCurrencyTotals(receivablesByCurrency, useAbs = true)
-    val totalPayablesText = UrduUtils.formatCurrencyTotals(payablesByCurrency, useAbs = true)
-    val netAllText = UrduUtils.formatCurrencyTotals(netByCurrency, useAbs = false)
+    val netAll = totalReceivables.subtract(totalPayables)
+    val totalReceivablesText = UrduUtils.formatAmount(totalReceivables)
+    val totalPayablesText = UrduUtils.formatAmount(totalPayables)
+    val netAllText = UrduUtils.formatAmount(netAll)
 
     val filtered = remember(summaries, filters.khataSearch, filters.khataFilterTab) {
         val q = filters.khataSearch.trim().lowercase()
@@ -2788,11 +2782,7 @@ private fun CalcKey(
 }
 
 private fun formatCalcNumber(value: Double): String {
-    return if (value == value.toLong().toDouble()) {
-        value.toLong().toString()
-    } else {
-        String.format(java.util.Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
-    }
+    return kotlin.math.round(value).toLong().toString()
 }
 
 private fun evaluateAmountExpression(raw: String): String? {
