@@ -19,6 +19,8 @@ import com.ishtiaquddin.hisaab.data.RepoSnapshot
 import com.ishtiaquddin.hisaab.ui.LogoutCoordinator
 import com.ishtiaquddin.hisaab.ui.PerDateDebouncer
 import com.ishtiaquddin.hisaab.ui.ReLoginCapabilities
+import com.ishtiaquddin.hisaab.ui.UnsyncedLogoutWarningRequiredException
+import com.ishtiaquddin.hisaab.ui.WriteGuard
 import com.ishtiaquddin.hisaab.util.HisaabPrintManager
 import com.ishtiaquddin.hisaab.util.UrduUtils
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -741,5 +743,83 @@ class HisaabCoreTest {
             .toSet()
 
         assertEquals(setOf("c4", "c5"), pruned)
+    }
+
+    // --- v2.4.2 Fix #1: Offline read-only mode blocks every write/mutation ---
+
+    @Test
+    fun v242_fix01_offlineReadOnlyBlocksMutationsAndAllowsWritableSession() {
+        val blockedEn = WriteGuard.checkWritable(isOfflineReadOnly = true, isEnglish = true)
+        assertTrue("Offline read-only must block writes (EN)", blockedEn.isFailure)
+        assertTrue(blockedEn.exceptionOrNull()?.message?.contains("read-only", ignoreCase = true) == true)
+
+        val blockedUr = WriteGuard.checkWritable(isOfflineReadOnly = true, isEnglish = false)
+        assertTrue("Offline read-only must block writes (UR)", blockedUr.isFailure)
+        assertTrue(blockedUr.exceptionOrNull()?.message?.isNotBlank() == true)
+
+        val allowed = WriteGuard.checkWritable(isOfflineReadOnly = false, isEnglish = true)
+        assertTrue("Normal signed-in session must allow writes", allowed.isSuccess)
+    }
+
+    // --- v2.4.2 Fix #2: Logout with unsynced changes & unavailable cloud requires re-login or 2nd warning ---
+
+    @Test
+    fun v242_fix02_logoutWithUnsyncedChangesAndNoCloudRequiresReLoginOrSecondWarning() = runTest {
+        var wiped = false
+
+        // 1st attempt: unsynced changes exist, cloud sync unavailable, 2nd warning NOT acknowledged -> MUST fail with UnsyncedLogoutWarningRequiredException
+        val firstAttempt = LogoutCoordinator.executeSafeLogout(
+            hasLocalData = true,
+            shouldSyncCloud = false,
+            shouldBackupDrive = true,
+            hasExportedBackup = false,
+            hasUnsyncedChanges = true,
+            cloudSyncAvailable = false,
+            acknowledgedUnsyncedRisk = false,
+            flushPendingInputs = {},
+            syncCloud = { Result.success(Unit) },
+            backupDrive = { Result.success(Unit) },
+            clearLocalAndSignOut = { wiped = true }
+        )
+        assertTrue("1st attempt must fail with second-warning requirement", firstAttempt.isFailure)
+        assertTrue(
+            "Exception must be UnsyncedLogoutWarningRequiredException",
+            firstAttempt.exceptionOrNull() is UnsyncedLogoutWarningRequiredException
+        )
+        assertFalse("Local data must NEVER be wiped before 2nd warning", wiped)
+
+        // 2nd attempt: user acknowledged 2nd warning, but neither Drive nor exported backup exists -> STILL must not wipe
+        val secondWithoutBackup = LogoutCoordinator.executeSafeLogout(
+            hasLocalData = true,
+            shouldSyncCloud = false,
+            shouldBackupDrive = false,
+            hasExportedBackup = false,
+            hasUnsyncedChanges = true,
+            cloudSyncAvailable = false,
+            acknowledgedUnsyncedRisk = true,
+            flushPendingInputs = {},
+            syncCloud = { Result.success(Unit) },
+            backupDrive = { Result.success(Unit) },
+            clearLocalAndSignOut = { wiped = true }
+        )
+        assertTrue("Even after 2nd warning, logout without Drive or JSON export must still refuse", secondWithoutBackup.isFailure)
+        assertFalse("Local data must still not be wiped without a backup", wiped)
+
+        // 3rd attempt: user acknowledged 2nd warning AND exported JSON backup (or Drive succeeds) -> allowed
+        val thirdWithExport = LogoutCoordinator.executeSafeLogout(
+            hasLocalData = true,
+            shouldSyncCloud = false,
+            shouldBackupDrive = false,
+            hasExportedBackup = true,
+            hasUnsyncedChanges = true,
+            cloudSyncAvailable = false,
+            acknowledgedUnsyncedRisk = true,
+            flushPendingInputs = {},
+            syncCloud = { Result.success(Unit) },
+            backupDrive = { Result.success(Unit) },
+            clearLocalAndSignOut = { wiped = true }
+        )
+        assertTrue("After 2nd warning + exported backup, logout should succeed", thirdWithExport.isSuccess)
+        assertTrue("Local data cleared only after explicit 2nd warning & backup", wiped)
     }
 }

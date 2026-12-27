@@ -87,6 +87,7 @@ import com.ishtiaquddin.hisaab.data.KhataAccount
 import com.ishtiaquddin.hisaab.data.KhataEntry
 import com.ishtiaquddin.hisaab.data.sortedChronologically
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
+import com.ishtiaquddin.hisaab.ui.LocalIsReadOnly
 import com.ishtiaquddin.hisaab.ui.tr
 import com.ishtiaquddin.hisaab.ui.components.EmptyStateCard
 import com.ishtiaquddin.hisaab.ui.components.HeroGradientCard
@@ -271,10 +272,12 @@ fun AdminPanelScreen(
                 title = tr("رجسٹرڈ یوزرز", "Registered Users"),
                 count = filteredUsers.size,
                 trailing = {
+                    val isReadOnlyAdmin = LocalIsReadOnly.current
                     Surface(
                         onClick = { showCreateUserDialog = true },
+                        enabled = !isReadOnlyAdmin,
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary
+                        color = if (isReadOnlyAdmin) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -905,6 +908,7 @@ private fun AdminManageUserCard(
                 }
             }
 
+            val isReadOnlyCard = LocalIsReadOnly.current
             if (!user.isAdmin) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -912,6 +916,7 @@ private fun AdminManageUserCard(
                 ) {
                     Surface(
                         onClick = onEdit,
+                        enabled = !isReadOnlyCard,
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
@@ -939,6 +944,7 @@ private fun AdminManageUserCard(
                     }
                     Surface(
                         onClick = onDelete,
+                        enabled = !isReadOnlyCard,
                         shape = RoundedCornerShape(10.dp),
                         color = HisaabDebitRedBg,
                         border = BorderStroke(1.dp, HisaabDebitRed.copy(alpha = 0.25f))

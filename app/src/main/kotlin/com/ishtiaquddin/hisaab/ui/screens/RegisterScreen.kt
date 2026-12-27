@@ -103,6 +103,7 @@ import com.ishtiaquddin.hisaab.data.RegisterEntry
 import com.ishtiaquddin.hisaab.ui.DateFilterMode
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.LocalIsEnglish
+import com.ishtiaquddin.hisaab.ui.LocalIsReadOnly
 import com.ishtiaquddin.hisaab.ui.UiFilters
 import com.ishtiaquddin.hisaab.ui.tr
 import com.ishtiaquddin.hisaab.ui.components.DateNavigatorRow
@@ -136,6 +137,7 @@ fun RegisterScreen(
     viewModel: HisaabViewModel
 ) {
     val context = LocalContext.current
+    val isReadOnly = LocalIsReadOnly.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -201,7 +203,7 @@ fun RegisterScreen(
         contentWindowInsets = WindowInsets(0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            if (!isDayLocked) {
+            if (!isDayLocked && !isReadOnly) {
                 FloatingActionButton(
                     onClick = {
                         if (state.parties.isEmpty()) {
@@ -233,7 +235,8 @@ fun RegisterScreen(
             item {
                 if (state.parties.isEmpty()) {
                     Surface(
-                        onClick = { showPartyManager = true },
+                        onClick = { if (!isReadOnly) showPartyManager = true },
+                        enabled = !isReadOnly,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -273,6 +276,7 @@ fun RegisterScreen(
                         }
                         Surface(
                             onClick = { showPartyManager = true },
+                            enabled = !isReadOnly,
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
@@ -562,6 +566,7 @@ fun RegisterScreen(
                     if (filters.dateFilterMode == DateFilterMode.DAY) {
                         Surface(
                             onClick = { viewModel.toggleLockDate(filters.registerDate) },
+                            enabled = !isReadOnly,
                             shape = RoundedCornerShape(10.dp),
                             color = if (isDayLocked) HisaabAmberBg else MaterialTheme.colorScheme.surface,
                             border = BorderStroke(
@@ -1177,7 +1182,8 @@ private fun RegisterEntryCard(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    if (!isLocked) {
+                    val isReadOnly = LocalIsReadOnly.current
+                    if (!isLocked && !isReadOnly) {
                         IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
                             Icon(
                                 Icons.Default.Edit,

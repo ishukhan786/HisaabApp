@@ -79,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
+import com.ishtiaquddin.hisaab.ui.LocalIsReadOnly
 import com.ishtiaquddin.hisaab.ui.LocalUsePakistaniCommas
 import com.ishtiaquddin.hisaab.ui.MainTab
 import com.ishtiaquddin.hisaab.ui.tr
@@ -145,7 +146,11 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
         }
     }
 
-    CompositionLocalProvider(LocalUsePakistaniCommas provides usePakistaniCommas) {
+    val isReadOnlyMode = needsReLogin && offlineReadOnlyMode
+    CompositionLocalProvider(
+        LocalUsePakistaniCommas provides usePakistaniCommas,
+        LocalIsReadOnly provides isReadOnlyMode
+    ) {
     HisaabTheme(darkTheme = state.settings.darkTheme, isEnglish = isEnglish) {
         if (!isLoggedIn || (needsReLogin && !offlineReadOnlyMode)) {
             LoginScreen(

@@ -71,6 +71,7 @@ import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.data.JournalEntry
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.LocalIsEnglish
+import com.ishtiaquddin.hisaab.ui.LocalIsReadOnly
 import com.ishtiaquddin.hisaab.ui.UiFilters
 import com.ishtiaquddin.hisaab.ui.tr
 import com.ishtiaquddin.hisaab.ui.components.DateNavigatorRow
@@ -102,6 +103,7 @@ fun JournalScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isEn = LocalIsEnglish.current
+    val isReadOnly = LocalIsReadOnly.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     val dayEntries = remember(state.journalEntries, filters.journalDate) {
@@ -140,15 +142,17 @@ fun JournalScreen(
         contentWindowInsets = WindowInsets(0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    editingEntry = null
-                    showEntryDialog = true
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "نیا روزنامچہ اندراج")
+            if (!isReadOnly) {
+                FloatingActionButton(
+                    onClick = {
+                        editingEntry = null
+                        showEntryDialog = true
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "نیا روزنامچہ اندراج")
+                }
             }
         }
     ) { innerPadding ->
@@ -297,9 +301,13 @@ fun JournalScreen(
                         OutlinedTextField(
                             value = cashCountInput,
                             onValueChange = {
-                                cashCountInput = it
-                                viewModel.setCashCount(filters.journalDate, it)
+                                if (!isReadOnly) {
+                                    cashCountInput = it
+                                    viewModel.setCashCount(filters.journalDate, it)
+                                }
                             },
+                            enabled = !isReadOnly,
+                            readOnly = isReadOnly,
                             label = { Text(tr("موجودہ نقد بیلنس (Cash in Hand)", "Cash in Hand")) },
                             placeholder = { Text(tr("نقدی گن کر درج کریں...", "Enter physical cash count...")) },
                             singleLine = true,
@@ -590,12 +598,15 @@ private fun JournalEntryCard(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Row {
-                    IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Edit, contentDescription = tr("ترمیم", "Edit"), modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = tr("حذف", "Delete"), tint = HisaabDebitRed, modifier = Modifier.size(18.dp))
+                val isReadOnly = LocalIsReadOnly.current
+                if (!isReadOnly) {
+                    Row {
+                        IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Edit, contentDescription = tr("ترمیم", "Edit"), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = tr("حذف", "Delete"), tint = HisaabDebitRed, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }

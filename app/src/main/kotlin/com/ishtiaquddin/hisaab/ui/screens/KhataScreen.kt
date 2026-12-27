@@ -121,6 +121,7 @@ import com.ishtiaquddin.hisaab.data.sortedChronologically
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.KhataFilterTab
 import com.ishtiaquddin.hisaab.ui.LocalIsEnglish
+import com.ishtiaquddin.hisaab.ui.LocalIsReadOnly
 import com.ishtiaquddin.hisaab.ui.UiFilters
 import com.ishtiaquddin.hisaab.ui.tr
 import com.ishtiaquddin.hisaab.ui.components.AutoSizeLtrText
@@ -236,16 +237,19 @@ private fun KhataDirectoryView(
     }
 
     var showAccountDialog by remember { mutableStateOf(false) }
+    val isReadOnly = LocalIsReadOnly.current
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAccountDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "نیا کسٹمر کھاتہ")
+            if (!isReadOnly) {
+                FloatingActionButton(
+                    onClick = { showAccountDialog = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "نیا کسٹمر کھاتہ")
+                }
             }
         }
     ) { innerPadding ->
@@ -761,14 +765,16 @@ private fun KhataDetailView(
                             }
                         }
                     }
+                    val isReadOnlyDetail = LocalIsReadOnly.current
                     IconButton(
                         onClick = { showDeleteAccountConfirm = true },
+                        enabled = !isReadOnlyDetail,
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             Icons.Default.Delete,
                             contentDescription = tr("حذف", "Delete"),
-                            tint = HisaabDebitRed,
+                            tint = if (isReadOnlyDetail) HisaabDebitRed.copy(alpha = 0.35f) else HisaabDebitRed,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -1000,12 +1006,14 @@ private fun KhataDetailView(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val isReadOnlyActions = LocalIsReadOnly.current
                 Button(
                     onClick = {
                         editingEntry = null
                         entryDialogDefaultDebit = true
                         showEntryDialog = true
                     },
+                    enabled = !isReadOnlyActions,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = HisaabDebitRed,
                         contentColor = Color.White
@@ -1030,6 +1038,7 @@ private fun KhataDetailView(
                         entryDialogDefaultDebit = false
                         showEntryDialog = true
                     },
+                    enabled = !isReadOnlyActions,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = HisaabCreditGreen,
                         contentColor = Color.White
@@ -2879,7 +2888,8 @@ private fun KhataRecycleBinSheet(
                         )
                     }
                 }
-                if (items.isNotEmpty()) {
+                val isReadOnlyTrash = LocalIsReadOnly.current
+                if (items.isNotEmpty() && !isReadOnlyTrash) {
                     TextButton(onClick = { showEmptyConfirm = true }) {
                         Text(
                             tr("خالی کریں", "Empty"),
@@ -3001,8 +3011,10 @@ private fun KhataRecycleBinSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val isReadOnlyTrashItem = LocalIsReadOnly.current
                                     Button(
                                         onClick = { itemToRestore = item },
+                                        enabled = !isReadOnlyTrashItem,
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = HisaabCreditGreen,
                                             contentColor = Color.White
@@ -3017,6 +3029,7 @@ private fun KhataRecycleBinSheet(
                                     }
                                     OutlinedButton(
                                         onClick = { onDeleteForever(item) },
+                                        enabled = !isReadOnlyTrashItem,
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, HisaabDebitRed.copy(alpha = 0.4f)),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -3309,8 +3322,10 @@ private fun CustomerDetailsBottomSheet(
                 ) {
                     Text(tr("بند کریں", "Close"))
                 }
+                val isReadOnlyEditAcc = LocalIsReadOnly.current
                 Button(
                     onClick = onEdit,
+                    enabled = !isReadOnlyEditAcc,
                     modifier = Modifier
                         .weight(0.58f)
                         .height(46.dp),
@@ -3545,8 +3560,10 @@ private fun KhataEntryDetailSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val isReadOnlyEntrySheet = LocalIsReadOnly.current
                     OutlinedButton(
                         onClick = { showDeleteConfirm = true },
+                        enabled = !isReadOnlyEntrySheet,
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, HisaabDebitRed.copy(alpha = 0.45f)),
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -3563,6 +3580,7 @@ private fun KhataEntryDetailSheet(
                     }
                     Button(
                         onClick = onEdit,
+                        enabled = !isReadOnlyEntrySheet,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = accentColor,
@@ -3638,7 +3656,8 @@ private fun KhataAccountRecycleBinSheet(
                         )
                     }
                 }
-                if (items.isNotEmpty()) {
+                val isReadOnlyTrash = LocalIsReadOnly.current
+                if (items.isNotEmpty() && !isReadOnlyTrash) {
                     TextButton(onClick = { showEmptyConfirm = true }) {
                         Text(
                             tr("خالی کریں", "Empty"),
@@ -3773,8 +3792,10 @@ private fun KhataAccountRecycleBinSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val isReadOnlyAccTrashItem = LocalIsReadOnly.current
                                     Button(
                                         onClick = { itemToRestore = item },
+                                        enabled = !isReadOnlyAccTrashItem,
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = HisaabCreditGreen,
                                             contentColor = Color.White
@@ -3789,6 +3810,7 @@ private fun KhataAccountRecycleBinSheet(
                                     }
                                     OutlinedButton(
                                         onClick = { itemToDeleteForever = item },
+                                        enabled = !isReadOnlyAccTrashItem,
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, HisaabDebitRed.copy(alpha = 0.4f)),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)

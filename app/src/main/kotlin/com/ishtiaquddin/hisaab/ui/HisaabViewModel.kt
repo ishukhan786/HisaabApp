@@ -80,8 +80,29 @@ internal data class ReLoginCapabilities(
 }
 
 /**
+ * Pure guard for offline read-only mode so every mutation in the ViewModel is blocked
+ * consistently when the session token is missing/expired and the user chose offline view.
+ */
+internal object WriteGuard {
+    const val READ_ONLY_ERROR_EN =
+        "Offline read-only mode is active. Sign in again to add, edit, delete, restore, or import data."
+    const val READ_ONLY_ERROR_UR =
+        "آف لائن ریڈ اونلی موڈ فعال ہے۔ اندراج شامل، ترمیم، حذف، بحال یا امپورٹ کرنے کے لیے دوبارہ لاگ ان کریں۔"
+
+    fun checkWritable(isOfflineReadOnly: Boolean, isEnglish: Boolean = true): Result<Unit> =
+        if (isOfflineReadOnly) {
+            Result.failure(IllegalStateException(if (isEnglish) READ_ONLY_ERROR_EN else READ_ONLY_ERROR_UR))
+        } else {
+            Result.success(Unit)
+        }
+}
+
+internal class UnsyncedLogoutWarningRequiredException(message: String) : IllegalStateException(message)
+
+/**
  * Coordinates safe logout: flushes pending inputs, syncs to Cloud, and backs up to Google Drive.
  * Never wipes local data if either Cloud sync or Google Drive backup fails,
+ * OR if unsynced changes exist while cloud sync is unavailable (without re-login or 2nd warning),
  * OR if local data exists and NEITHER sync nor Drive backup succeeded without an exported backup.
  */
 internal object LogoutCoordinator {
@@ -99,12 +120,22 @@ internal object LogoutCoordinator {
         shouldSyncCloud: Boolean,
         shouldBackupDrive: Boolean,
         hasExportedBackup: Boolean = false,
+        hasUnsyncedChanges: Boolean = false,
+        cloudSyncAvailable: Boolean = shouldSyncCloud,
+        acknowledgedUnsyncedRisk: Boolean = false,
         flushPendingInputs: suspend () -> Unit,
         syncCloud: suspend () -> Result<Unit>,
         backupDrive: suspend () -> Result<Unit>,
         clearLocalAndSignOut: suspend () -> Unit
     ): Result<Unit> {
         flushPendingInputs()
+        if (hasUnsyncedChanges && !cloudSyncAvailable && !acknowledgedUnsyncedRisk) {
+            return Result.failure(
+                UnsyncedLogoutWarningRequiredException(
+                    "You have unsynced local changes and cloud sync is unavailable. Sign in to sync first, or confirm the second warning to continue."
+                )
+            )
+        }
         var cloudSynced = false
         var driveBackedUp = false
 
@@ -239,6 +270,17 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openReLoginPrompt() {
         _offlineReadOnlyMode.value = false
+    }
+
+    private fun isOfflineReadOnlyActive(): Boolean = _needsReLogin.value && _offlineReadOnlyMode.value
+
+    private fun guardWritable(onError: ((String) -> Unit)? = null): Boolean {
+        val err = WriteGuard.checkWritable(isOfflineReadOnlyActive(), _isEnglish.value).exceptionOrNull()
+            ?: return true
+        val message = err.message ?: WriteGuard.READ_ONLY_ERROR_EN
+        showMessage(message)
+        onError?.invoke(message)
+        return false
     }
 
     private val _hasExportedBackup = MutableStateFlow(false)
@@ -438,7 +480,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
      * NEVER wipes unsynced local data if either Cloud sync or Google Drive backup fails.
      */
     fun logout(
+        acknowledgedUnsyncedRisk: Boolean = false,
         onSuccess: () -> Unit = {},
+        onNeedsSecondWarning: (String) -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
         if (_isLoggingOut.value) return
@@ -446,11 +490,16 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             _isLoggingOut.value = true
             try {
                 val hasData = LogoutCoordinator.hasLocalData(state.value)
+                val hasUnsynced = cloudSync.hasUnsyncedChanges(repository)
+                val cloudAvailable = cloudSync.isEnabled
                 val result = LogoutCoordinator.executeSafeLogout(
                     hasLocalData = hasData,
-                    shouldSyncCloud = cloudSync.isEnabled && (hasData || cloudSync.hasUnsyncedChanges(repository)),
+                    shouldSyncCloud = cloudAvailable && (hasData || hasUnsynced),
                     shouldBackupDrive = driveBackup.isAutoBackupReady() && hasData,
                     hasExportedBackup = _hasExportedBackup.value,
+                    hasUnsyncedChanges = hasUnsynced,
+                    cloudSyncAvailable = cloudAvailable,
+                    acknowledgedUnsyncedRisk = acknowledgedUnsyncedRisk,
                     flushPendingInputs = { cashCountDebouncer.flushAll() },
                     syncCloud = {
                         cloudSync.manualSyncToMongo(repository).map { Unit }
@@ -487,12 +536,20 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 result.fold(
                     onSuccess = { onSuccess() },
                     onFailure = { err ->
-                        val msg = err.message ?: msg(
-                            "لاگ آؤٹ منسوخ: ڈیٹا سنک یا بیک اَپ نہیں ہو سکا، آپ کا ڈیٹا محفوظ ہے۔",
-                            "Logout cancelled: sync or Drive backup failed. Your unsynced data was kept safe."
-                        )
-                        showMessage(msg)
-                        onError(msg)
+                        if (err is UnsyncedLogoutWarningRequiredException) {
+                            val warning = msg(
+                                "آپ کے پاس غیر سنک شدہ مقامی تبدیلیاں ہیں اور کلاؤڈ سنک دستیاب نہیں۔ پہلے دوبارہ لاگ ان کر کے سنک کریں، یا خطرے کی تصدیق کر کے آگے بڑھیں۔",
+                                "You have unsynced local changes and cloud sync is unavailable. Please sign in to sync first, or confirm the second warning to continue."
+                            )
+                            onNeedsSecondWarning(warning)
+                        } else {
+                            val msg = err.message ?: msg(
+                                "لاگ آؤٹ منسوخ: ڈیٹا سنک یا بیک اَپ نہیں ہو سکا، آپ کا ڈیٹا محفوظ ہے۔",
+                                "Logout cancelled: sync or Drive backup failed. Your unsynced data was kept safe."
+                            )
+                            showMessage(msg)
+                            onError(msg)
+                        }
                     }
                 )
             } finally {
@@ -544,6 +601,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun createAdminUser(username: String, password: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        if (!guardWritable(onError)) return
         launchSafely {
             _adminLoading.value = true
             try {
@@ -586,6 +644,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
+        if (!guardWritable(onError)) return
         launchSafely {
             _adminLoading.value = true
             try {
@@ -611,6 +670,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteAdminUser(username: String) {
+        if (!guardWritable()) return
         launchSafely {
             _adminLoading.value = true
             try {
@@ -637,6 +697,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
+        if (!guardWritable(onError)) return
         viewModelScope.launch {
             cloudSync.changeCredentials(currentPassword, newUsername, newPassword).fold(
                 onSuccess = { updatedUser ->
@@ -812,6 +873,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     // --- Mutations ---
 
     fun addParty(name: String, currency: String, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+        if (!guardWritable(onError)) return
         launchSafely {
             repository.addParty(name, currency).fold(
                 onSuccess = {
@@ -827,6 +889,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateParty(oldName: String, newName: String, currency: String, onError: (String) -> Unit = {}) {
+        if (!guardWritable(onError)) return
         launchSafely {
             repository.updateParty(oldName, newName, currency).fold(
                 onSuccess = {
@@ -842,6 +905,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteParty(name: String) {
+        if (!guardWritable()) return
         launchSafely {
             repository.deleteParty(name)
             if (_filters.value.selectedParty == name) {
@@ -854,6 +918,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveRegisterEntry(entry: RegisterEntry, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+        if (!guardWritable(onError)) return
         launchSafely {
             repository.upsertRegisterEntry(entry).fold(
                 onSuccess = {
@@ -866,6 +931,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteRegisterEntry(id: String) {
+        if (!guardWritable()) return
         val list = state.value.registerEntries
         val idx = list.indexOfFirst { it.id == id }
         if (idx >= 0) pendingRegisterUndos[id] = idx to list[idx]
@@ -882,6 +948,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Brings back the entry deleted under [id], if its snackbar undo was tapped in time. */
     fun undoRegisterDelete(id: String) {
+        if (!guardWritable()) return
         val (index, entry) = pendingRegisterUndos.remove(id) ?: return
         launchSafely {
             if (repository.restoreRegisterEntry(index, entry)) {
@@ -897,6 +964,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleLockDate(isoDate: String) {
+        if (!guardWritable()) return
         launchSafely {
             repository.toggleLockDate(isoDate)
             scheduleAutoPush()
@@ -904,6 +972,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveJournalEntry(entry: JournalEntry) {
+        if (!guardWritable()) return
         launchSafely {
             repository.upsertJournalEntry(entry)
             scheduleAutoPush()
@@ -911,6 +980,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteJournalEntry(id: String) {
+        if (!guardWritable()) return
         val list = state.value.journalEntries
         val idx = list.indexOfFirst { it.id == id }
         if (idx >= 0) pendingJournalUndos[id] = idx to list[idx]
@@ -921,6 +991,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undoJournalDelete(id: String) {
+        if (!guardWritable()) return
         val (index, entry) = pendingJournalUndos.remove(id) ?: return
         launchSafely {
             if (repository.restoreJournalEntry(index, entry)) {
@@ -935,6 +1006,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setCashCount(isoDate: String, amount: String) {
+        if (!guardWritable()) return
         // Debounce independently per date so switching dates never cancels an earlier date's save
         cashCountDebouncer.schedule(isoDate) {
             repository.setCashCount(isoDate, amount)
@@ -943,6 +1015,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveKhataAccount(account: KhataAccount, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+        if (!guardWritable(onError)) return
         launchSafely {
             repository.upsertKhataAccount(account).fold(
                 onSuccess = {
@@ -955,6 +1028,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteKhataAccount(id: String) {
+        if (!guardWritable()) return
         launchSafely {
             repository.deleteKhataAccount(id)
             if (_filters.value.selectedKhataId == id) {
@@ -971,6 +1045,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun restoreKhataAccountFromTrash(trashId: String) {
+        if (!guardWritable()) return
         launchSafely {
             repository.restoreKhataAccountFromTrash(trashId).fold(
                 onSuccess = { name ->
@@ -990,12 +1065,14 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun permanentlyDeleteKhataAccountTrash(trashId: String) {
+        if (!guardWritable()) return
         launchSafely {
             repository.permanentlyDeleteKhataAccountTrash(trashId)
         }
     }
 
     fun emptyKhataAccountTrash() {
+        if (!guardWritable()) return
         launchSafely {
             repository.emptyKhataAccountTrash()
             showMessage(
@@ -1008,6 +1085,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveKhataEntry(entry: KhataEntry, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+        if (!guardWritable(onError)) return
         launchSafely {
             repository.upsertKhataEntry(entry).fold(
                 onSuccess = {
@@ -1020,6 +1098,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteKhataEntry(id: String) {
+        if (!guardWritable()) return
         val list = state.value.khataEntries
         val idx = list.indexOfFirst { it.id == id }
         if (idx >= 0) pendingKhataUndos[id] = idx to list[idx]
@@ -1030,6 +1109,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undoKhataDelete(id: String) {
+        if (!guardWritable()) return
         val (index, entry) = pendingKhataUndos.remove(id) ?: return
         launchSafely {
             if (repository.restoreKhataEntry(index, entry)) {
@@ -1044,6 +1124,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun restoreKhataFromTrash(trashId: String) {
+        if (!guardWritable()) return
         launchSafely {
             repository.restoreKhataFromTrash(trashId).fold(
                 onSuccess = {
@@ -1061,12 +1142,14 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun permanentlyDeleteKhataTrash(trashId: String) {
+        if (!guardWritable()) return
         launchSafely {
             repository.permanentlyDeleteKhataTrash(trashId)
         }
     }
 
     fun emptyKhataTrash(khataId: String? = null) {
+        if (!guardWritable()) return
         launchSafely {
             repository.emptyKhataTrash(khataId)
             showMessage(
@@ -1077,6 +1160,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateTitle(title: String) {
+        if (!guardWritable()) return
         launchSafely {
             repository.updateTitle(title)
             showMessage(msg("رجسٹر کا عنوان محفوظ ہو گیا", "Register title saved"))
@@ -1089,6 +1173,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateAuditParams(rate: String, fee: String) {
+        if (!guardWritable()) return
         launchSafely { repository.updateAuditParams(rate, fee) }
     }
 
@@ -1107,6 +1192,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun importBackupJson(uri: Uri) {
+        if (!guardWritable()) return
         launchSafely("فائل پڑھنے میں خرابی") {
             val raw = withContext(Dispatchers.IO) {
                 getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
@@ -1117,6 +1203,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun prepareRestoreFromJson(rawJson: String) {
+        if (!guardWritable()) return
         launchSafely("بیک اَپ فائل درست نہیں") {
             val (newState, preview) = withContext(Dispatchers.IO) {
                 BackupManager.parseDesktopV4Json(rawJson, state.value.settings)
@@ -1130,6 +1217,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun confirmRestore() {
+        if (!guardWritable()) return
         val target = _pendingRestore.value?.first ?: return
         _pendingRestore.value = null
         launchSafely {
@@ -1331,6 +1419,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun restoreLatestFromGoogleDrive() {
+        if (!guardWritable()) return
         if (_driveBusy.value || _driveAccount.value == null) return
         launchSafely {
             _driveBusy.value = true
@@ -1384,6 +1473,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun restoreFromGoogleDrive(file: DriveBackupFile) {
+        if (!guardWritable()) return
         if (_driveBusy.value) return
         launchSafely {
             _driveBusy.value = true
@@ -1408,6 +1498,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteGoogleDriveBackup(file: DriveBackupFile) {
+        if (!guardWritable()) return
         if (_driveBusy.value) return
         launchSafely {
             _driveBusy.value = true

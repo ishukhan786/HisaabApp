@@ -84,6 +84,7 @@ import com.ishtiaquddin.hisaab.data.DriveBackupFile
 import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.LocalIsEnglish
+import com.ishtiaquddin.hisaab.ui.LocalIsReadOnly
 import com.ishtiaquddin.hisaab.ui.UiFilters
 import com.ishtiaquddin.hisaab.ui.tr
 import com.ishtiaquddin.hisaab.ui.components.HeroGradientCard
@@ -112,11 +113,13 @@ fun SettingsScreen(
     val driveBackups by viewModel.driveBackups.collectAsState()
     val driveConsentIntent by viewModel.driveConsentIntent.collectAsState()
     val isLoggingOut by viewModel.isLoggingOut.collectAsState()
+    val isReadOnly = LocalIsReadOnly.current
     var titleInput by remember(state.settings.title) { mutableStateOf(state.settings.title) }
     var showPartyManager by remember { mutableStateOf(false) }
     var showChangeAccount by remember { mutableStateOf(false) }
     var showDriveBackupsSheet by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var logoutSecondWarning by remember { mutableStateOf<String?>(null) }
     var logoutError by remember { mutableStateOf<String?>(null) }
     var activeAdminMode by remember { mutableStateOf<AdminSectionMode?>(null) }
 
@@ -234,6 +237,7 @@ fun SettingsScreen(
                     Surface(
                         onClick = {
                             logoutError = null
+                            logoutSecondWarning = null
                             showLogoutConfirm = true
                         },
                         shape = RoundedCornerShape(10.dp),
@@ -265,6 +269,7 @@ fun SettingsScreen(
                 )
                 OutlinedButton(
                     onClick = { showChangeAccount = true },
+                    enabled = !isReadOnly,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -657,7 +662,9 @@ fun SettingsScreen(
 
                     OutlinedTextField(
                         value = titleInput,
-                        onValueChange = { titleInput = it },
+                        onValueChange = { if (!isReadOnly) titleInput = it },
+                        enabled = !isReadOnly,
+                        readOnly = isReadOnly,
                         label = { Text(tr("رجسٹر کا عنوان", "Register Title")) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -666,6 +673,7 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { viewModel.updateTitle(titleInput) },
+                            enabled = !isReadOnly,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -675,6 +683,7 @@ fun SettingsScreen(
                         }
                         OutlinedButton(
                             onClick = { showPartyManager = true },
+                            enabled = !isReadOnly,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -860,7 +869,7 @@ fun SettingsScreen(
                             }
                             OutlinedButton(
                                 onClick = { viewModel.restoreLatestFromGoogleDrive() },
-                                enabled = !driveBusy,
+                                enabled = !driveBusy && !isReadOnly,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -899,8 +908,14 @@ fun SettingsScreen(
     }
 
     if (showLogoutConfirm) {
+        val inSecondWarning = !logoutSecondWarning.isNullOrBlank()
         AlertDialog(
-            onDismissRequest = { if (!isLoggingOut) showLogoutConfirm = false },
+            onDismissRequest = {
+                if (!isLoggingOut) {
+                    showLogoutConfirm = false
+                    logoutSecondWarning = null
+                }
+            },
             shape = RoundedCornerShape(20.dp),
             icon = {
                 Icon(
@@ -912,19 +927,55 @@ fun SettingsScreen(
             },
             title = {
                 Text(
-                    tr("لاگ آؤٹ کی تصدیق", "Confirm Logout"),
+                    if (inSecondWarning) {
+                        tr("انتباہ: غیر سنک شدہ تبدیلیاں", "Warning: Unsynced Changes")
+                    } else {
+                        tr("لاگ آؤٹ کی تصدیق", "Confirm Logout")
+                    },
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        tr(
-                            "لاگ آؤٹ کرنے سے پہلے آپ کا تمام ڈیٹا کلاؤڈ پر سنک اور گوگل ڈرائیو پر بیک اَپ کیا جائے گا۔ اگر سنک یا بیک اَپ ناکام ہوا تو آپ کا مقامی ڈیٹا حذف نہیں ہوگا۔",
-                            "Before signing out, your data will be synced to Cloud and backed up to Google Drive. If either fails, your local data will NOT be wiped."
-                        ),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    if (inSecondWarning) {
+                        Text(
+                            text = logoutSecondWarning!!,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = tr(
+                                "بہتر ہے کہ پہلے دوبارہ لاگ ان کر کے کلاؤڈ پر سنک کریں۔ اگر آپ پھر بھی لاگ آؤٹ کرنا چاہتے ہیں تو گوگل ڈرائیو یا JSON بیک اَپ ضروری ہوگا۔",
+                                "We strongly recommend signing in to sync to Cloud first. Even if you continue, a Google Drive or exported JSON backup is still required before wiping local data."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                showLogoutConfirm = false
+                                logoutSecondWarning = null
+                                viewModel.openReLoginPrompt()
+                            },
+                            enabled = !isLoggingOut,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                tr("پہلے دوبارہ لاگ ان کر کے سنک کریں", "Sign In to Sync First"),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        Text(
+                            tr(
+                                "لاگ آؤٹ کرنے سے پہلے آپ کا تمام ڈیٹا کلاؤڈ پر سنک اور گوگل ڈرائیو پر بیک اَپ کیا جائے گا۔ اگر سنک یا بیک اَپ ناکام ہوا تو آپ کا مقامی ڈیٹا حذف نہیں ہوگا۔",
+                                "Before signing out, your data will be synced to Cloud and backed up to Google Drive. If either fails, your local data will NOT be wiped."
+                            ),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
                     if (isLoggingOut) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -953,19 +1004,36 @@ fun SettingsScreen(
                     onClick = {
                         logoutError = null
                         viewModel.logout(
-                            onSuccess = { showLogoutConfirm = false },
+                            acknowledgedUnsyncedRisk = inSecondWarning,
+                            onSuccess = {
+                                showLogoutConfirm = false
+                                logoutSecondWarning = null
+                            },
+                            onNeedsSecondWarning = { warning ->
+                                logoutSecondWarning = warning
+                            },
                             onError = { logoutError = it }
                         )
                     },
                     enabled = !isLoggingOut,
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text(tr("سنک کر کے لاگ آؤٹ کریں", "Sync & Logout"), fontWeight = FontWeight.Bold)
+                    Text(
+                        if (inSecondWarning) {
+                            tr("میں سمجھتا ہوں — لاگ آؤٹ کریں", "I Understand — Logout")
+                        } else {
+                            tr("سنک کر کے لاگ آؤٹ کریں", "Sync & Logout")
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             },
             dismissButton = {
                 TextButton(
-                    onClick = { showLogoutConfirm = false },
+                    onClick = {
+                        showLogoutConfirm = false
+                        logoutSecondWarning = null
+                    },
                     enabled = !isLoggingOut
                 ) {
                     Text(tr("منسوخ", "Cancel"))
@@ -1401,18 +1469,23 @@ private fun DriveBackupsBottomSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
+                                    val isReadOnlyDriveSheet = LocalIsReadOnly.current
                                     Button(
                                         onClick = { onRestore(file) },
+                                        enabled = !isReadOnlyDriveSheet,
                                         shape = RoundedCornerShape(8.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
                                         Text(tr("بحال", "Restore"), style = MaterialTheme.typography.labelMedium)
                                     }
-                                    IconButton(onClick = { onDelete(file) }) {
+                                    IconButton(
+                                        onClick = { onDelete(file) },
+                                        enabled = !isReadOnlyDriveSheet
+                                    ) {
                                         Icon(
                                             Icons.Default.Delete,
                                             contentDescription = tr("حذف", "Delete"),
-                                            tint = MaterialTheme.colorScheme.error,
+                                            tint = if (isReadOnlyDriveSheet) MaterialTheme.colorScheme.error.copy(alpha = 0.35f) else MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
