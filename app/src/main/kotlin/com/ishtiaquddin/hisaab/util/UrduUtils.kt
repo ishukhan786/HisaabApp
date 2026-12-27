@@ -1,11 +1,44 @@
 package com.ishtiaquddin.hisaab.util
 
+import java.math.BigDecimal
 import java.math.BigInteger
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
+
+/**
+ * Currency-tagged exact monetary value using [BigDecimal].
+ * Prevents accidentally mixing AED and PKR in the same calculation without an explicit conversion.
+ */
+data class MonetaryAmount(
+    val amount: BigDecimal,
+    val currency: String
+) {
+    val normalizedCurrency: String = currency.trim().lowercase(Locale.ENGLISH).ifBlank { "pkr" }
+
+    fun plus(other: MonetaryAmount): MonetaryAmount {
+        require(normalizedCurrency == other.normalizedCurrency) {
+            "مختلف کرنسیوں ($normalizedCurrency اور ${other.normalizedCurrency}) کو بغیر ریٹ تبدیلی کے جمع نہیں کیا جا سکتا"
+        }
+        return MonetaryAmount(amount.add(other.amount), normalizedCurrency)
+    }
+
+    fun minus(other: MonetaryAmount): MonetaryAmount {
+        require(normalizedCurrency == other.normalizedCurrency) {
+            "مختلف کرنسیوں ($normalizedCurrency اور ${other.normalizedCurrency}) کو بغیر ریٹ تبدیلی کے منفی نہیں کیا جا سکتا"
+        }
+        return MonetaryAmount(amount.subtract(other.amount), normalizedCurrency)
+    }
+
+    fun convertTo(targetCurrency: String, exchangeRate: BigDecimal): MonetaryAmount {
+        require(exchangeRate > BigDecimal.ZERO) { "ایکسچینج ریٹ صفر سے زیادہ ہونا چاہیے" }
+        val target = targetCurrency.trim().lowercase(Locale.ENGLISH)
+        return MonetaryAmount(UrduUtils.roundMoney(amount.multiply(exchangeRate)), target)
+    }
+}
 
 object UrduUtils {
 
@@ -63,34 +96,146 @@ object UrduUtils {
         return sb.toString()
     }
 
+    private val STRICT_DECIMAL_REGEX = Regex("^[+-]?(\\d+(\\.\\d*)?|\\.\\d+)$")
+    private val ZERO_THRESHOLD = BigDecimal("0.005")
+
     fun normalizeNumericInput(input: String): String {
-        val norm = normalizeDigits(input).replace(",", "").trim()
+        val norm = normalizeDigits(input).replace(",", "").replace(" ", "").trim()
         return norm
     }
 
-    fun parseAmount(input: String): Double {
-        val cleaned = normalizeDigits(input).replace(",", "").replace(" ", "").trim()
-        if (cleaned.isEmpty()) return 0.0
-        return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    /**
+     * Strict financial amount parser using [BigDecimal]:
+     * - Returns `Result.success(null)` for empty/blank input (keeps optional empty fields distinguishable from zero).
+     * - Supports English (`0-9`), Urdu (`۰-۹`), and Arabic (`٠-٩`) digits, plus Arabic decimal (`٫`) and thousands (`٬`, `,`).
+     * - Rejects malformed inputs (`ABC`, `12XYZ`, `--100`, `1..50`, negative values when [allowNegative] is false, etc.)
+     *   with clear Urdu error messages instead of silently converting them to zero.
+     */
+    fun parseAmountStrict(
+        input: String,
+        allowNegative: Boolean = false,
+        maxDecimalPlaces: Int = 2,
+        fieldLabelUr: String = "رقم"
+    ): Result<BigDecimal?> {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return Result.success(null)
+
+        val normalized = normalizeDigits(trimmed)
+            .replace("\u00A0", "") // non-breaking space
+            .replace(" ", "")
+
+        // Reject repeated or misplaced separators like ",," or "1..50" or ",."
+        if (normalized.contains(",,") || normalized.contains("..") || normalized.startsWith(",") || normalized.endsWith(",")) {
+            return Result.failure(
+                IllegalArgumentException("$fieldLabelUr درست نہیں: «$trimmed» — براہِ کرم صرف درست اعداد درج کریں")
+            )
+        }
+        // Reject commas inside fractional part (e.g., "100.5,0")
+        val dotCount = normalized.count { it == '.' }
+        if (dotCount > 1) {
+            return Result.failure(
+                IllegalArgumentException("$fieldLabelUr میں ایک سے زیادہ اعشاریہ (.) نہیں ہو سکتے: «$trimmed»")
+            )
+        }
+        if (dotCount == 1 && normalized.substringAfter('.').contains(',')) {
+            return Result.failure(
+                IllegalArgumentException("$fieldLabelUr درست نہیں: «$trimmed» — اعشاریہ کے بعد کوما نہیں آ سکتا")
+            )
+        }
+
+        val noCommas = normalized.replace(",", "")
+        if (!STRICT_DECIMAL_REGEX.matches(noCommas)) {
+            return Result.failure(
+                IllegalArgumentException("$fieldLabelUr درست نہیں: «$trimmed» — صرف ہندسے (0-9) اور اعشاریہ درج کریں")
+            )
+        }
+
+        val bd = runCatching { BigDecimal(noCommas) }.getOrElse {
+            return Result.failure(
+                IllegalArgumentException("$fieldLabelUr درست نہیں: «$trimmed»")
+            )
+        }
+        if (!allowNegative && bd < BigDecimal.ZERO) {
+            return Result.failure(
+                IllegalArgumentException("$fieldLabelUr منفی (-) نہیں ہو سکتی: «$trimmed»")
+            )
+        }
+        val fractional = noCommas.substringAfter('.', "")
+        if (fractional.length > maxDecimalPlaces) {
+            return Result.failure(
+                IllegalArgumentException("$fieldLabelUr میں اعشاریہ کے بعد زیادہ سے زیادہ $maxDecimalPlaces ہندسے ہو سکتے ہیں: «$trimmed»")
+            )
+        }
+        return Result.success(bd)
     }
 
-    fun formatAmount(amount: Double): String {
-        if (!amount.isFinite() || abs(amount) < 0.005) return "0"
-        val raw = if (abs(amount - amount.toLong()) < 0.005) {
-            amount.toLong().toString()
+    /**
+     * Validates an optional or required financial field and returns its canonical plain-decimal string
+     * (or `""` if empty and optional). Never silently converts invalid input to zero.
+     */
+    fun validateAndNormalizeAmount(
+        input: String,
+        fieldLabelUr: String = "رقم",
+        allowNegative: Boolean = false,
+        maxDecimalPlaces: Int = 2
+    ): Result<String> {
+        return parseAmountStrict(
+            input = input,
+            allowNegative = allowNegative,
+            maxDecimalPlaces = maxDecimalPlaces,
+            fieldLabelUr = fieldLabelUr
+        ).map { bd ->
+            if (bd == null) "" else bd.stripTrailingZeros().let {
+                if (it.compareTo(BigDecimal.ZERO) == 0) "0" else it.toPlainString()
+            }
+        }
+    }
+
+    /** Exact [BigDecimal] parser for already-persisted records (returns [BigDecimal.ZERO] for blank/legacy non-numeric). */
+    fun parseAmountBigDecimal(input: String): BigDecimal {
+        if (input.isBlank()) return BigDecimal.ZERO
+        return parseAmountStrict(input, allowNegative = true, maxDecimalPlaces = 6)
+            .getOrNull() ?: BigDecimal.ZERO
+    }
+
+    /** Sums string amounts using exact [BigDecimal] arithmetic. */
+    fun sumAmounts(values: Iterable<String>): BigDecimal {
+        var total = BigDecimal.ZERO
+        for (v in values) {
+            if (v.isNotBlank()) {
+                total = total.add(parseAmountBigDecimal(v))
+            }
+        }
+        return total
+    }
+
+    /** Standard accounting rounding (HALF_UP, 2 decimal places by default). */
+    fun roundMoney(amount: BigDecimal, scale: Int = 2): BigDecimal =
+        amount.setScale(scale, RoundingMode.HALF_UP)
+
+    fun parseAmount(input: String): Double = parseAmountBigDecimal(input).toDouble()
+
+    fun formatAmount(amount: BigDecimal): String {
+        val rounded = roundMoney(amount, 2)
+        if (rounded.abs() < ZERO_THRESHOLD) return "0"
+        val stripped = rounded.stripTrailingZeros()
+        val raw = if (stripped.scale() <= 0) {
+            stripped.toBigInteger().toString()
         } else {
-            String.format(Locale.ENGLISH, "%.2f", amount)
-                .trimEnd('0')
-                .trimEnd('.')
+            stripped.toPlainString()
         }
         return formatNumberBySystem(raw)
     }
 
+    fun formatAmount(amount: Double): String {
+        if (!amount.isFinite() || abs(amount) < 0.005) return "0"
+        return formatAmount(BigDecimal.valueOf(amount))
+    }
+
     fun formatAmountString(raw: String): String {
-        val cleaned = normalizeDigits(raw).replace(",", "").trim()
-        if (cleaned.isEmpty()) return ""
-        val v = cleaned.toDoubleOrNull() ?: return raw
-        return formatAmount(v)
+        if (raw.isBlank()) return ""
+        val parsed = parseAmountStrict(raw, allowNegative = true, maxDecimalPlaces = 6).getOrNull() ?: return raw
+        return formatAmount(parsed)
     }
 
     /** Formats a raw numeric string using the active accounting system (American or Pakistani). */
@@ -190,9 +335,12 @@ object UrduUtils {
         return bigIntToUrduShort(value)
     }
 
+    fun amountToUrduShort(amount: BigDecimal): String =
+        bigIntToUrduShort(amount.abs().toBigInteger())
+
     fun amountToUrduShort(amount: Double): String {
         if (!amount.isFinite()) return ""
-        return bigIntToUrduShort(BigInteger.valueOf(abs(amount).toLong()))
+        return amountToUrduShort(BigDecimal.valueOf(amount))
     }
 
     private fun bigIntToUrduShort(value: BigInteger): String {

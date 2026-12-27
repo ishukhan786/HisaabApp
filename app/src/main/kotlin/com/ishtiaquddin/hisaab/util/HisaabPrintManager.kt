@@ -23,6 +23,7 @@ import com.ishtiaquddin.hisaab.data.RegisterEntry
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.math.BigDecimal
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
@@ -804,15 +805,15 @@ object HisaabPrintManager {
         val totalFont = bodyFont + 1.0
         val wordsFont = (bodyFont - 0.5).coerceAtLeast(7.5)
         val currLabel = UrduUtils.currencyLabel(currencyCode)
-        var totalBal = 0.0
-        var totalAed = 0.0
-        var totalPkr = 0.0
+        var totalBal = BigDecimal.ZERO
+        var totalAed = BigDecimal.ZERO
+        var totalPkr = BigDecimal.ZERO
 
         val rowsHtml = buildString {
             entries.forEachIndexed { idx, r ->
-                totalBal += UrduUtils.parseAmount(r.balance)
-                totalAed += UrduUtils.parseAmount(r.aed)
-                totalPkr += UrduUtils.parseAmount(r.pkr)
+                totalBal = totalBal.add(UrduUtils.parseAmountBigDecimal(r.balance))
+                totalAed = totalAed.add(UrduUtils.parseAmountBigDecimal(r.aed))
+                totalPkr = totalPkr.add(UrduUtils.parseAmountBigDecimal(r.pkr))
                 val words = UrduUtils.amountToUrduShort(r.pkr)
                 append("<tr>")
                 append("<td class='num'>${idx + 1}</td>")
@@ -941,19 +942,22 @@ $CALIBRI_FONT_CSS
         val sumHeadFont = (tableFont - 2.5).coerceAtLeast(8.5)
         val sumValFont = (tableFont - 1.5).coerceAtLeast(9.5)
         val sumTitleFont = (tableFont - 2.0).coerceAtLeast(9.5)
-        var running = openingCash
-        var totalDebit = 0.0
-        var totalCredit = 0.0
+        val threshold = BigDecimal("0.005")
+        val negThreshold = BigDecimal("-0.005")
+        val openingBd = BigDecimal.valueOf(openingCash)
+        var running = openingBd
+        var totalDebit = BigDecimal.ZERO
+        var totalCredit = BigDecimal.ZERO
         val rowsHtml = buildString {
             entries.forEachIndexed { idx, j ->
-                val d = UrduUtils.parseAmount(j.debit)
-                val c = UrduUtils.parseAmount(j.credit)
-                totalDebit += d
-                totalCredit += c
-                running = running + c - d
+                val d = UrduUtils.parseAmountBigDecimal(j.debit)
+                val c = UrduUtils.parseAmountBigDecimal(j.credit)
+                totalDebit = totalDebit.add(d)
+                totalCredit = totalCredit.add(c)
+                running = running.add(c).subtract(d)
                 val (balClass, balTag) = when {
-                    running > 0.005 -> "bal-jama" to "جمع"
-                    running < -0.005 -> "bal-banam" to "بنام"
+                    running > threshold -> "bal-jama" to "جمع"
+                    running < negThreshold -> "bal-banam" to "بنام"
                     else -> "bal-zero" to ""
                 }
                 append("<tr>")
@@ -961,23 +965,23 @@ $CALIBRI_FONT_CSS
                 append("<td class='col-detail' dir='auto'>${esc(j.detail)}</td>")
                 append("<td class='num'>${esc(UrduUtils.formatAmountString(j.debit))}</td>")
                 append("<td class='num'>${esc(UrduUtils.formatAmountString(j.credit))}</td>")
-                append("<td class='bal-cell $balClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(abs(running))}</span><span class='bal-tag'>$balTag</span></div></td>")
+                append("<td class='bal-cell $balClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(running.abs())}</span><span class='bal-tag'>$balTag</span></div></td>")
                 append("</tr>")
             }
         }
-        val expected = openingCash + totalCredit - totalDebit
+        val expected = openingBd.add(totalCredit).subtract(totalDebit)
         val (expBalClass, expBalTag) = when {
-            expected > 0.005 -> "bal-jama" to "جمع"
-            expected < -0.005 -> "bal-banam" to "بنام"
+            expected > threshold -> "bal-jama" to "جمع"
+            expected < negThreshold -> "bal-banam" to "بنام"
             else -> "bal-zero" to "برابر"
         }
         val hasCashCount = cashCount.isNotBlank()
         val maujodaCashText = if (hasCashCount) UrduUtils.formatAmountString(cashCount) else "—"
         val (farqHtml, farqColor) = if (hasCashCount) {
-            val diff = UrduUtils.parseAmount(cashCount) - expected
+            val diff = UrduUtils.parseAmountBigDecimal(cashCount).subtract(expected)
             when {
-                diff < -0.005 -> "<span class='num'>${UrduUtils.formatAmount(abs(diff))}</span> کم" to "#b91c1c"
-                diff > 0.005 -> "<span class='num'>${UrduUtils.formatAmount(abs(diff))}</span> زیادہ" to "#15803d"
+                diff < negThreshold -> "<span class='num'>${UrduUtils.formatAmount(diff.abs())}</span> کم" to "#b91c1c"
+                diff > threshold -> "<span class='num'>${UrduUtils.formatAmount(diff.abs())}</span> زیادہ" to "#15803d"
                 else -> "<span class='num'>0</span> برابر" to "#17634C"
             }
         } else {
@@ -1062,7 +1066,7 @@ $CALIBRI_FONT_CSS
                     <th colspan="2">کل حساب / آخری بقایا</th>
                     <td class="num">${UrduUtils.formatAmount(totalDebit)}</td>
                     <td class="num">${UrduUtils.formatAmount(totalCredit)}</td>
-                    <td class="bal-cell $expBalClass"><div class="bal-flex"><span class="bal-amt num">${UrduUtils.formatAmount(abs(expected))}</span><span class="bal-tag">$expBalTag</span></div></td>
+                    <td class="bal-cell $expBalClass"><div class="bal-flex"><span class="bal-amt num">${UrduUtils.formatAmount(expected.abs())}</span><span class="bal-tag">$expBalTag</span></div></td>
                   </tr>
                 </tfoot>
               </table>
@@ -1107,14 +1111,17 @@ $CALIBRI_FONT_CSS
         val tagFont = (tableFont - 1.5).coerceAtLeast(8.0)
         val currLabel = UrduUtils.currencyLabel(account.currency)
         val currFull = if (account.currency == "aed") "درہم (AED)" else "پاکستانی روپیہ (PKR)"
-        var running = openingBalance
-        var totalDebit = 0.0
-        var totalCredit = 0.0
+        val threshold = BigDecimal("0.005")
+        val negThreshold = BigDecimal("-0.005")
+        val openingBd = BigDecimal.valueOf(openingBalance)
+        var running = openingBd
+        var totalDebit = BigDecimal.ZERO
+        var totalCredit = BigDecimal.ZERO
         val rowsHtml = buildString {
             if (showOpeningRow) {
                 val (openClass, openTag) = when {
-                    openingBalance > 0.005 -> "bal-banam" to "بنام"
-                    openingBalance < -0.005 -> "bal-jama" to "جمع"
+                    openingBd > threshold -> "bal-banam" to "بنام"
+                    openingBd < negThreshold -> "bal-jama" to "جمع"
                     else -> "bal-zero" to "برابر"
                 }
                 append("<tr style='background:#eef6f1;'>")
@@ -1123,18 +1130,18 @@ $CALIBRI_FONT_CSS
                 append("<td style='text-align:right'>سابقہ بیلنس (Opening Balance)</td>")
                 append("<td class='num col-banam'></td>")
                 append("<td class='num col-jama'></td>")
-                append("<td class='bal-cell bold $openClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(abs(openingBalance))}</span><span class='bal-tag'>$openTag</span></div></td>")
+                append("<td class='bal-cell bold $openClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(openingBd.abs())}</span><span class='bal-tag'>$openTag</span></div></td>")
                 append("</tr>")
             }
             entries.forEachIndexed { idx, e ->
-                val d = UrduUtils.parseAmount(e.debit)
-                val c = UrduUtils.parseAmount(e.credit)
-                totalDebit += d
-                totalCredit += c
-                running += d - c
+                val d = UrduUtils.parseAmountBigDecimal(e.debit)
+                val c = UrduUtils.parseAmountBigDecimal(e.credit)
+                totalDebit = totalDebit.add(d)
+                totalCredit = totalCredit.add(c)
+                running = running.add(d).subtract(c)
                 val (balClass, balTag) = when {
-                    running > 0.005 -> "bal-banam" to "بنام"
-                    running < -0.005 -> "bal-jama" to "جمع"
+                    running > threshold -> "bal-banam" to "بنام"
+                    running < negThreshold -> "bal-jama" to "جمع"
                     else -> "bal-zero" to ""
                 }
                 append("<tr>")
@@ -1143,19 +1150,19 @@ $CALIBRI_FONT_CSS
                 append("<td class='col-detail' dir='auto'>${esc(e.detail.ifBlank { "اندراج" })}</td>")
                 append("<td class='num col-banam'>${esc(UrduUtils.formatAmountString(e.debit))}</td>")
                 append("<td class='num col-jama'>${esc(UrduUtils.formatAmountString(e.credit))}</td>")
-                append("<td class='bal-cell bold $balClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(abs(running))}</span><span class='bal-tag'>$balTag</span></div></td>")
+                append("<td class='bal-cell bold $balClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(running.abs())}</span><span class='bal-tag'>$balTag</span></div></td>")
                 append("</tr>")
             }
         }
-        val net = openingBalance + totalDebit - totalCredit
+        val net = openingBd.add(totalDebit).subtract(totalCredit)
         val (status, statusColor, statusBg) = when {
-            net > 0.005 -> Triple("قابلِ وصول (لینا ہے)", "#b91c1c", "#fef2f2")
-            net < -0.005 -> Triple("واجب الادا (دینا ہے)", "#15803d", "#ecfdf5")
+            net > threshold -> Triple("قابلِ وصول (لینا ہے)", "#b91c1c", "#fef2f2")
+            net < negThreshold -> Triple("واجب الادا (دینا ہے)", "#15803d", "#ecfdf5")
             else -> Triple("حساب برابر", "#17634C", "#e6f0ea")
         }
         val (netBalClass, netBalTag) = when {
-            net > 0.005 -> "bal-banam" to "بنام"
-            net < -0.005 -> "bal-jama" to "جمع"
+            net > threshold -> "bal-banam" to "بنام"
+            net < negThreshold -> "bal-jama" to "جمع"
             else -> "bal-zero" to "برابر"
         }
         val sortedDates = entries.map { it.date }.sorted()
@@ -1284,7 +1291,7 @@ $CALIBRI_FONT_CSS
                 </div>
                 <div class="sum-box sum-net">
                   <div class="lbl">خالص بقایا</div>
-                  <div class="val num">${UrduUtils.formatAmount(abs(net))}</div>
+                  <div class="val num">${UrduUtils.formatAmount(net.abs())}</div>
                 </div>
               </div>
 
@@ -1316,7 +1323,7 @@ $CALIBRI_FONT_CSS
                     <th colspan="3">کل میزان — ${esc(status)}</th>
                     <td class="num col-banam">${UrduUtils.formatAmount(totalDebit)}</td>
                     <td class="num col-jama">${UrduUtils.formatAmount(totalCredit)}</td>
-                    <td class="bal-cell $netBalClass"><div class="bal-flex"><span class="bal-amt num">${UrduUtils.formatAmount(abs(net))}</span><span class="bal-tag">$netBalTag</span></div></td>
+                    <td class="bal-cell $netBalClass"><div class="bal-flex"><span class="bal-amt num">${UrduUtils.formatAmount(net.abs())}</span><span class="bal-tag">$netBalTag</span></div></td>
                   </tr>
                 </tfoot>
               </table>
@@ -1333,46 +1340,48 @@ $CALIBRI_FONT_CSS
     ): String {
         val entriesByAccount = entries.groupBy { it.khataId }
 
+        val threshold = BigDecimal("0.005")
+        val negThreshold = BigDecimal("-0.005")
         data class RowCalc(
             val account: KhataAccount,
-            val debit: Double,
-            val credit: Double,
-            val net: Double
+            val debit: BigDecimal,
+            val credit: BigDecimal,
+            val net: BigDecimal
         )
 
         val calcs = accounts.map { acc ->
             val rows = entriesByAccount[acc.id].orEmpty()
-            val d = rows.sumOf { UrduUtils.parseAmount(it.debit) }
-            val c = rows.sumOf { UrduUtils.parseAmount(it.credit) }
-            RowCalc(acc, d, c, d - c)
+            val d = UrduUtils.sumAmounts(rows.map { it.debit })
+            val c = UrduUtils.sumAmounts(rows.map { it.credit })
+            RowCalc(acc, d, c, d.subtract(c))
         }
 
         val rowsHtml = buildString {
             calcs.forEachIndexed { idx, r ->
                 val (balClass, balTag) = when {
-                    r.net > 0.005 -> "bal-banam" to "بنام"
-                    r.net < -0.005 -> "bal-jama" to "جمع"
+                    r.net > threshold -> "bal-banam" to "بنام"
+                    r.net < negThreshold -> "bal-jama" to "جمع"
                     else -> "bal-zero" to "برابر"
                 }
                 append("<tr>")
                 append("<td class='num'>${idx + 1}</td>")
                 append("<td class='num'>${esc(r.account.code)}</td>")
                 append("<td class='col-detail' dir='auto'>${esc(r.account.name)}</td>")
-                append("<td class='bal-cell bold $balClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(abs(r.net))}</span><span class='bal-tag'>$balTag</span></div></td>")
+                append("<td class='bal-cell bold $balClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(r.net.abs())}</span><span class='bal-tag'>$balTag</span></div></td>")
                 append("</tr>")
             }
         }
 
-        val totalNet = calcs.sumOf { it.net }
+        val totalNet = calcs.fold(BigDecimal.ZERO) { acc, r -> acc.add(r.net) }
         val (netClass, netTag) = when {
-            totalNet > 0.005 -> "bal-banam" to "بنام"
-            totalNet < -0.005 -> "bal-jama" to "جمع"
+            totalNet > threshold -> "bal-banam" to "بنام"
+            totalNet < negThreshold -> "bal-jama" to "جمع"
             else -> "bal-zero" to "برابر"
         }
         val tfootRowsHtml = buildString {
             append("<tr>")
             append("<th colspan='3'>کل میزان</th>")
-            append("<td class='bal-cell $netClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(abs(totalNet))}</span><span class='bal-tag'>$netTag</span></div></td>")
+            append("<td class='bal-cell $netClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(totalNet.abs())}</span><span class='bal-tag'>$netTag</span></div></td>")
             append("</tr>")
         }
 

@@ -863,9 +863,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 DailySummaryRow(
                     date = date,
                     count = rows.size,
-                    totalBalance = rows.sumOf { UrduUtils.parseAmount(it.balance) },
-                    totalAed = rows.sumOf { UrduUtils.parseAmount(it.aed) },
-                    totalPkr = rows.sumOf { UrduUtils.parseAmount(it.pkr) }
+                    totalBalance = UrduUtils.sumAmounts(rows.map { it.balance }).toDouble(),
+                    totalAed = UrduUtils.sumAmounts(rows.map { it.aed }).toDouble(),
+                    totalPkr = UrduUtils.sumAmounts(rows.map { it.pkr }).toDouble()
                 )
             }
     }
@@ -971,11 +971,20 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun saveJournalEntry(entry: JournalEntry) {
-        if (!guardWritable()) return
+    fun saveJournalEntry(entry: JournalEntry, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+        if (!guardWritable(onError)) return
         launchSafely {
-            repository.upsertJournalEntry(entry)
-            scheduleAutoPush()
+            repository.upsertJournalEntry(entry).fold(
+                onSuccess = {
+                    onSuccess()
+                    scheduleAutoPush()
+                },
+                onFailure = {
+                    val err = it.message ?: "غلط رقم"
+                    showMessage(err)
+                    onError(err)
+                }
+            )
         }
     }
 
@@ -1007,10 +1016,18 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setCashCount(isoDate: String, amount: String) {
         if (!guardWritable()) return
+        // Validate strict financial format before scheduling persistence or cloud sync
+        val validation = UrduUtils.validateAndNormalizeAmount(amount, fieldLabelUr = "نقدی رقم", allowNegative = true)
+        if (validation.isFailure) {
+            showMessage(validation.exceptionOrNull()?.message ?: "غلط نقدی رقم")
+            return
+        }
         // Debounce independently per date so switching dates never cancels an earlier date's save
         cashCountDebouncer.schedule(isoDate) {
-            repository.setCashCount(isoDate, amount)
-            scheduleAutoPush()
+            repository.setCashCount(isoDate, amount).fold(
+                onSuccess = { scheduleAutoPush() },
+                onFailure = { showMessage(it.message ?: "غلط نقدی رقم") }
+            )
         }
     }
 
@@ -1174,7 +1191,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateAuditParams(rate: String, fee: String) {
         if (!guardWritable()) return
-        launchSafely { repository.updateAuditParams(rate, fee) }
+        launchSafely {
+            repository.updateAuditParams(rate, fee).onFailure {
+                showMessage(it.message ?: "غلط آڈٹ رقم")
+            }
+        }
     }
 
     // --- Backup & Restore ---
@@ -1221,7 +1242,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val target = _pendingRestore.value?.first ?: return
         _pendingRestore.value = null
         launchSafely {
-            repository.restoreState(target)
+            val hasTrashInBackup = target.khataTrash.isNotEmpty() || target.khataAccountTrash.isNotEmpty()
+            repository.restoreState(target, replaceTrash = hasTrashInBackup)
             _filters.update { it.copy(selectedParty = null, selectedKhataId = null) }
             showMessage(msg("بیک اَپ کامیابی سے بحال ہو گیا", "Backup restored successfully"))
             scheduleAutoPush()
