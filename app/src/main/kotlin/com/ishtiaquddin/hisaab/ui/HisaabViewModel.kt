@@ -23,8 +23,10 @@ import com.ishtiaquddin.hisaab.data.KhataEntry
 import com.ishtiaquddin.hisaab.data.RegisterEntry
 import com.ishtiaquddin.hisaab.util.UrduUtils
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,6 +75,17 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val uiPrefs = application.getSharedPreferences("hisaab_ui_prefs", android.content.Context.MODE_PRIVATE)
     private val _isEnglish = MutableStateFlow(uiPrefs.getBoolean("is_english", false))
     val isEnglish: StateFlow<Boolean> = _isEnglish.asStateFlow()
+
+    private val _usePakistaniCommas = MutableStateFlow(
+        uiPrefs.getBoolean("use_pakistani_commas", false).also { UrduUtils.usePakistaniCommas = it }
+    )
+    val usePakistaniCommas: StateFlow<Boolean> = _usePakistaniCommas.asStateFlow()
+
+    fun setUsePakistaniCommas(pakistani: Boolean) {
+        UrduUtils.usePakistaniCommas = pakistani
+        _usePakistaniCommas.value = pakistani
+        uiPrefs.edit().putBoolean("use_pakistani_commas", pakistani).apply()
+    }
 
     fun setEnglishLanguage(english: Boolean) {
         _isEnglish.value = english
@@ -140,6 +153,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     // False while the app is in the background; the sync loop waits on it instead of polling
     private val inForeground = MutableStateFlow(false)
+    private var autoDriveBackupJob: Job? = null
+    private val detachedBackupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val driveUploadInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         launchSafely {
@@ -185,6 +201,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         inForeground.value = foreground
         if (foreground) {
             maybeRunAutoDriveBackup()
+        } else {
+            flushPendingDriveBackupOnClose()
         }
     }
 
@@ -250,7 +268,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun logout() {
         pollJob?.cancel()
         autoPushJob?.cancel()
+        autoDriveBackupJob?.cancel()
         cashCountJob?.cancel()
+        driveBackup.clearDriveDirty()
         cloudSync.logout()
         val deviceSettings = state.value.settings
         launchSafely {
@@ -392,12 +412,53 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun scheduleAutoPush() {
+        scheduleAutoDriveBackup()
         if (!cloudSync.isEnabled) return
         cloudSync.markDirty()
         autoPushJob?.cancel()
         autoPushJob = viewModelScope.launch {
             delay(450)
             cloudSync.syncNow(repository)
+        }
+    }
+
+    private fun scheduleAutoDriveBackup() {
+        if (!_isLoggedIn.value || !driveBackup.isAutoBackupReady()) return
+        driveBackup.markDriveDirty()
+        autoDriveBackupJob?.cancel()
+        autoDriveBackupJob = viewModelScope.launch {
+            delay(6_000)
+            if (driveBackup.hasPendingDriveBackup() && !_driveBusy.value) {
+                backupToGoogleDriveNow(silent = true, updateTodayIfExists = true)
+            }
+        }
+    }
+
+    private fun flushPendingDriveBackupOnClose() {
+        autoDriveBackupJob?.cancel()
+        if (!_isLoggedIn.value || !driveBackup.hasPendingDriveBackup() || _driveBusy.value) return
+        val snapshot = state.value
+        val hasData = snapshot.registerEntries.isNotEmpty() ||
+            snapshot.journalEntries.isNotEmpty() ||
+            snapshot.khataAccounts.isNotEmpty()
+        if (!hasData) return
+        if (!driveUploadInFlight.compareAndSet(false, true)) return
+        _driveBusy.value = true
+        val regDate = _filters.value.registerDate
+        val user = _loggedInUsername.value
+        detachedBackupScope.launch {
+            try {
+                runCatching {
+                    val json = BackupManager.exportToDesktopV4Json(snapshot, regDate)
+                    driveBackup.uploadBackup(json, user, updateTodayIfExists = true).onSuccess {
+                        _driveLastBackupAt.value = driveBackup.lastDriveBackupAt
+                        repository.markBackupCompleted()
+                    }
+                }
+            } finally {
+                driveUploadInFlight.set(false)
+                _driveBusy.value = false
+            }
         }
     }
 
@@ -930,18 +991,18 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val s = state.value
         val hasData = s.registerEntries.isNotEmpty() || s.journalEntries.isNotEmpty() || s.khataAccounts.isNotEmpty()
         if (!hasData) return
-        backupToGoogleDriveNow(silent = true)
+        backupToGoogleDriveNow(silent = true, updateTodayIfExists = true)
     }
 
-    fun backupToGoogleDriveNow(silent: Boolean = false) {
-        if (_driveBusy.value) return
+    fun backupToGoogleDriveNow(silent: Boolean = false, updateTodayIfExists: Boolean = false) {
+        if (_driveBusy.value || !driveUploadInFlight.compareAndSet(false, true)) return
         launchSafely {
             _driveBusy.value = true
             try {
                 val json = withContext(Dispatchers.IO) {
                     BackupManager.exportToDesktopV4Json(state.value, _filters.value.registerDate)
                 }
-                driveBackup.uploadBackup(json, _loggedInUsername.value).fold(
+                driveBackup.uploadBackup(json, _loggedInUsername.value, updateTodayIfExists = updateTodayIfExists).fold(
                     onSuccess = { file ->
                         _driveLastBackupAt.value = driveBackup.lastDriveBackupAt
                         repository.markBackupCompleted()
@@ -966,6 +1027,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
             } finally {
+                driveUploadInFlight.set(false)
                 _driveBusy.value = false
             }
         }

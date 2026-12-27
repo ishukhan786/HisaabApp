@@ -1,6 +1,7 @@
 package com.ishtiaquddin.hisaab.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -103,6 +104,7 @@ fun SettingsScreen(
     val loggedInUsername by viewModel.loggedInUsername.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
     val isEnglish by viewModel.isEnglish.collectAsState()
+    val usePakistaniCommas by viewModel.usePakistaniCommas.collectAsState()
     val driveAccount by viewModel.driveAccount.collectAsState()
     val driveAutoBackup by viewModel.driveAutoBackup.collectAsState()
     val driveLastBackupAt by viewModel.driveLastBackupAt.collectAsState()
@@ -116,6 +118,10 @@ fun SettingsScreen(
     var activeAdminMode by remember { mutableStateOf<AdminSectionMode?>(null) }
 
     if (isAdmin && activeAdminMode != null) {
+        BackHandler {
+            viewModel.closeInspectedUser()
+            activeAdminMode = null
+        }
         AdminPanelScreen(
             viewModel = viewModel,
             mode = activeAdminMode!!,
@@ -530,6 +536,92 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
 
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.TableView, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Column {
+                                Text(
+                                    tr("اکاؤنٹنگ نمبر فارمیٹ", "Accounting Number System"),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    tr("امریکن (1,000,000) یا پاکستانی (10,00,000) کومہ سسٹم منتخب کریں", "Choose American (1,000,000) or Pakistani (10,00,000) comma style"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    onClick = { viewModel.setUsePakistaniCommas(false) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (!usePakistaniCommas) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = tr("امریکن سسٹم", "American"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (!usePakistaniCommas) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        LtrText(
+                                            text = "1,000,000",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (!usePakistaniCommas) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = { viewModel.setUsePakistaniCommas(true) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (usePakistaniCommas) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = tr("پاکستانی سسٹم", "Pakistani"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (usePakistaniCommas) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        LtrText(
+                                            text = "10,00,000",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (usePakistaniCommas) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -725,12 +817,12 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    tr("روزانہ خودکار بیک اَپ", "Daily Auto Backup"),
+                                    tr("خودکار گوگل ڈرائیو بیک اَپ", "Smart Auto Backup"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    tr("ہر 24 گھنٹے بعد گوگل ڈرائیو میں خودکار کاپی محفوظ ہوگی", "Automatically saves a fresh copy to Google Drive every 24h"),
+                                    tr("اندراجات کے بعد اور ایپ بند ہونے پر خودکار تازہ بیک اَپ محفوظ ہوگا", "Auto-saves latest backup after entries & when closing app"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

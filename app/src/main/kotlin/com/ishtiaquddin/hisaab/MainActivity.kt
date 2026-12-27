@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -76,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
+import com.ishtiaquddin.hisaab.ui.LocalUsePakistaniCommas
 import com.ishtiaquddin.hisaab.ui.MainTab
 import com.ishtiaquddin.hisaab.ui.tr
 import com.ishtiaquddin.hisaab.ui.screens.AdminPanelScreen
@@ -123,6 +125,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     val isLoggingIn by viewModel.isLoggingIn.collectAsState()
     val loginError by viewModel.loginError.collectAsState()
     val isEnglish by viewModel.isEnglish.collectAsState()
+    val usePakistaniCommas by viewModel.usePakistaniCommas.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(snackbarMessage) {
@@ -132,6 +135,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
         }
     }
 
+    CompositionLocalProvider(LocalUsePakistaniCommas provides usePakistaniCommas) {
     HisaabTheme(darkTheme = state.settings.darkTheme, isEnglish = isEnglish) {
         if (!isLoggedIn) {
             LoginScreen(
@@ -283,6 +287,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                 }
             }
         }
+    }
     }
 }
 

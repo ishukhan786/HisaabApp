@@ -1,5 +1,6 @@
 package com.ishtiaquddin.hisaab.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -127,6 +128,7 @@ fun AdminPanelScreen(
     if (mode == AdminSectionMode.INSPECTION) {
         val currentInspected = inspected
         if (currentInspected != null) {
+            BackHandler { viewModel.closeInspectedUser() }
             UserDataInspectorView(
                 username = currentInspected.first,
                 userState = currentInspected.second,
@@ -1072,6 +1074,7 @@ private fun UserDataInspectorView(
 
     val inspectingKhata = selectedKhata
     if (inspectingKhata != null && userState != null) {
+        BackHandler { selectedKhata = null }
         val khataEntries = remember(userState.khataEntries, inspectingKhata.id) {
             userState.khataEntries
                 .filter { it.khataId == inspectingKhata.id }

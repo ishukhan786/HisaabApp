@@ -99,9 +99,29 @@ class GoogleDriveBackupManager(context: Context) {
             prefs.edit().putLong("last_drive_backup_ms", value).apply()
         }
 
+    var driveDirty: Boolean
+        get() = prefs.getBoolean("drive_dirty", false)
+        private set(value) {
+            prefs.edit().putBoolean("drive_dirty", value).apply()
+        }
+
+    fun isAutoBackupReady(): Boolean = autoBackupEnabled && getSignedInAccount() != null
+
+    fun markDriveDirty() {
+        if (isAutoBackupReady()) {
+            driveDirty = true
+        }
+    }
+
+    fun clearDriveDirty() {
+        driveDirty = false
+    }
+
+    fun hasPendingDriveBackup(): Boolean = isAutoBackupReady() && driveDirty
+
     fun shouldRunAutoBackup(): Boolean {
-        if (!autoBackupEnabled) return false
-        if (getSignedInAccount() == null) return false
+        if (!isAutoBackupReady()) return false
+        if (driveDirty) return true
         val elapsed = System.currentTimeMillis() - lastDriveBackupMs
         return elapsed >= AUTO_BACKUP_INTERVAL_MS
     }
@@ -220,43 +240,77 @@ class GoogleDriveBackupManager(context: Context) {
         return JSONObject(createResp).getString("id")
     }
 
-    suspend fun uploadBackup(jsonContent: String, username: String = ""): Result<DriveBackupFile> =
+    private fun findFileByNameInFolder(token: String, folderId: String, fileName: String): String? {
+        val safeName = fileName.replace("'", "\\'")
+        val query = "'$folderId' in parents and name='$safeName' and trashed=false"
+        val encodedQ = URLEncoder.encode(query, "UTF-8")
+        val url = "$DRIVE_FILES_API?q=$encodedQ&fields=files(id,name)&spaces=drive"
+        val resp = httpRequest("GET", url, token)
+        val files = JSONObject(resp).optJSONArray("files") ?: return null
+        if (files.length() == 0) return null
+        return files.getJSONObject(0).optString("id", "").takeIf { it.isNotBlank() }
+    }
+
+    suspend fun uploadBackup(
+        jsonContent: String,
+        username: String = "",
+        updateTodayIfExists: Boolean = false
+    ): Result<DriveBackupFile> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val uploaded = withValidToken { token ->
                     val folderId = findOrCreateBackupFolder(token)
                     val safeUser = username.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
-                    val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
-                    val fileName = if (safeUser.isNotEmpty()) {
-                        "Hisaab-$safeUser-$stamp.json"
+                    val todayStamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
+                    val fullStamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
+                    val fileName = if (updateTodayIfExists) {
+                        if (safeUser.isNotEmpty()) "Hisaab-$safeUser-$todayStamp.json"
+                        else "Hisaab-Backup-$todayStamp.json"
                     } else {
-                        "Hisaab-Backup-$stamp.json"
+                        if (safeUser.isNotEmpty()) "Hisaab-$safeUser-$fullStamp.json"
+                        else "Hisaab-Backup-$fullStamp.json"
                     }
 
-                    val boundary = "hisaab_drive_boundary_${System.currentTimeMillis()}"
-                    val metaJson = JSONObject().apply {
-                        put("name", fileName)
-                        put("mimeType", "application/json")
-                        put("parents", JSONArray().put(folderId))
-                    }.toString()
+                    val existingId = if (updateTodayIfExists) {
+                        findFileByNameInFolder(token, folderId, fileName)
+                    } else null
 
-                    val multipartBody = buildString {
-                        append("--$boundary\r\n")
-                        append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-                        append(metaJson)
-                        append("\r\n--$boundary\r\n")
-                        append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-                        append(jsonContent)
-                        append("\r\n--$boundary--\r\n")
-                    }.toByteArray(Charsets.UTF_8)
+                    val resp = if (existingId != null) {
+                        // Update today's auto-backup file in-place so Drive stays clean and always holds latest data
+                        httpRequest(
+                            method = "POST",
+                            urlStr = "$DRIVE_UPLOAD_API/$existingId?uploadType=media&fields=id,name,modifiedTime,size",
+                            token = token,
+                            contentType = "application/json; charset=UTF-8",
+                            body = jsonContent.toByteArray(Charsets.UTF_8),
+                            extraHeaders = mapOf("X-HTTP-Method-Override" to "PATCH")
+                        )
+                    } else {
+                        val boundary = "hisaab_drive_boundary_${System.currentTimeMillis()}"
+                        val metaJson = JSONObject().apply {
+                            put("name", fileName)
+                            put("mimeType", "application/json")
+                            put("parents", JSONArray().put(folderId))
+                        }.toString()
 
-                    val resp = httpRequest(
-                        method = "POST",
-                        urlStr = "$DRIVE_UPLOAD_API?uploadType=multipart&fields=id,name,modifiedTime,size",
-                        token = token,
-                        contentType = "multipart/related; boundary=$boundary",
-                        body = multipartBody
-                    )
+                        val multipartBody = buildString {
+                            append("--$boundary\r\n")
+                            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                            append(metaJson)
+                            append("\r\n--$boundary\r\n")
+                            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                            append(jsonContent)
+                            append("\r\n--$boundary--\r\n")
+                        }.toByteArray(Charsets.UTF_8)
+
+                        httpRequest(
+                            method = "POST",
+                            urlStr = "$DRIVE_UPLOAD_API?uploadType=multipart&fields=id,name,modifiedTime,size",
+                            token = token,
+                            contentType = "multipart/related; boundary=$boundary",
+                            body = multipartBody
+                        )
+                    }
                     val obj = JSONObject(resp)
                     val file = DriveBackupFile(
                         id = obj.getString("id"),
@@ -267,7 +321,9 @@ class GoogleDriveBackupManager(context: Context) {
                     )
 
                     // Prune old backups beyond MAX_BACKUPS_TO_KEEP (best effort)
-                    runCatching { pruneOldBackups(token, folderId) }
+                    if (existingId == null) {
+                        runCatching { pruneOldBackups(token, folderId) }
+                    }
 
                     file
                 }
@@ -275,6 +331,7 @@ class GoogleDriveBackupManager(context: Context) {
                 val nowText = LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy hh:mm a"))
                 lastDriveBackupAt = nowText
                 lastDriveBackupMs = System.currentTimeMillis()
+                driveDirty = false
                 uploaded
             }
         }
@@ -343,7 +400,8 @@ class GoogleDriveBackupManager(context: Context) {
         urlStr: String,
         token: String,
         contentType: String? = null,
-        body: ByteArray? = null
+        body: ByteArray? = null,
+        extraHeaders: Map<String, String> = emptyMap()
     ): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -353,6 +411,7 @@ class GoogleDriveBackupManager(context: Context) {
             if (contentType != null) {
                 setRequestProperty("Content-Type", contentType)
             }
+            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             if (body != null) {
                 doOutput = true
                 setFixedLengthStreamingMode(body.size)

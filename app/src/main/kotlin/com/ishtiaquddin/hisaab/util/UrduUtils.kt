@@ -40,6 +40,14 @@ object UrduUtils {
     private val ISO_FMT = DateTimeFormatter.ISO_LOCAL_DATE
     private val DISPLAY_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH)
 
+    /**
+     * Global number comma system:
+     * false (default) = American / International (1,000,000 / 173,498,640)
+     * true            = Pakistani / South Asian (10,00,000 / 17,34,98,640)
+     */
+    @Volatile
+    var usePakistaniCommas: Boolean = false
+
     fun normalizeDigits(input: String): String {
         if (input.isEmpty()) return ""
         val sb = StringBuilder(input.length)
@@ -75,7 +83,7 @@ object UrduUtils {
                 .trimEnd('0')
                 .trimEnd('.')
         }
-        return formatPakistaniNumber(raw)
+        return formatNumberBySystem(raw)
     }
 
     fun formatAmountString(raw: String): String {
@@ -83,6 +91,37 @@ object UrduUtils {
         if (cleaned.isEmpty()) return ""
         val v = cleaned.toDoubleOrNull() ?: return raw
         return formatAmount(v)
+    }
+
+    /** Formats a raw numeric string using the active accounting system (American or Pakistani). */
+    fun formatNumberBySystem(raw: String, pakistani: Boolean = usePakistaniCommas): String =
+        if (pakistani) formatPakistaniNumber(raw) else formatInternationalNumber(raw)
+
+    /**
+     * Formats a raw numeric string using the American / International comma system:
+     * every 3 digits grouped (e.g., 100,000 / 1,000,000 / 10,000,000).
+     */
+    fun formatInternationalNumber(raw: String): String {
+        val clean = normalizeDigits(raw).replace(",", "").trim()
+        if (clean.isEmpty()) return ""
+        val negative = clean.startsWith("-")
+        val body = if (negative) clean.substring(1) else clean
+        val dotIdx = body.indexOf('.')
+        val intPart = if (dotIdx >= 0) body.substring(0, dotIdx) else body
+        val decPart = if (dotIdx >= 0) body.substring(dotIdx) else ""
+        if (intPart.length <= 3 || !intPart.all { it.isDigit() }) {
+            return (if (negative) "-" else "") + intPart + decPart
+        }
+        val grouped = buildString {
+            var idx = intPart.length % 3
+            if (idx > 0) append(intPart.substring(0, idx))
+            while (idx < intPart.length) {
+                if (isNotEmpty()) append(',')
+                append(intPart.substring(idx, idx + 3))
+                idx += 3
+            }
+        }
+        return (if (negative) "-" else "") + grouped + decPart
     }
 
     /**
@@ -117,7 +156,7 @@ object UrduUtils {
         return (if (negative) "-" else "") + groupedRest + "," + lastThree + decPart
     }
 
-    /** Formats every numeric segment inside a calculator expression with Pakistani commas (e.g., 1,00,000+25,000). */
+    /** Formats every numeric segment inside a calculator expression with active system commas. */
     fun formatPakistaniExpression(expr: String): String {
         if (expr.isEmpty()) return ""
         val ops = setOf('+', '-', '×', '*', '÷', '/')
@@ -127,7 +166,7 @@ object UrduUtils {
             val ch = expr[i]
             if (ch in ops && !(ch == '-' && token.isEmpty() && (i == 0 || expr[i - 1] in ops))) {
                 if (token.isNotEmpty()) {
-                    out.append(formatPakistaniNumber(token.toString()))
+                    out.append(formatNumberBySystem(token.toString()))
                     token.clear()
                 }
                 out.append(ch)
@@ -136,7 +175,7 @@ object UrduUtils {
             }
         }
         if (token.isNotEmpty()) {
-            out.append(formatPakistaniNumber(token.toString()))
+            out.append(formatNumberBySystem(token.toString()))
         }
         return out.toString()
     }

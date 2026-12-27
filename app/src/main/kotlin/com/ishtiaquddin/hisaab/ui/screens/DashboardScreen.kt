@@ -62,6 +62,7 @@ import com.ishtiaquddin.hisaab.data.KhataAccount
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.KhataFilterTab
 import com.ishtiaquddin.hisaab.ui.LocalIsEnglish
+import com.ishtiaquddin.hisaab.ui.LocalUsePakistaniCommas
 import com.ishtiaquddin.hisaab.ui.MainTab
 import com.ishtiaquddin.hisaab.ui.components.AutoSizeLtrText
 import com.ishtiaquddin.hisaab.ui.components.HeroGradientCard
@@ -116,6 +117,7 @@ fun DashboardScreen(
     val today = remember { UrduUtils.todayIso() }
     val todayDisplay = remember(today) { UrduUtils.formatDisplayDate(today) }
     val isEnglish = LocalIsEnglish.current
+    val usePakistaniCommas = LocalUsePakistaniCommas.current
 
     // 1. Khata summaries (memoized for zero-lag scrolling)
     val khataSummaries = remember(state.khataAccounts, state.khataEntries, today) {
@@ -216,7 +218,7 @@ fun DashboardScreen(
     }
 
     // 6. Recent Activity (last 6 across Khata, Journal, Register)
-    val recentActivity = remember(state.khataEntries, state.khataAccounts, state.journalEntries, state.registerEntries, isEnglish) {
+    val recentActivity = remember(state.khataEntries, state.khataAccounts, state.journalEntries, state.registerEntries, isEnglish, usePakistaniCommas) {
         val accMap = state.khataAccounts.associateBy { it.id }
         val items = mutableListOf<DashActivityItem>()
 

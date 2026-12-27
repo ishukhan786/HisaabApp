@@ -551,6 +551,7 @@ object HisaabPrintManager {
         val viewWidthPx = (cssWidth * density).toInt()
         val webView = WebView(context).apply {
             settings.allowFileAccess = true
+            settings.javaScriptEnabled = true
             settings.textZoom = 100
             settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
             settings.useWideViewPort = false
@@ -565,53 +566,83 @@ object HisaabPrintManager {
                 if (handedOff) return
                 handedOff = true
                 val widthSpec = View.MeasureSpec.makeMeasureSpec(viewWidthPx, View.MeasureSpec.EXACTLY)
-                val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-                view.measure(widthSpec, heightSpec)
-                val measuredH = view.measuredHeight.coerceAtLeast((viewWidthPx * 0.4f).toInt())
-                view.layout(0, 0, viewWidthPx, measuredH)
+                val initHeight = (viewWidthPx * 1.414f).toInt()
+                view.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(initHeight, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, viewWidthPx, initHeight)
 
-                Handler(Looper.getMainLooper()).postDelayed({
-                    var bitmap: Bitmap? = null
-                    try {
-                        val contentH = view.measuredHeight.coerceAtLeast(measuredH)
-                        val maxBmpH = 18000
-                        var scale = targetBitmapWidth.toFloat() / viewWidthPx.toFloat()
-                        if (contentH * scale > maxBmpH) {
-                            scale = maxBmpH.toFloat() / contentH.toFloat()
-                        }
-                        val bmpW = (viewWidthPx * scale).toInt().coerceAtLeast(1080)
-                        val bmpH = (contentH * scale).toInt().coerceIn(400, maxBmpH)
-                        bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-                        val canvas = Canvas(bitmap)
-                        canvas.drawColor(Color.WHITE)
-                        canvas.scale(scale, scale)
-                        view.draw(canvas)
+                val mainHandler = Handler(Looper.getMainLooper())
+                mainHandler.postDelayed({
+                    val measureJs = """
+                        (function() {
+                          var h = Math.max(
+                            document.body ? document.body.scrollHeight : 0,
+                            document.documentElement ? document.documentElement.scrollHeight : 0
+                          );
+                          var nodes = document.querySelectorAll('body > *, table, tfoot');
+                          for (var i = 0; i < nodes.length; i++) {
+                            var r = nodes[i].getBoundingClientRect();
+                            if (r.height > 0 && r.bottom > h) h = Math.ceil(r.bottom);
+                          }
+                          return Math.ceil(h + 24);
+                        })();
+                    """.trimIndent()
+                    view.evaluateJavascript(measureJs) { rawResult ->
+                        val jsCssHeight = rawResult?.trim()?.trim('"')?.toFloatOrNull() ?: 0f
+                        val fromJsPx = (jsCssHeight * density).toInt()
+                        @Suppress("DEPRECATION")
+                        val fromContentPx = (view.contentHeight * density).toInt()
+                        val fullContentH = maxOf(fromJsPx, fromContentPx, (viewWidthPx * 0.4f).toInt())
 
-                        val outDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
-                        val outFile = File(outDir, "$fileName.jpg")
-                        FileOutputStream(outFile).use { fos ->
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, 98, fos)
-                        }
+                        // Re-layout WebView to the full measured document height so Chromium paints every row
+                        view.measure(
+                            View.MeasureSpec.makeMeasureSpec(viewWidthPx, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(fullContentH, View.MeasureSpec.EXACTLY)
+                        )
+                        view.layout(0, 0, viewWidthPx, fullContentH)
 
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "image/jpeg"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, fileName)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        val chooser = Intent.createChooser(shareIntent, "JPG شیئر کریں").apply {
-                            if (context !is android.app.Activity) {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        mainHandler.postDelayed({
+                            var bitmap: Bitmap? = null
+                            try {
+                                val maxBmpH = 20000
+                                var scale = targetBitmapWidth.toFloat() / viewWidthPx.toFloat()
+                                if (fullContentH * scale > maxBmpH) {
+                                    scale = maxBmpH.toFloat() / fullContentH.toFloat()
+                                }
+                                val bmpW = (viewWidthPx * scale).toInt().coerceAtLeast(1080)
+                                val bmpH = (fullContentH * scale).toInt().coerceIn(400, maxBmpH)
+                                bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                                val canvas = Canvas(bitmap)
+                                canvas.drawColor(Color.WHITE)
+                                canvas.scale(scale, scale)
+                                view.draw(canvas)
+
+                                val outDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
+                                val outFile = File(outDir, "$fileName.jpg")
+                                FileOutputStream(outFile).use { fos ->
+                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 98, fos)
+                                }
+
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "image/jpeg"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, fileName)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                val chooser = Intent.createChooser(shareIntent, "JPG شیئر کریں").apply {
+                                    if (context !is android.app.Activity) {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                }
+                                runCatching { context.startActivity(chooser) }
+                            } finally {
+                                bitmap?.recycle()
+                                activeWebView = null
+                                view.destroy()
                             }
-                        }
-                        runCatching { context.startActivity(chooser) }
-                    } finally {
-                        bitmap?.recycle()
-                        activeWebView = null
-                        view.destroy()
+                        }, 160L)
                     }
-                }, 320L)
+                }, 350L)
             }
         }
         webView.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", null)
