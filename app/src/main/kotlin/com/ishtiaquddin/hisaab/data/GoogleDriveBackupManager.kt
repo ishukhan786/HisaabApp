@@ -148,6 +148,7 @@ class GoogleDriveBackupManager(context: Context) {
         private const val DRIVE_FILES_API = "https://www.googleapis.com/drive/v3/files"
         private const val DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files"
         private const val RETENTION_DAYS = 30
+        internal const val MAX_COPIES_PER_DAY = 3
         private const val AUTO_BACKUP_INTERVAL_MS = 24L * 60L * 60L * 1000L // 24 hours
 
         /** Counts total user records in a state snapshot for auto-backup protection. */
@@ -200,7 +201,7 @@ class GoogleDriveBackupManager(context: Context) {
         }
 
         /**
-         * Retention policy: keeps 1 daily copy per day for [retentionDays] (30 days),
+         * Retention policy: keeps up to [maxCopiesPerDay] (default 3) copies per day for [retentionDays] (30 days),
          * pruned strictly per (account, device). Other accounts and other devices are NEVER touched.
          * Always preserves at least the newest backup for this (account, device).
          */
@@ -209,7 +210,8 @@ class GoogleDriveBackupManager(context: Context) {
             username: String,
             deviceId: String,
             nowMs: Long,
-            retentionDays: Int = RETENTION_DAYS
+            retentionDays: Int = RETENTION_DAYS,
+            maxCopiesPerDay: Int = MAX_COPIES_PER_DAY
         ): List<DriveBackupFile> {
             val prefix = backupPrefixFor(username, deviceId)
             val matching = allFiles
@@ -219,12 +221,13 @@ class GoogleDriveBackupManager(context: Context) {
 
             val cutoffMs = nowMs - retentionDays.toLong() * 24L * 60L * 60L * 1000L
             val newestId = matching.first().id
-            val keptDays = HashSet<String>()
+            val dayCounts = HashMap<String, Int>()
             val toDelete = mutableListOf<DriveBackupFile>()
 
             for (file in matching) {
+                val dayKey = extractDayKey(file)
                 if (file.id == newestId) {
-                    extractDayKey(file)?.let { keptDays.add(it) }
+                    if (dayKey != null) dayCounts[dayKey] = (dayCounts[dayKey] ?: 0) + 1
                     continue
                 }
                 val ts = parseFileTimeMs(file)
@@ -232,12 +235,12 @@ class GoogleDriveBackupManager(context: Context) {
                     toDelete.add(file)
                     continue
                 }
-                val dayKey = extractDayKey(file)
                 if (dayKey != null) {
-                    if (dayKey in keptDays) {
-                        toDelete.add(file) // Keep only the latest copy for each day
+                    val count = dayCounts[dayKey] ?: 0
+                    if (count >= maxCopiesPerDay) {
+                        toDelete.add(file) // Keep up to maxCopiesPerDay newest copies for each day
                     } else {
-                        keptDays.add(dayKey)
+                        dayCounts[dayKey] = count + 1
                     }
                 }
             }

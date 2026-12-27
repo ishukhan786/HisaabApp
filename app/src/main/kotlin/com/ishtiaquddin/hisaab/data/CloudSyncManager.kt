@@ -103,13 +103,16 @@ class CloudSyncManager(context: Context) {
     }
 
     suspend fun loginWithCredentials(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
-        val cleanUser = username.trim()
-        if (cleanUser.isEmpty() || password.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("Please enter both username and password."))
-        }
-        if (serverUrl.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("Server URL is not configured."))
-        }
+            val cleanUser = username.trim()
+            if (cleanUser.isEmpty() || password.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("Please enter both username and password."))
+            }
+            validateLoginUsername(isLoggedIn, loggedInUsername, cleanUser).getOrElse {
+                return@withContext Result.failure(it)
+            }
+            if (serverUrl.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Server URL is not configured."))
+            }
         runCatching {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/auth/login").openConnection() as HttpURLConnection).apply {
@@ -474,7 +477,7 @@ class CloudSyncManager(context: Context) {
     }
 
     fun markDirty() {
-        if (isEnabled) {
+        if (shouldRecordDirty(isLoggedIn)) {
             isDirty = true
         }
     }
@@ -921,6 +924,31 @@ class CloudSyncManager(context: Context) {
         private const val CASH = "cash"
         private const val KHATA_ACCOUNTS = "khataAccounts"
         private const val KHATA_ENTRIES = "khataEntries"
+
+        /**
+         * While a user is still logged in (e.g., token expired), re-login MUST use the same username.
+         * Switching to a different account requires safe logout first so local data is never merged across accounts.
+         */
+        internal fun validateLoginUsername(
+            currentlyLoggedIn: Boolean,
+            currentUsername: String,
+            requestedUsername: String
+        ): Result<Unit> {
+            val curr = currentUsername.trim()
+            val req = requestedUsername.trim()
+            if (currentlyLoggedIn && curr.isNotEmpty() && !curr.equals(req, ignoreCase = true)) {
+                return Result.failure(
+                    IllegalStateException("Signed in as \"$curr\". Log out safely before switching accounts so local data is never merged into another account.")
+                )
+            }
+            return Result.success(Unit)
+        }
+
+        /**
+         * Dirty edits MUST always be recorded whenever a user is logged in,
+         * even if their Bearer token is missing or expired.
+         */
+        internal fun shouldRecordDirty(isLoggedIn: Boolean): Boolean = isLoggedIn
 
         /**
          * Pure rule for re-login: when the SAME user signs back in after a missing/expired token,

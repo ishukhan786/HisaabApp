@@ -45,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -92,6 +93,8 @@ fun LoginScreen(
     isLoading: Boolean,
     errorMessage: String?,
     reLoginUsername: String? = null,
+    onContinueOfflineReadOnly: (() -> Unit)? = null,
+    onExportBackupOffline: (() -> Unit)? = null,
     onLogin: (username: String, password: String) -> Unit
 ) {
     val isReLogin = !reLoginUsername.isNullOrBlank()
@@ -278,17 +281,17 @@ fun LoginScreen(
                             }
                         }
 
-                        // Username Field
+                        // Username Field (locked to current user during re-login so accounts can never cross-merge)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "Username",
+                                text = if (isReLogin) "Username (Locked to Active Account)" else "Username",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             OutlinedTextField(
                                 value = username,
-                                onValueChange = { username = it },
+                                onValueChange = { if (!isReLogin) username = it },
                                 placeholder = {
                                     Text(
                                         "Enter your username",
@@ -297,14 +300,15 @@ fun LoginScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        Icons.Default.Person,
+                                        if (isReLogin) Icons.Default.Lock else Icons.Default.Person,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 },
+                                readOnly = isReLogin,
                                 singleLine = true,
-                                enabled = !isLoading,
+                                enabled = !isLoading && !isReLogin,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 keyboardActions = KeyboardActions(
                                     onNext = { passwordFocus.requestFocus() }
@@ -478,6 +482,39 @@ fun LoginScreen(
                                             imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                             contentDescription = null,
                                             modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isReLogin && (onContinueOfflineReadOnly != null || onExportBackupOffline != null)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (onContinueOfflineReadOnly != null) {
+                                    OutlinedButton(
+                                        onClick = onContinueOfflineReadOnly,
+                                        enabled = !isLoading,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Text(
+                                            text = "Continue Offline (Read-Only)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (onExportBackupOffline != null) {
+                                    OutlinedButton(
+                                        onClick = onExportBackupOffline,
+                                        enabled = !isLoading,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Text(
+                                            text = "Export JSON Backup (Offline)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                 }

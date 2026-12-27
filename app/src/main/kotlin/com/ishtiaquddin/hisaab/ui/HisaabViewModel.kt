@@ -58,11 +58,42 @@ data class UiFilters(
 )
 
 /**
+ * Capabilities available when a signed-in user's token is missing or expired (re-login state).
+ */
+internal data class ReLoginCapabilities(
+    val requiresReLogin: Boolean,
+    val lockUsernameToCurrentUser: Boolean,
+    val allowOfflineReadOnly: Boolean,
+    val allowOfflineJsonExport: Boolean
+) {
+    companion object {
+        fun resolve(isLoggedIn: Boolean, hasValidToken: Boolean): ReLoginCapabilities {
+            val expired = isLoggedIn && !hasValidToken
+            return ReLoginCapabilities(
+                requiresReLogin = expired,
+                lockUsernameToCurrentUser = expired,
+                allowOfflineReadOnly = expired,
+                allowOfflineJsonExport = expired
+            )
+        }
+    }
+}
+
+/**
  * Coordinates safe logout: flushes pending inputs, syncs to Cloud, and backs up to Google Drive.
  * Never wipes local data if either Cloud sync or Google Drive backup fails,
  * OR if local data exists and NEITHER sync nor Drive backup succeeded without an exported backup.
  */
 internal object LogoutCoordinator {
+    /** Counts ALL user-created local data collections, including parties and cashCounts. */
+    fun hasLocalData(state: HisaabState): Boolean =
+        state.parties.isNotEmpty() ||
+            state.registerEntries.isNotEmpty() ||
+            state.journalEntries.isNotEmpty() ||
+            state.cashCounts.isNotEmpty() ||
+            state.khataAccounts.isNotEmpty() ||
+            state.khataEntries.isNotEmpty()
+
     suspend fun executeSafeLogout(
         hasLocalData: Boolean = true,
         shouldSyncCloud: Boolean,
@@ -197,6 +228,19 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _needsReLogin = MutableStateFlow(cloudSync.needsReLogin)
     val needsReLogin: StateFlow<Boolean> = _needsReLogin.asStateFlow()
 
+    private val _offlineReadOnlyMode = MutableStateFlow(false)
+    val offlineReadOnlyMode: StateFlow<Boolean> = _offlineReadOnlyMode.asStateFlow()
+
+    fun enterOfflineReadOnlyMode() {
+        if (_isLoggedIn.value && _needsReLogin.value) {
+            _offlineReadOnlyMode.value = true
+        }
+    }
+
+    fun openReLoginPrompt() {
+        _offlineReadOnlyMode.value = false
+    }
+
     private val _hasExportedBackup = MutableStateFlow(false)
     val hasExportedBackup: StateFlow<Boolean> = _hasExportedBackup.asStateFlow()
 
@@ -325,11 +369,16 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val previousUser = _loggedInUsername.value
                 val wasReLogin = _needsReLogin.value
+                CloudSyncManager.validateLoginUsername(_isLoggedIn.value, previousUser, username).getOrElse { err ->
+                    _loginError.value = err.message ?: "Log out safely before switching accounts."
+                    return@launchSafely
+                }
                 cloudSync.loginWithCredentials(username, password).fold(
                     onSuccess = { confirmedUser ->
                         val sameUser = !CloudSyncManager.shouldResetSyncPositionOnLogin(previousUser, confirmedUser)
                         _isLoggedIn.value = true
                         _needsReLogin.value = false
+                        _offlineReadOnlyMode.value = false
                         _isAdmin.value = cloudSync.isAdmin
                         _loggedInUsername.value = confirmedUser
                         _loginError.value = null
@@ -396,9 +445,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         launchSafely {
             _isLoggingOut.value = true
             try {
-                val hasData = state.value.registerEntries.isNotEmpty() ||
-                    state.value.journalEntries.isNotEmpty() ||
-                    state.value.khataAccounts.isNotEmpty()
+                val hasData = LogoutCoordinator.hasLocalData(state.value)
                 val result = LogoutCoordinator.executeSafeLogout(
                     hasLocalData = hasData,
                     shouldSyncCloud = cloudSync.isEnabled && (hasData || cloudSync.hasUnsyncedChanges(repository)),
@@ -428,6 +475,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         pendingKhataUndos.clear()
                         _hasExportedBackup.value = false
                         _needsReLogin.value = false
+                        _offlineReadOnlyMode.value = false
                         _isLoggedIn.value = false
                         _isAdmin.value = false
                         _loggedInUsername.value = ""
@@ -607,8 +655,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         _hasExportedBackup.value = false
         driveRetryBackoff.reset()
         scheduleAutoDriveBackup()
-        if (!cloudSync.isEnabled) return
+        // Always record dirty edits when logged in, even if the Bearer token is missing or expired!
         cloudSync.markDirty()
+        if (!cloudSync.isEnabled) return
         autoPushJob?.cancel()
         autoPushJob = viewModelScope.launch {
             delay(450)

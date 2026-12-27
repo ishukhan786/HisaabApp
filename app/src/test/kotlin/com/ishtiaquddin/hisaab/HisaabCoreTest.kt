@@ -18,6 +18,7 @@ import com.ishtiaquddin.hisaab.data.RegisterEntry
 import com.ishtiaquddin.hisaab.data.RepoSnapshot
 import com.ishtiaquddin.hisaab.ui.LogoutCoordinator
 import com.ishtiaquddin.hisaab.ui.PerDateDebouncer
+import com.ishtiaquddin.hisaab.ui.ReLoginCapabilities
 import com.ishtiaquddin.hisaab.util.HisaabPrintManager
 import com.ishtiaquddin.hisaab.util.UrduUtils
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -628,7 +629,7 @@ class HisaabCoreTest {
         )
 
         val prunedIds = GoogleDriveBackupManager
-            .selectFilesToPrune(files, username = "admin", deviceId = "devA", nowMs = nowMs, retentionDays = 30)
+            .selectFilesToPrune(files, username = "admin", deviceId = "devA", nowMs = nowMs, retentionDays = 30, maxCopiesPerDay = 1)
             .map { it.id }
             .toSet()
 
@@ -656,5 +657,89 @@ class HisaabCoreTest {
         assertEquals(900, pages[1].srcTopPx)
         assertEquals(600, pages[1].srcHeightPx)
         pages.forEach { assertTrue(it.estimatedBytes <= maxBytes) }
+    }
+
+    // --- v2.4.1 Fix #1: Re-login locks username to current user; switching accounts rejected ---
+
+    @Test
+    fun v241_fix01_reLoginLocksUsernameAndBlocksAccountSwitchWithoutLogout() {
+        val sameUser = CloudSyncManager.validateLoginUsername(
+            currentlyLoggedIn = true,
+            currentUsername = "admin",
+            requestedUsername = "Admin"
+        )
+        assertTrue("Re-login with same username must succeed", sameUser.isSuccess)
+
+        val switchAttempt = CloudSyncManager.validateLoginUsername(
+            currentlyLoggedIn = true,
+            currentUsername = "admin",
+            requestedUsername = "staff1"
+        )
+        assertTrue("Switching username while still logged in must be rejected", switchAttempt.isFailure)
+
+        val afterLogout = CloudSyncManager.validateLoginUsername(
+            currentlyLoggedIn = false,
+            currentUsername = "",
+            requestedUsername = "staff1"
+        )
+        assertTrue("Different user allowed after safe logout", afterLogout.isSuccess)
+    }
+
+    // --- v2.4.1 Fix #2: markDirty records edits whenever logged in, even with missing/expired token ---
+
+    @Test
+    fun v241_fix02_markDirtyRecordsEditsEvenWhenTokenExpiredOrMissing() {
+        assertTrue("Logged-in user with missing/expired token must still record dirty edits", CloudSyncManager.shouldRecordDirty(isLoggedIn = true))
+        assertFalse("Logged-out state should not record dirty edits", CloudSyncManager.shouldRecordDirty(isLoggedIn = false))
+    }
+
+    // --- v2.4.1 Fix #3: Re-login screen allows offline read-only access and JSON export ---
+
+    @Test
+    fun v241_fix03_reLoginCapabilitiesAllowOfflineReadOnlyAndJsonExport() {
+        val expiredCaps = ReLoginCapabilities.resolve(isLoggedIn = true, hasValidToken = false)
+        assertTrue(expiredCaps.requiresReLogin)
+        assertTrue(expiredCaps.lockUsernameToCurrentUser)
+        assertTrue("Offline read-only browsing must be enabled on expired session", expiredCaps.allowOfflineReadOnly)
+        assertTrue("Offline JSON export must be enabled on expired session", expiredCaps.allowOfflineJsonExport)
+
+        val activeCaps = ReLoginCapabilities.resolve(isLoggedIn = true, hasValidToken = true)
+        assertFalse(activeCaps.requiresReLogin)
+    }
+
+    // --- v2.4.1 Fix #4: Logout guard counts parties and cashCounts as local data ---
+
+    @Test
+    fun v241_fix04_logoutGuardCountsPartiesAndCashCountsAsLocalData() {
+        assertFalse(LogoutCoordinator.hasLocalData(HisaabState()))
+        assertTrue(
+            "Parties alone must count as local data",
+            LogoutCoordinator.hasLocalData(HisaabState(parties = listOf(Party(name = "Alpha"))))
+        )
+        assertTrue(
+            "Cash counts alone must count as local data",
+            LogoutCoordinator.hasLocalData(HisaabState(cashCounts = mapOf("2026-12-27" to "5000")))
+        )
+    }
+
+    // --- v2.4.1 Fix #5: Drive retention keeps multiple copies per day (default 3), not only last one ---
+
+    @Test
+    fun v241_fix05_driveRetentionKeepsMultipleCopiesPerDay() {
+        val nowMs = java.time.Instant.parse("2026-12-27T18:00:00Z").toEpochMilli()
+        val files = listOf(
+            DriveBackupFile("c1", "Hisaab-admin-devA-2026-12-27_17-00-00.json", "2026-12-27T17:00:00Z", 1000),
+            DriveBackupFile("c2", "Hisaab-admin-devA-2026-12-27_15-00-00.json", "2026-12-27T15:00:00Z", 1000),
+            DriveBackupFile("c3", "Hisaab-admin-devA-2026-12-27_12-00-00.json", "2026-12-27T12:00:00Z", 1000),
+            DriveBackupFile("c4", "Hisaab-admin-devA-2026-12-27_09-00-00.json", "2026-12-27T09:00:00Z", 1000),
+            DriveBackupFile("c5", "Hisaab-admin-devA-2026-12-27_07-00-00.json", "2026-12-27T07:00:00Z", 1000)
+        )
+        // Default keeps 3 newest copies per day (c1, c2, c3) and prunes only 4th & 5th (c4, c5)
+        val pruned = GoogleDriveBackupManager
+            .selectFilesToPrune(files, username = "admin", deviceId = "devA", nowMs = nowMs)
+            .map { it.id }
+            .toSet()
+
+        assertEquals(setOf("c4", "c5"), pruned)
     }
 }

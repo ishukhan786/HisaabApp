@@ -2,8 +2,10 @@ package com.ishtiaquddin.hisaab
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -121,6 +123,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     val isSyncing by viewModel.isSyncing.collectAsState()
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
     val needsReLogin by viewModel.needsReLogin.collectAsState()
+    val offlineReadOnlyMode by viewModel.offlineReadOnlyMode.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
     val loggedInUsername by viewModel.loggedInUsername.collectAsState()
     val isLoggingIn by viewModel.isLoggingIn.collectAsState()
@@ -128,6 +131,12 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     val isEnglish by viewModel.isEnglish.collectAsState()
     val usePakistaniCommas by viewModel.usePakistaniCommas.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val offlineBackupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) viewModel.exportBackupJson(uri)
+    }
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -138,11 +147,17 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
 
     CompositionLocalProvider(LocalUsePakistaniCommas provides usePakistaniCommas) {
     HisaabTheme(darkTheme = state.settings.darkTheme, isEnglish = isEnglish) {
-        if (!isLoggedIn || needsReLogin) {
+        if (!isLoggedIn || (needsReLogin && !offlineReadOnlyMode)) {
             LoginScreen(
                 isLoading = isLoggingIn,
                 errorMessage = loginError,
                 reLoginUsername = if (isLoggedIn && needsReLogin) loggedInUsername else null,
+                onContinueOfflineReadOnly = if (isLoggedIn && needsReLogin) {
+                    { viewModel.enterOfflineReadOnlyMode() }
+                } else null,
+                onExportBackupOffline = if (isLoggedIn && needsReLogin) {
+                    { offlineBackupExportLauncher.launch("Hisaab-Offline-Backup-${com.ishtiaquddin.hisaab.util.UrduUtils.todayIso()}.json") }
+                } else null,
                 onLogin = { u, p -> viewModel.login(u, p) }
             )
             return@HisaabTheme
@@ -258,6 +273,24 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                         }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                    if (needsReLogin && offlineReadOnlyMode) {
+                        Surface(
+                            onClick = { viewModel.openReLoginPrompt() },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color(0xFFFEF3C7)
+                        ) {
+                            Text(
+                                text = tr(
+                                    "سیشن ختم — آف لائن موڈ (دوبارہ لاگ اِن کے لیے یہاں دبائیں)",
+                                    "Session expired — Offline Read-Only · Tap here to Sign In"
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF92400E),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                 }
             },
             bottomBar = {
