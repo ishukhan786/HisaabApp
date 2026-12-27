@@ -120,6 +120,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     val snackbarMessage by viewModel.snackbarMessage.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
+    val needsReLogin by viewModel.needsReLogin.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
     val loggedInUsername by viewModel.loggedInUsername.collectAsState()
     val isLoggingIn by viewModel.isLoggingIn.collectAsState()
@@ -137,10 +138,11 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
 
     CompositionLocalProvider(LocalUsePakistaniCommas provides usePakistaniCommas) {
     HisaabTheme(darkTheme = state.settings.darkTheme, isEnglish = isEnglish) {
-        if (!isLoggedIn) {
+        if (!isLoggedIn || needsReLogin) {
             LoginScreen(
                 isLoading = isLoggingIn,
                 errorMessage = loginError,
+                reLoginUsername = if (isLoggedIn && needsReLogin) loggedInUsername else null,
                 onLogin = { u, p -> viewModel.login(u, p) }
             )
             return@HisaabTheme

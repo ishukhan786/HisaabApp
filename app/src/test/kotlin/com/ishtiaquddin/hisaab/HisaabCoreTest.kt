@@ -4,7 +4,9 @@ import com.ishtiaquddin.hisaab.data.AppSettings
 import com.ishtiaquddin.hisaab.data.BackupManager
 import com.ishtiaquddin.hisaab.data.CashBalanceTimeline
 import com.ishtiaquddin.hisaab.data.CloudSyncManager
+import com.ishtiaquddin.hisaab.data.DriveBackupFile
 import com.ishtiaquddin.hisaab.data.DriveDirtyTracker
+import com.ishtiaquddin.hisaab.data.DriveRetryBackoff
 import com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager
 import com.ishtiaquddin.hisaab.data.HisaabRepository
 import com.ishtiaquddin.hisaab.data.HisaabState
@@ -412,51 +414,44 @@ class HisaabCoreTest {
         assertEquals("27/12/2026 12:50", after.state.settings.lastBackupAt)
     }
 
-    // --- Fix #6: Auto backup rejects older/smaller data & keeps versioned per-device copies ---
+    // --- Fix #6 (v2.3.9) / Fix #3 (v2.4.0): Per-account auto-backup guard allows deletions & account switches ---
 
     @Test
     fun fix06_autoBackupGuardsAgainstSmallerOrOlderDataAndVersionsPerDevice() {
-        // Empty or shrunk auto-backup must be rejected
+        // Empty auto-backup when same account had data must be rejected
         assertFalse(
             GoogleDriveBackupManager.shouldAllowAutoBackup(
                 candidateRecordCount = 0,
-                candidateSizeBytes = 200L,
                 candidateTimestampMs = 2000L,
-                lastGoodRecordCount = 50,
-                lastGoodSizeBytes = 12000L,
-                lastGoodTimestampMs = 1000L
+                lastAccountRecordCount = 50,
+                lastAccountTimestampMs = 1000L
             )
         )
-        assertFalse(
+        // Legitimate deletions (50 -> 40) on same account MUST be allowed (not blocked by all-time max)
+        assertTrue(
             GoogleDriveBackupManager.shouldAllowAutoBackup(
                 candidateRecordCount = 40,
-                candidateSizeBytes = 9000L,
                 candidateTimestampMs = 2000L,
-                lastGoodRecordCount = 50,
-                lastGoodSizeBytes = 12000L,
-                lastGoodTimestampMs = 1000L
+                lastAccountRecordCount = 50,
+                lastAccountTimestampMs = 1000L
+            )
+        )
+        // Account switch: new account starts with lastAccountRecordCount = 0, so small account (3 records) is allowed
+        assertTrue(
+            GoogleDriveBackupManager.shouldAllowAutoBackup(
+                candidateRecordCount = 3,
+                candidateTimestampMs = 2000L,
+                lastAccountRecordCount = 0,
+                lastAccountTimestampMs = 0L
             )
         )
         // Older timestamp must be rejected
         assertFalse(
             GoogleDriveBackupManager.shouldAllowAutoBackup(
                 candidateRecordCount = 55,
-                candidateSizeBytes = 13000L,
                 candidateTimestampMs = 900L,
-                lastGoodRecordCount = 50,
-                lastGoodSizeBytes = 12000L,
-                lastGoodTimestampMs = 1000L
-            )
-        )
-        // Newer + equal/larger record count is allowed
-        assertTrue(
-            GoogleDriveBackupManager.shouldAllowAutoBackup(
-                candidateRecordCount = 51,
-                candidateSizeBytes = 12500L,
-                candidateTimestampMs = 2000L,
-                lastGoodRecordCount = 50,
-                lastGoodSizeBytes = 12000L,
-                lastGoodTimestampMs = 1000L
+                lastAccountRecordCount = 50,
+                lastAccountTimestampMs = 1000L
             )
         )
         // Per-device versioned filenames are distinct across devices & timestamps
@@ -541,5 +536,125 @@ class HisaabCoreTest {
         } finally {
             UrduUtils.usePakistaniCommas = previous
         }
+    }
+
+    // --- v2.4.0 Fix #1: Same-user re-login preserves sync base & dirty flag; different user resets ---
+
+    @Test
+    fun v240_fix01_sameUserReLoginDoesNotResetSyncBaseOrDirtyFlag() {
+        assertFalse(
+            "Same user re-authenticating after expired token must keep sync base & dirty flag",
+            CloudSyncManager.shouldResetSyncPositionOnLogin("admin", "admin")
+        )
+        assertFalse(
+            "Case-insensitive same user must keep sync base & dirty flag",
+            CloudSyncManager.shouldResetSyncPositionOnLogin("Admin", "admin")
+        )
+        assertTrue(
+            "Different user signing in must reset sync position",
+            CloudSyncManager.shouldResetSyncPositionOnLogin("admin", "staff1")
+        )
+        assertTrue(
+            "Fresh login with no previous user resets sync position",
+            CloudSyncManager.shouldResetSyncPositionOnLogin("", "admin")
+        )
+    }
+
+    // --- v2.4.0 Fix #2: Logout requires sync OR backup OR exported local backup ---
+
+    @Test
+    fun v240_fix02_logoutRefusesWipeWhenNeitherSyncNorDriveRanWithoutExportedBackup() = runTest {
+        var wiped = false
+        val blocked = LogoutCoordinator.executeSafeLogout(
+            hasLocalData = true,
+            shouldSyncCloud = false,
+            shouldBackupDrive = false,
+            hasExportedBackup = false,
+            flushPendingInputs = {},
+            syncCloud = { Result.success(Unit) },
+            backupDrive = { Result.success(Unit) },
+            clearLocalAndSignOut = { wiped = true }
+        )
+        assertTrue("Logout must refuse to wipe when neither sync nor backup succeeded and no export exists", blocked.isFailure)
+        assertFalse(wiped)
+
+        val allowedAfterExport = LogoutCoordinator.executeSafeLogout(
+            hasLocalData = true,
+            shouldSyncCloud = false,
+            shouldBackupDrive = false,
+            hasExportedBackup = true,
+            flushPendingInputs = {},
+            syncCloud = { Result.success(Unit) },
+            backupDrive = { Result.success(Unit) },
+            clearLocalAndSignOut = { wiped = true }
+        )
+        assertTrue("Logout succeeds once user exported a local backup", allowedAfterExport.isSuccess)
+        assertTrue(wiped)
+    }
+
+    // --- v2.4.0 Fix #4: Failed auto-backup uses exponential backoff with retry limit ---
+
+    @Test
+    fun v240_fix04_driveRetryBackoffDoublesAndStopsAtRetryLimit() {
+        val backoff = DriveRetryBackoff(baseDelayMs = 6_000L, maxRetries = 4, maxDelayMs = 120_000L)
+        assertEquals(6_000L, backoff.recordFailure())
+        assertEquals(12_000L, backoff.recordFailure())
+        assertEquals(24_000L, backoff.recordFailure())
+        assertEquals(48_000L, backoff.recordFailure())
+        assertEquals("Must stop retrying after maxRetries (no infinite 6s loop)", null, backoff.recordFailure())
+
+        backoff.recordSuccess()
+        assertEquals(0, backoff.consecutiveFailures)
+        assertEquals(6_000L, backoff.recordFailure())
+    }
+
+    // --- v2.4.0 Fix #5: 30-day daily retention pruned strictly per account and device ---
+
+    @Test
+    fun v240_fix05_retentionKeepsDailyCopiesFor30DaysPrunedPerAccountAndDevice() {
+        val nowMs = java.time.Instant.parse("2026-12-27T12:00:00Z").toEpochMilli()
+        val files = listOf(
+            // Same account & device: 2 copies today -> keep newest, prune older same-day copy
+            DriveBackupFile("1", "Hisaab-admin-devA-2026-12-27_11-00-00.json", "2026-12-27T11:00:00Z", 1000),
+            DriveBackupFile("2", "Hisaab-admin-devA-2026-12-27_09-00-00.json", "2026-12-27T09:00:00Z", 950),
+            // Same account & device: within 30 days (10 days ago) -> KEEP
+            DriveBackupFile("3", "Hisaab-admin-devA-2026-12-17_10-00-00.json", "2026-12-17T10:00:00Z", 900),
+            // Same account & device: older than 30 days (45 days ago) -> PRUNE
+            DriveBackupFile("4", "Hisaab-admin-devA-2026-11-12_10-00-00.json", "2026-11-12T10:00:00Z", 800),
+            // DIFFERENT device (devB) even if 45 days old -> MUST NOT BE PRUNED
+            DriveBackupFile("5", "Hisaab-admin-devB-2026-11-12_10-00-00.json", "2026-11-12T10:00:00Z", 800),
+            // DIFFERENT account (staff) even if 45 days old -> MUST NOT BE PRUNED
+            DriveBackupFile("6", "Hisaab-staff-devA-2026-11-12_10-00-00.json", "2026-11-12T10:00:00Z", 800)
+        )
+
+        val prunedIds = GoogleDriveBackupManager
+            .selectFilesToPrune(files, username = "admin", deviceId = "devA", nowMs = nowMs, retentionDays = 30)
+            .map { it.id }
+            .toSet()
+
+        assertEquals(setOf("2", "4"), prunedIds)
+    }
+
+    // --- v2.4.0 Fix #6: JPG export splits pages cleanly on row boundaries ---
+
+    @Test
+    fun v240_fix06_jpgExportSplitsPagesOnRowBoundaries() {
+        val maxBytes = 16L * 1024L * 1024L // 16 MB -> at width 2160, maxBmpH = 1941, at scale 2.0 maxSrcSliceH = 970
+        // Simulate 15 table rows each 100px tall (bottoms at 100, 200, ..., 1500)
+        val rowBottoms = (1..15).map { it * 100 }
+        val pages = HisaabPrintManager.planJpgPages(
+            viewWidthPx = 1080,
+            fullContentHeightPx = 1500,
+            targetBitmapWidth = 2160,
+            maxBitmapBytes = maxBytes,
+            rowBottomsPx = rowBottoms
+        )
+        assertEquals(2, pages.size)
+        // Page 1 must cut cleanly at row 9 (y = 900), NOT mid-row at y = 970!
+        assertEquals(0, pages[0].srcTopPx)
+        assertEquals(900, pages[0].srcHeightPx)
+        assertEquals(900, pages[1].srcTopPx)
+        assertEquals(600, pages[1].srcHeightPx)
+        pages.forEach { assertTrue(it.estimatedBytes <= maxBytes) }
     }
 }

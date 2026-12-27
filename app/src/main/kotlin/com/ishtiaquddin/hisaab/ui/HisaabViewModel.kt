@@ -14,6 +14,7 @@ import com.ishtiaquddin.hisaab.data.DailySummaryRow
 import com.ishtiaquddin.hisaab.data.DriveAccountInfo
 import com.ishtiaquddin.hisaab.data.DriveBackupFile
 import com.ishtiaquddin.hisaab.data.DriveRecoverableAuthException
+import com.ishtiaquddin.hisaab.data.DriveRetryBackoff
 import com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager
 import com.ishtiaquddin.hisaab.data.HisaabRepository
 import com.ishtiaquddin.hisaab.data.HisaabState
@@ -58,18 +59,24 @@ data class UiFilters(
 
 /**
  * Coordinates safe logout: flushes pending inputs, syncs to Cloud, and backs up to Google Drive.
- * Never wipes local data if either Cloud sync or Google Drive backup fails.
+ * Never wipes local data if either Cloud sync or Google Drive backup fails,
+ * OR if local data exists and NEITHER sync nor Drive backup succeeded without an exported backup.
  */
 internal object LogoutCoordinator {
     suspend fun executeSafeLogout(
+        hasLocalData: Boolean = true,
         shouldSyncCloud: Boolean,
         shouldBackupDrive: Boolean,
+        hasExportedBackup: Boolean = false,
         flushPendingInputs: suspend () -> Unit,
         syncCloud: suspend () -> Result<Unit>,
         backupDrive: suspend () -> Result<Unit>,
         clearLocalAndSignOut: suspend () -> Unit
     ): Result<Unit> {
         flushPendingInputs()
+        var cloudSynced = false
+        var driveBackedUp = false
+
         if (shouldSyncCloud) {
             val syncRes = syncCloud()
             if (syncRes.isFailure) {
@@ -77,6 +84,7 @@ internal object LogoutCoordinator {
                     syncRes.exceptionOrNull() ?: IllegalStateException("Cloud sync failed before logout")
                 )
             }
+            cloudSynced = true
         }
         if (shouldBackupDrive) {
             val driveRes = backupDrive()
@@ -85,6 +93,12 @@ internal object LogoutCoordinator {
                     driveRes.exceptionOrNull() ?: IllegalStateException("Google Drive backup failed before logout")
                 )
             }
+            driveBackedUp = true
+        }
+        if (hasLocalData && !cloudSynced && !driveBackedUp && !hasExportedBackup) {
+            return Result.failure(
+                IllegalStateException("Neither Cloud sync nor Google Drive backup is active. Please export a local JSON backup before logging out.")
+            )
         }
         clearLocalAndSignOut()
         return Result.success(Unit)
@@ -180,6 +194,12 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _isLoggedIn = MutableStateFlow(cloudSync.isLoggedIn)
     val isLoggedIn: StateFlow<Boolean> = _isLoggedIn.asStateFlow()
 
+    private val _needsReLogin = MutableStateFlow(cloudSync.needsReLogin)
+    val needsReLogin: StateFlow<Boolean> = _needsReLogin.asStateFlow()
+
+    private val _hasExportedBackup = MutableStateFlow(false)
+    val hasExportedBackup: StateFlow<Boolean> = _hasExportedBackup.asStateFlow()
+
     private val _isAdmin = MutableStateFlow(cloudSync.isAdmin)
     val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
 
@@ -237,10 +257,17 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private var autoDriveBackupJob: Job? = null
     private val detachedBackupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val driveUploadInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val driveRetryBackoff = DriveRetryBackoff()
 
     init {
+        cloudSync.onTokenExpired = {
+            if (_isLoggedIn.value) {
+                _needsReLogin.value = true
+            }
+        }
         launchSafely {
             repository.load()
+            _needsReLogin.value = cloudSync.needsReLogin
             if (_isLoggedIn.value && cloudSync.isEnabled) {
                 startBackgroundSyncLoop()
             }
@@ -281,6 +308,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun onAppForeground(foreground: Boolean) {
         inForeground.value = foreground
         if (foreground) {
+            if (_isLoggedIn.value && cloudSync.needsReLogin) {
+                _needsReLogin.value = true
+            }
             maybeRunAutoDriveBackup()
         } else {
             flushPendingDriveBackupOnClose()
@@ -293,14 +323,22 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         launchSafely {
             _isLoggingIn.value = true
             try {
+                val previousUser = _loggedInUsername.value
+                val wasReLogin = _needsReLogin.value
                 cloudSync.loginWithCredentials(username, password).fold(
                     onSuccess = { confirmedUser ->
+                        val sameUser = !CloudSyncManager.shouldResetSyncPositionOnLogin(previousUser, confirmedUser)
                         _isLoggedIn.value = true
+                        _needsReLogin.value = false
                         _isAdmin.value = cloudSync.isAdmin
                         _loggedInUsername.value = confirmedUser
                         _loginError.value = null
+                        if (wasReLogin && sameUser) {
+                            showMessage(msg("سیشن بحال ہو گیا — مقامی ڈیٹا محفوظ ہے", "Session restored — local data preserved"))
+                        }
                         if (cloudSync.isEnabled) {
                             startBackgroundSyncLoop()
+                            viewModelScope.launch { cloudSync.syncNow(repository) }
                         }
                     },
                     onFailure = { err ->
@@ -362,8 +400,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     state.value.journalEntries.isNotEmpty() ||
                     state.value.khataAccounts.isNotEmpty()
                 val result = LogoutCoordinator.executeSafeLogout(
+                    hasLocalData = hasData,
                     shouldSyncCloud = cloudSync.isEnabled && (hasData || cloudSync.hasUnsyncedChanges(repository)),
                     shouldBackupDrive = driveBackup.isAutoBackupReady() && hasData,
+                    hasExportedBackup = _hasExportedBackup.value,
                     flushPendingInputs = { cashCountDebouncer.flushAll() },
                     syncCloud = {
                         cloudSync.manualSyncToMongo(repository).map { Unit }
@@ -376,6 +416,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         autoPushJob?.cancel()
                         autoDriveBackupJob?.cancel()
                         cashCountDebouncer.cancelAll()
+                        driveRetryBackoff.reset()
                         driveBackup.clearDriveDirty()
                         cloudSync.logout()
                         val deviceSettings = state.value.settings
@@ -385,6 +426,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         pendingRegisterUndos.clear()
                         pendingJournalUndos.clear()
                         pendingKhataUndos.clear()
+                        _hasExportedBackup.value = false
+                        _needsReLogin.value = false
                         _isLoggedIn.value = false
                         _isAdmin.value = false
                         _loggedInUsername.value = ""
@@ -561,6 +604,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun scheduleAutoPush() {
+        _hasExportedBackup.value = false
+        driveRetryBackoff.reset()
         scheduleAutoDriveBackup()
         if (!cloudSync.isEnabled) return
         cloudSync.markDirty()
@@ -571,12 +616,12 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun scheduleAutoDriveBackup() {
+    private fun scheduleAutoDriveBackup(delayMs: Long = 6_000L, markDirty: Boolean = true) {
         if (!_isLoggedIn.value || !driveBackup.isAutoBackupReady()) return
-        driveBackup.markDriveDirty()
+        if (markDirty) driveBackup.markDriveDirty()
         autoDriveBackupJob?.cancel()
         autoDriveBackupJob = viewModelScope.launch {
-            delay(6_000)
+            delay(delayMs)
             if (driveBackup.hasPendingDriveBackup() && !_driveBusy.value) {
                 backupToGoogleDriveNow(silent = true, isAutoBackup = true)
             }
@@ -1007,6 +1052,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 writeTextTo(uri, json)
             }
             repository.markBackupCompleted()
+            _hasExportedBackup.value = true
             showMessage("بیک اَپ کامیابی سے محفوظ ہو گیا")
         }
     }
@@ -1152,6 +1198,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         if (_driveBusy.value || !driveUploadInFlight.compareAndSet(false, true)) return
         launchSafely {
             _driveBusy.value = true
+            var succeeded = false
             try {
                 val snap = state.value
                 val gen = driveBackup.captureDirtyGeneration()
@@ -1167,6 +1214,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     uploadedGeneration = gen
                 ).fold(
                     onSuccess = { file ->
+                        succeeded = true
+                        driveRetryBackoff.recordSuccess()
                         _driveLastBackupAt.value = driveBackup.lastDriveBackupAt
                         repository.markBackupCompleted()
                         if (!silent) {
@@ -1192,9 +1241,17 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 driveUploadInFlight.set(false)
                 _driveBusy.value = false
-                // If an edit happened while this upload was in flight, schedule a retry immediately!
                 if (driveBackup.hasPendingDriveBackup()) {
-                    scheduleAutoDriveBackup()
+                    if (succeeded) {
+                        // A new edit occurred mid-upload -> schedule fresh backup cleanly
+                        scheduleAutoDriveBackup(delayMs = 6_000L, markDirty = false)
+                    } else if (isAutoBackup) {
+                        // Failed auto-backup -> exponential backoff with retry cap (no 6s infinite loop!)
+                        val nextDelay = driveRetryBackoff.recordFailure()
+                        if (nextDelay != null) {
+                            scheduleAutoDriveBackup(delayMs = nextDelay, markDirty = false)
+                        }
+                    }
                 }
             }
         }

@@ -91,9 +91,11 @@ import com.ishtiaquddin.hisaab.ui.theme.HisaabHeroGradient
 fun LoginScreen(
     isLoading: Boolean,
     errorMessage: String?,
+    reLoginUsername: String? = null,
     onLogin: (username: String, password: String) -> Unit
 ) {
-    var username by remember { mutableStateOf("") }
+    val isReLogin = !reLoginUsername.isNullOrBlank()
+    var username by remember(reLoginUsername) { mutableStateOf(reLoginUsername.orEmpty()) }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     val passwordFocus = remember { FocusRequester() }
@@ -259,13 +261,17 @@ fun LoginScreen(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "Welcome Back",
+                                    text = if (isReLogin) "Session Expired" else "Welcome Back",
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Sign in to access your Hisaab account",
+                                    text = if (isReLogin) {
+                                        "Sign in again to resume syncing. Your local data & unsynced edits are safely kept."
+                                    } else {
+                                        "Sign in to access your Hisaab account"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

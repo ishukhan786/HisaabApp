@@ -549,14 +549,16 @@ object HisaabPrintManager {
     }
 
     /**
-     * Plans memory-safe JPG page slices so no single ARGB_8888 bitmap ever exceeds [maxBitmapBytes].
-     * Short reports produce 1 slice; tall reports automatically split into crisp multi-page JPGs.
+     * Plans memory-safe JPG page slices so no single ARGB_8888 bitmap ever exceeds [maxBitmapBytes],
+     * and whenever [rowBottomsPx] are provided, splits pages cleanly on table row boundaries
+     * so no row is ever cut in half.
      */
     internal fun planJpgPages(
         viewWidthPx: Int,
         fullContentHeightPx: Int,
         targetBitmapWidth: Int,
-        maxBitmapBytes: Long = MAX_JPG_BITMAP_BYTES
+        maxBitmapBytes: Long = MAX_JPG_BITMAP_BYTES,
+        rowBottomsPx: List<Int> = emptyList()
     ): List<JpgPageSlice> {
         val safeViewW = viewWidthPx.coerceAtLeast(1)
         val safeContentH = fullContentHeightPx.coerceAtLeast(1)
@@ -564,11 +566,19 @@ object HisaabPrintManager {
         val scale = bmpW.toFloat() / safeViewW.toFloat()
         val maxBmpH = (maxBitmapBytes / (bmpW.toLong() * 4L)).toInt().coerceAtLeast(400)
         val maxSrcSliceH = (maxBmpH / scale).toInt().coerceAtLeast(1)
+        val sortedRowBottoms = rowBottomsPx.filter { it in 1..safeContentH }.distinct().sorted()
 
         val pages = mutableListOf<JpgPageSlice>()
         var y = 0
         while (y < safeContentH) {
-            val sliceSrcH = minOf(maxSrcSliceH, safeContentH - y).coerceAtLeast(1)
+            val remaining = safeContentH - y
+            val sliceSrcH = if (remaining <= maxSrcSliceH) {
+                remaining
+            } else {
+                val limitY = y + maxSrcSliceH
+                val bestBoundary = sortedRowBottoms.lastOrNull { it > y && it <= limitY }
+                if (bestBoundary != null && bestBoundary > y) bestBoundary - y else maxSrcSliceH
+            }.coerceAtLeast(1)
             val sliceBmpH = (sliceSrcH * scale).toInt().coerceIn(1, maxBmpH)
             pages.add(
                 JpgPageSlice(
@@ -631,11 +641,29 @@ object HisaabPrintManager {
                             var r = nodes[i].getBoundingClientRect();
                             if (r.height > 0 && r.bottom > h) h = Math.ceil(r.bottom);
                           }
-                          return Math.ceil(h + 24);
+                          var rowBottoms = [];
+                          var trs = document.querySelectorAll('tbody tr, tfoot tr:not(.tfoot-gap)');
+                          for (var j = 0; j < trs.length; j++) {
+                            var tr = trs[j].getBoundingClientRect();
+                            if (tr.height > 0) rowBottoms.push(Math.ceil(tr.bottom));
+                          }
+                          return JSON.stringify({ height: Math.ceil(h + 24), rowBottoms: rowBottoms });
                         })();
                     """.trimIndent()
                     view.evaluateJavascript(measureJs) { rawResult ->
-                        val jsCssHeight = rawResult?.trim()?.trim('"')?.toFloatOrNull() ?: 0f
+                        var jsCssHeight = 0f
+                        val rowBottomsPx = mutableListOf<Int>()
+                        runCatching {
+                            val unescaped = JSONObject("{\"v\":$rawResult}").getString("v")
+                            val obj = JSONObject(unescaped)
+                            jsCssHeight = obj.optDouble("height", 0.0).toFloat()
+                            val arr = obj.optJSONArray("rowBottoms")
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    rowBottomsPx.add((arr.optDouble(i, 0.0) * density).toInt())
+                                }
+                            }
+                        }
                         val fromJsPx = (jsCssHeight * density).toInt()
                         @Suppress("DEPRECATION")
                         val fromContentPx = (view.contentHeight * density).toInt()
@@ -654,7 +682,8 @@ object HisaabPrintManager {
                                     viewWidthPx = viewWidthPx,
                                     fullContentHeightPx = fullContentH,
                                     targetBitmapWidth = targetBitmapWidth,
-                                    maxBitmapBytes = MAX_JPG_BITMAP_BYTES
+                                    maxBitmapBytes = MAX_JPG_BITMAP_BYTES,
+                                    rowBottomsPx = rowBottomsPx
                                 )
                                 val outDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
                                 val uris = ArrayList<android.net.Uri>(pages.size)

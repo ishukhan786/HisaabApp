@@ -105,6 +105,37 @@ class DriveDirtyTracker(
     fun isDirty(): Boolean = editGeneration > backedUpGeneration
 }
 
+/**
+ * Exponential backoff with a hard retry cap for failed Google Drive auto-backups
+ * so offline/quota errors never spin in a 6-second infinite loop.
+ */
+class DriveRetryBackoff(
+    private val baseDelayMs: Long = 6_000L,
+    private val maxRetries: Int = 4,
+    private val maxDelayMs: Long = 120_000L
+) {
+    var consecutiveFailures: Int = 0
+        private set
+
+    @Synchronized
+    fun recordFailure(): Long? {
+        consecutiveFailures++
+        if (consecutiveFailures > maxRetries) return null
+        val shift = (consecutiveFailures - 1).coerceAtMost(10)
+        return (baseDelayMs * (1L shl shift)).coerceAtMost(maxDelayMs)
+    }
+
+    @Synchronized
+    fun recordSuccess() {
+        consecutiveFailures = 0
+    }
+
+    @Synchronized
+    fun reset() {
+        consecutiveFailures = 0
+    }
+}
+
 class GoogleDriveBackupManager(context: Context) {
 
     private val appContext = context.applicationContext
@@ -116,10 +147,10 @@ class GoogleDriveBackupManager(context: Context) {
         private const val BACKUP_FOLDER_NAME = "Hisaab App Backups"
         private const val DRIVE_FILES_API = "https://www.googleapis.com/drive/v3/files"
         private const val DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files"
-        private const val MAX_BACKUPS_TO_KEEP = 15
+        private const val RETENTION_DAYS = 30
         private const val AUTO_BACKUP_INTERVAL_MS = 24L * 60L * 60L * 1000L // 24 hours
 
-        /** Counts total user records in a state snapshot for auto-backup regression protection. */
+        /** Counts total user records in a state snapshot for auto-backup protection. */
         internal fun countRecords(state: HisaabState): Int =
             state.parties.size +
                 state.registerEntries.size +
@@ -128,24 +159,22 @@ class GoogleDriveBackupManager(context: Context) {
                 state.khataAccounts.size +
                 state.khataEntries.size
 
+        internal fun normalizeAccountKey(username: String): String =
+            username.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "").ifBlank { "default" }
+
         /**
-         * Guards auto-backup against overwriting or superseding a good backup with older, empty, or shrunk data.
-         * Manual backups bypass this guard because the user explicitly requested them.
+         * Per-account auto-backup guard:
+         * - Blocks strictly older timestamps or an accidental empty snapshot (0 records) when this SAME account had data.
+         * - Allows legitimate deletions (smaller >0 record counts) and account switches (separate per-account limits).
          */
         internal fun shouldAllowAutoBackup(
             candidateRecordCount: Int,
-            candidateSizeBytes: Long,
             candidateTimestampMs: Long,
-            lastGoodRecordCount: Int,
-            lastGoodSizeBytes: Long,
-            lastGoodTimestampMs: Long
+            lastAccountRecordCount: Int,
+            lastAccountTimestampMs: Long
         ): Boolean {
-            if (candidateRecordCount <= 0 && lastGoodRecordCount > 0) return false
-            if (lastGoodTimestampMs > 0L && candidateTimestampMs < lastGoodTimestampMs) return false
-            if (lastGoodRecordCount > 0 && candidateRecordCount < lastGoodRecordCount) return false
-            if (lastGoodSizeBytes > 0L && candidateSizeBytes < (lastGoodSizeBytes * 8L) / 10L && candidateRecordCount <= lastGoodRecordCount) {
-                return false
-            }
+            if (candidateRecordCount <= 0 && lastAccountRecordCount > 0) return false
+            if (lastAccountTimestampMs > 0L && candidateTimestampMs < lastAccountTimestampMs) return false
             return true
         }
 
@@ -162,6 +191,66 @@ class GoogleDriveBackupManager(context: Context) {
             } else {
                 "Hisaab-Backup-$safeDev-$timestamp.json"
             }
+        }
+
+        internal fun backupPrefixFor(username: String, deviceId: String): String {
+            val safeUser = username.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
+            val safeDev = deviceId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(12).ifBlank { "dev" }
+            return if (safeUser.isNotEmpty()) "Hisaab-$safeUser-$safeDev-" else "Hisaab-Backup-$safeDev-"
+        }
+
+        /**
+         * Retention policy: keeps 1 daily copy per day for [retentionDays] (30 days),
+         * pruned strictly per (account, device). Other accounts and other devices are NEVER touched.
+         * Always preserves at least the newest backup for this (account, device).
+         */
+        internal fun selectFilesToPrune(
+            allFiles: List<DriveBackupFile>,
+            username: String,
+            deviceId: String,
+            nowMs: Long,
+            retentionDays: Int = RETENTION_DAYS
+        ): List<DriveBackupFile> {
+            val prefix = backupPrefixFor(username, deviceId)
+            val matching = allFiles
+                .filter { it.name.startsWith(prefix) }
+                .sortedByDescending { parseFileTimeMs(it) }
+            if (matching.size <= 1) return emptyList()
+
+            val cutoffMs = nowMs - retentionDays.toLong() * 24L * 60L * 60L * 1000L
+            val newestId = matching.first().id
+            val keptDays = HashSet<String>()
+            val toDelete = mutableListOf<DriveBackupFile>()
+
+            for (file in matching) {
+                if (file.id == newestId) {
+                    extractDayKey(file)?.let { keptDays.add(it) }
+                    continue
+                }
+                val ts = parseFileTimeMs(file)
+                if (ts < cutoffMs) {
+                    toDelete.add(file)
+                    continue
+                }
+                val dayKey = extractDayKey(file)
+                if (dayKey != null) {
+                    if (dayKey in keptDays) {
+                        toDelete.add(file) // Keep only the latest copy for each day
+                    } else {
+                        keptDays.add(dayKey)
+                    }
+                }
+            }
+            return toDelete
+        }
+
+        private fun parseFileTimeMs(file: DriveBackupFile): Long =
+            runCatching { Instant.parse(file.modifiedTime).toEpochMilli() }.getOrDefault(0L)
+
+        private fun extractDayKey(file: DriveBackupFile): String? {
+            val match = Regex("(\\d{4}-\\d{2}-\\d{2})").find(file.name)
+            if (match != null) return match.groupValues[1]
+            return file.modifiedTime.takeIf { it.length >= 10 }?.substring(0, 10)
         }
     }
 
@@ -207,17 +296,19 @@ class GoogleDriveBackupManager(context: Context) {
             return created
         }
 
-    var lastGoodRecordCount: Int
-        get() = prefs.getInt("last_good_record_count", 0)
-        private set(value) { prefs.edit().putInt("last_good_record_count", value).apply() }
+    private fun getLastAccountRecordCount(username: String): Int =
+        prefs.getInt("last_count_${normalizeAccountKey(username)}", 0)
 
-    var lastGoodSizeBytes: Long
-        get() = prefs.getLong("last_good_size_bytes", 0L)
-        private set(value) { prefs.edit().putLong("last_good_size_bytes", value).apply() }
+    private fun getLastAccountTimestampMs(username: String): Long =
+        prefs.getLong("last_ts_${normalizeAccountKey(username)}", 0L)
 
-    var lastGoodTimestampMs: Long
-        get() = prefs.getLong("last_good_timestamp_ms", 0L)
-        private set(value) { prefs.edit().putLong("last_good_timestamp_ms", value).apply() }
+    private fun saveAccountBackupMeta(username: String, recordCount: Int, timestampMs: Long) {
+        val key = normalizeAccountKey(username)
+        prefs.edit()
+            .putInt("last_count_$key", recordCount)
+            .putLong("last_ts_$key", timestampMs)
+            .apply()
+    }
 
     var lastDriveBackupMs: Long
         get() = prefs.getLong("last_drive_backup_ms", 0L)
@@ -378,21 +469,19 @@ class GoogleDriveBackupManager(context: Context) {
                 if (isAutoBackup && recordCount >= 0) {
                     val allowed = shouldAllowAutoBackup(
                         candidateRecordCount = recordCount,
-                        candidateSizeBytes = byteSize,
                         candidateTimestampMs = nowMs,
-                        lastGoodRecordCount = lastGoodRecordCount,
-                        lastGoodSizeBytes = lastGoodSizeBytes,
-                        lastGoodTimestampMs = lastGoodTimestampMs
+                        lastAccountRecordCount = getLastAccountRecordCount(username),
+                        lastAccountTimestampMs = getLastAccountTimestampMs(username)
                     )
                     if (!allowed) {
-                        throw IllegalStateException("Auto-backup skipped to protect newer/larger backup on Drive.")
+                        throw IllegalStateException("Auto-backup skipped to protect existing backup for this account.")
                     }
                 }
 
                 val uploaded = withValidToken { token ->
                     val folderId = findOrCreateBackupFolder(token)
                     val fullStamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
-                    // Always create a versioned copy per device (never overwrite an existing good file)
+                    // Always create a versioned copy per account and device
                     val fileName = buildVersionedBackupFileName(username, deviceId, fullStamp)
 
                     val boundary = "hisaab_drive_boundary_${System.currentTimeMillis()}"
@@ -427,8 +516,8 @@ class GoogleDriveBackupManager(context: Context) {
                         sizeBytes = obj.optString("size", byteSize.toString()).toLongOrNull() ?: byteSize
                     )
 
-                    // Prune only oldest copies beyond MAX_BACKUPS_TO_KEEP
-                    runCatching { pruneOldBackups(token, folderId) }
+                    // Prune daily copies older than 30 days strictly for this (account, device)
+                    runCatching { pruneOldBackups(token, folderId, username, deviceId, nowMs) }
 
                     file
                 }
@@ -437,10 +526,9 @@ class GoogleDriveBackupManager(context: Context) {
                 lastDriveBackupAt = nowText
                 lastDriveBackupMs = nowMs
                 if (recordCount >= 0) {
-                    lastGoodRecordCount = maxOf(lastGoodRecordCount, recordCount)
+                    // Store latest per-account count (NOT all-time max) so deletions never block future backups
+                    saveAccountBackupMeta(username, recordCount, nowMs)
                 }
-                lastGoodSizeBytes = maxOf(lastGoodSizeBytes, byteSize)
-                lastGoodTimestampMs = maxOf(lastGoodTimestampMs, nowMs)
                 // Only clears dirty if no edit occurred during the upload; otherwise stays dirty for retry!
                 dirtyTracker.markUploaded(uploadedGeneration)
                 persistDirtyTracker()
@@ -448,13 +536,12 @@ class GoogleDriveBackupManager(context: Context) {
             }
         }
 
-    private fun pruneOldBackups(token: String, folderId: String) {
+    private fun pruneOldBackups(token: String, folderId: String, username: String, devId: String, nowMs: Long) {
         val list = listBackupsInternal(token, folderId)
-        if (list.size > MAX_BACKUPS_TO_KEEP) {
-            list.drop(MAX_BACKUPS_TO_KEEP).forEach { old ->
-                runCatching {
-                    httpRequest("DELETE", "$DRIVE_FILES_API/${old.id}", token)
-                }
+        val stale = selectFilesToPrune(list, username, devId, nowMs, RETENTION_DAYS)
+        stale.forEach { old ->
+            runCatching {
+                httpRequest("DELETE", "$DRIVE_FILES_API/${old.id}", token)
             }
         }
     }

@@ -68,6 +68,10 @@ class CloudSyncManager(context: Context) {
     val isEnabled: Boolean
         get() = serverUrl.isNotEmpty() && isLoggedIn && hasValidToken()
 
+    /** True when the user is signed in locally but their Bearer token is missing or expired. */
+    val needsReLogin: Boolean
+        get() = isLoggedIn && !hasValidToken()
+
     val isLoggedIn: Boolean
         get() = authPrefs.getBoolean("is_logged_in", false)
 
@@ -78,9 +82,13 @@ class CloudSyncManager(context: Context) {
     val isAdmin: Boolean
         get() = authPrefs.getBoolean("is_admin", false)
 
+    @Volatile
+    var onTokenExpired: (() -> Unit)? = null
+
     private fun applyAuthHeader(conn: HttpURLConnection) {
         val token = authToken
         if (token.isBlank() || !hasValidToken()) {
+            onTokenExpired?.invoke()
             throw IllegalStateException("Session expired. Please sign in again.")
         }
         conn.setRequestProperty("Authorization", "Bearer $token")
@@ -91,6 +99,7 @@ class CloudSyncManager(context: Context) {
             .remove("auth_token")
             .putLong("auth_token_expires_at_ms", 0L)
             .apply()
+        onTokenExpired?.invoke()
     }
 
     suspend fun loginWithCredentials(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
@@ -126,6 +135,8 @@ class CloudSyncManager(context: Context) {
             if (session.token.isBlank()) {
                 error("Server did not issue a session token. Please update the backend.")
             }
+            val previousUsername = loggedInUsername
+            val shouldReset = shouldResetSyncPositionOnLogin(previousUsername, session.username)
             authPrefs.edit()
                 .putBoolean("is_logged_in", true)
                 .putString("username", session.username)
@@ -133,7 +144,10 @@ class CloudSyncManager(context: Context) {
                 .putString("auth_token", session.token)
                 .putLong("auth_token_expires_at_ms", session.expiresAtMs)
                 .apply()
-            resetSyncPosition()
+            // Same user re-authenticating after token expiry MUST keep sync base & dirty flag intact!
+            if (shouldReset) {
+                resetSyncPosition()
+            }
             session.username
         }
     }
@@ -407,6 +421,8 @@ class CloudSyncManager(context: Context) {
             if (session.token.isBlank()) {
                 error("Server did not issue a session token. Please update the backend.")
             }
+            val previousUsername = loggedInUsername
+            val shouldReset = shouldResetSyncPositionOnLogin(previousUsername, session.username)
             authPrefs.edit()
                 .putBoolean("is_logged_in", true)
                 .putString("username", session.username)
@@ -414,7 +430,10 @@ class CloudSyncManager(context: Context) {
                 .putString("auth_token", session.token)
                 .putLong("auth_token_expires_at_ms", session.expiresAtMs)
                 .apply()
-            resetSyncPosition()
+            // Same user re-authenticating after token expiry MUST keep sync base & dirty flag intact!
+            if (shouldReset) {
+                resetSyncPosition()
+            }
             session.username
         }
     }
@@ -902,6 +921,17 @@ class CloudSyncManager(context: Context) {
         private const val CASH = "cash"
         private const val KHATA_ACCOUNTS = "khataAccounts"
         private const val KHATA_ENTRIES = "khataEntries"
+
+        /**
+         * Pure rule for re-login: when the SAME user signs back in after a missing/expired token,
+         * do NOT reset sync position, sync base, or dirty flag so unsynced changes are preserved.
+         */
+        internal fun shouldResetSyncPositionOnLogin(previousUsername: String, newUsername: String): Boolean {
+            val prev = previousUsername.trim()
+            val next = newUsername.trim()
+            if (prev.isEmpty()) return true
+            return !prev.equals(next, ignoreCase = true)
+        }
 
         /**
          * Parses server login/register JSON into a [ParsedAuthSession].
