@@ -1372,17 +1372,13 @@ $CALIBRI_FONT_CSS
             }
         }
 
-        val totalNet = calcs.fold(BigDecimal.ZERO) { acc, r -> acc.add(r.net) }
+        val totalBanam = calcs.filter { it.net > threshold }.fold(BigDecimal.ZERO) { acc, r -> acc.add(r.net) }
+        val totalJama = calcs.filter { it.net < negThreshold }.fold(BigDecimal.ZERO) { acc, r -> acc.add(r.net.abs()) }
+        val totalNet = totalBanam.subtract(totalJama)
         val (netClass, netTag) = when {
             totalNet > threshold -> "bal-banam" to "بنام"
             totalNet < negThreshold -> "bal-jama" to "جمع"
             else -> "bal-zero" to "برابر"
-        }
-        val tfootRowsHtml = buildString {
-            append("<tr>")
-            append("<th colspan='3'>کل میزان</th>")
-            append("<td class='bal-cell $netClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(totalNet.abs())}</span><span class='bal-tag'>$netTag</span></div></td>")
-            append("</tr>")
         }
 
         val now = LocalDateTime.now()
@@ -1442,6 +1438,13 @@ $CALIBRI_FONT_CSS
               .bal-banam, .bal-banam .bal-amt, .bal-banam .bal-tag { color: #b91c1c !important; }
               .bal-jama, .bal-jama .bal-amt, .bal-jama .bal-tag { color: #15803d !important; }
               .bal-zero, .bal-zero .bal-amt, .bal-zero .bal-tag { color: #000000 !important; }
+              .khata-summary-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10px; page-break-inside: avoid; break-inside: avoid; }
+              .khata-summary-table th { background: #dcebe1; color: #000000; border: 1.5px solid #17634C; padding: 6px 8px; font-size: 14.5px; font-weight: 900; text-align: center; -webkit-text-stroke: 0.38px currentColor; }
+              .khata-summary-table td { border: 1.5px solid #17634C; padding: 8px 8px; font-size: 15.5px; font-weight: 900; text-align: center; white-space: nowrap; -webkit-text-stroke: 0.38px currentColor; }
+              .khata-summary-table td.sum-banam-cell { background: #fef2f2; color: #b91c1c !important; }
+              .khata-summary-table td.sum-jama-cell { background: #ecfdf5; color: #15803d !important; }
+              .khata-summary-table td.sum-net-cell { background: #f3f9f5; }
+              .sum-net-inline { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
             </style>
             </head>
             <body>
@@ -1475,10 +1478,23 @@ $CALIBRI_FONT_CSS
                 <tbody>
                   ${if (accounts.isEmpty()) "<tr><td colspan='4'>کوئی کھاتہ موجود نہیں</td></tr>" else rowsHtml}
                 </tbody>
-                <tfoot>
-                  <tr class="tfoot-gap"><td colspan="4"></td></tr>
-                  $tfootRowsHtml
-                </tfoot>
+              </table>
+
+              <table class="khata-summary-table">
+                <thead>
+                  <tr>
+                    <th>کل بنام</th>
+                    <th>کل جمع</th>
+                    <th>بقایا</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="sum-banam-cell num">${UrduUtils.formatAmount(totalBanam)}</td>
+                    <td class="sum-jama-cell num">${UrduUtils.formatAmount(totalJama)}</td>
+                    <td class="sum-net-cell $netClass"><span class="sum-net-inline"><span class="bal-amt num">${UrduUtils.formatAmount(totalNet.abs())}</span><span class="bal-tag">$netTag</span></span></td>
+                  </tr>
+                </tbody>
               </table>
             </body>
             </html>
