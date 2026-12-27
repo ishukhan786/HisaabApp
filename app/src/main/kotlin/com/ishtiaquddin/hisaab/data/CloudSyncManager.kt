@@ -140,13 +140,21 @@ class CloudSyncManager(context: Context) {
             }
             val previousUsername = loggedInUsername
             val shouldReset = shouldResetSyncPositionOnLogin(previousUsername, session.username)
-            authPrefs.edit()
-                .putBoolean("is_logged_in", true)
-                .putString("username", session.username)
-                .putBoolean("is_admin", session.isAdmin)
-                .putLong("auth_token_expires_at_ms", session.expiresAtMs)
-                .apply()
-            SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token)
+            // Persist the encrypted token FIRST; if Keystore/storage fails, login/register MUST fail
+            // cleanly rather than succeeding without a token!
+            persistSessionAtomically(
+                storeToken = { SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token) },
+                commitMetadata = {
+                    authPrefs.edit()
+                        .putBoolean("is_logged_in", true)
+                        .putString("username", session.username)
+                        .putBoolean("is_admin", session.isAdmin)
+                        .putLong("auth_token_expires_at_ms", session.expiresAtMs)
+                        .commit()
+                }
+            ).getOrElse { err ->
+                error("Could not securely store session token: ${err.message ?: "Keystore error"}")
+            }
             // Same user re-authenticating after token expiry MUST keep sync base & dirty flag intact!
             if (shouldReset) {
                 resetSyncPosition()
@@ -221,6 +229,11 @@ class CloudSyncManager(context: Context) {
                 ?: if (userChanged) cleanNewUser else loggedInUsername
             val refreshedToken = root?.optString("token")?.takeIf { it.isNotBlank() }
                 ?: root?.optString("accessToken")?.takeIf { it.isNotBlank() }
+            if (refreshedToken != null) {
+                SecureCredentialStore.putSecret(authPrefs, "auth_token", refreshedToken).getOrElse { err ->
+                    error("Could not securely store refreshed token: ${err.message ?: "Keystore error"}")
+                }
+            }
             authPrefs.edit().apply {
                 putString("username", confirmedUser)
                 if (refreshedToken != null) {
@@ -228,9 +241,6 @@ class CloudSyncManager(context: Context) {
                     if (exp > 0L) putLong("auth_token_expires_at_ms", exp)
                 }
             }.apply()
-            if (refreshedToken != null) {
-                SecureCredentialStore.putSecret(authPrefs, "auth_token", refreshedToken)
-            }
             confirmedUser
         }
     }
@@ -428,13 +438,21 @@ class CloudSyncManager(context: Context) {
             }
             val previousUsername = loggedInUsername
             val shouldReset = shouldResetSyncPositionOnLogin(previousUsername, session.username)
-            authPrefs.edit()
-                .putBoolean("is_logged_in", true)
-                .putString("username", session.username)
-                .putBoolean("is_admin", session.isAdmin)
-                .putLong("auth_token_expires_at_ms", session.expiresAtMs)
-                .apply()
-            SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token)
+            // Persist the encrypted token FIRST; if Keystore/storage fails, login/register MUST fail
+            // cleanly rather than succeeding without a token!
+            persistSessionAtomically(
+                storeToken = { SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token) },
+                commitMetadata = {
+                    authPrefs.edit()
+                        .putBoolean("is_logged_in", true)
+                        .putString("username", session.username)
+                        .putBoolean("is_admin", session.isAdmin)
+                        .putLong("auth_token_expires_at_ms", session.expiresAtMs)
+                        .commit()
+                }
+            ).getOrElse { err ->
+                error("Could not securely store session token: ${err.message ?: "Keystore error"}")
+            }
             // Same user re-authenticating after token expiry MUST keep sync base & dirty flag intact!
             if (shouldReset) {
                 resetSyncPosition()
@@ -1280,6 +1298,21 @@ class CloudSyncManager(context: Context) {
                 require(isLocal) { "Insecure HTTP server URL is not allowed for remote sync. Use HTTPS." }
             }
             return withScheme
+        }
+
+        /**
+         * Stores the encrypted token first and only commits logged-in metadata if token storage succeeds.
+         * Guarantees login/register never succeed without a persisted Bearer token.
+         */
+        internal fun persistSessionAtomically(
+            storeToken: () -> Result<Unit>,
+            commitMetadata: () -> Boolean
+        ): Result<Unit> {
+            storeToken().getOrElse { return Result.failure(it) }
+            if (!commitMetadata()) {
+                return Result.failure(IllegalStateException("Failed to save session metadata"))
+            }
+            return Result.success(Unit)
         }
     }
 }

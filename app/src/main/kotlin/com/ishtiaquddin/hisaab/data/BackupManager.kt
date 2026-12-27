@@ -16,12 +16,47 @@ data class RestoreSafetyWarning(
 
 object BackupManager {
 
+    private const val INTEGRITY_FORMAT_CANONICAL_V1 = "canonical-v1"
+
     private fun sha256Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    /** Computes a deterministic integrity digest over the core accounting arrays in a v4 backup JSON object. */
+    /**
+     * Recursively serializes a JSON value in deterministic canonical form with lexicographically
+     * sorted object keys, ensuring identical hashes regardless of JSONObject map iteration order.
+     */
+    internal fun canonicalizeJson(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> {
+            val keys = value.keys().asSequence().toList().sorted()
+            keys.joinToString(separator = ",", prefix = "{", postfix = "}") { k ->
+                "${JSONObject.quote(k)}:${canonicalizeJson(value.opt(k))}"
+            }
+        }
+        is JSONArray -> {
+            (0 until value.length()).joinToString(separator = ",", prefix = "[", postfix = "]") { idx ->
+                canonicalizeJson(value.opt(idx))
+            }
+        }
+        is String -> JSONObject.quote(value)
+        is Boolean, is Int, is Long, is Double, is Float, is Number -> value.toString()
+        else -> JSONObject.quote(value.toString())
+    }
+
+    /** Computes a SHA-256 digest over the canonical sorted-key JSON representation (excluding `integrity`). */
+    internal fun computeCanonicalDigest(root: JSONObject): String {
+        val copy = JSONObject()
+        val keys = root.keys().asSequence().toList().sorted()
+        for (k in keys) {
+            if (k == "integrity") continue
+            copy.put(k, root.opt(k))
+        }
+        return sha256Hex(canonicalizeJson(copy))
+    }
+
+    /** Legacy v2.4.2 payload digest kept strictly for backward compatibility with backups created before canonical-v1. */
     internal fun computePayloadDigest(root: JSONObject): String {
         val canonical = buildString {
             append("v=").append(root.optInt("version", -1))
@@ -208,11 +243,12 @@ object BackupManager {
             root.put("khataAccountTrash", katArr)
         }
 
-        // SHA-256 integrity block (optional on parse for backward compatibility with older v4 backups)
+        // SHA-256 canonical sorted-key integrity block (optional on parse for backward compatibility)
         root.put("integrity", JSONObject().apply {
             put("algorithm", "SHA-256")
+            put("format", INTEGRITY_FORMAT_CANONICAL_V1)
             put("recordCount", countRecords(state))
-            put("sha256", computePayloadDigest(root))
+            put("sha256", computeCanonicalDigest(root))
         })
 
         return root.toString(2)
@@ -229,13 +265,23 @@ object BackupManager {
         val version = root.optInt("version", -1)
         require(version == 4) { "Unsupported backup version (expected v4)" }
 
-        // Verify SHA-256 integrity if present (legacy v4 backups without `integrity` remain fully supported)
+        // Verify SHA-256 integrity if present:
+        // - No `integrity` block -> legacy v4 backup (allowed).
+        // - `format == "canonical-v1"` -> verify sorted-key canonical SHA-256.
+        // - Missing `format` (early v2.4.2 backup) -> accept if matching canonical OR legacy payload digest.
         val integrityObj = root.optJSONObject("integrity")
         if (integrityObj != null) {
             val expectedHash = integrityObj.optString("sha256", "")
             if (expectedHash.isNotBlank()) {
-                val actualHash = computePayloadDigest(root)
-                require(expectedHash.equals(actualHash, ignoreCase = true)) {
+                val format = integrityObj.optString("format", "")
+                val matches = when (format) {
+                    INTEGRITY_FORMAT_CANONICAL_V1 ->
+                        expectedHash.equals(computeCanonicalDigest(root), ignoreCase = true)
+                    else ->
+                        expectedHash.equals(computeCanonicalDigest(root), ignoreCase = true) ||
+                            expectedHash.equals(computePayloadDigest(root), ignoreCase = true)
+                }
+                require(matches) {
                     "بیک اَپ فائل خراب یا تبدیل شدہ ہے (Integrity checksum mismatch)"
                 }
             }

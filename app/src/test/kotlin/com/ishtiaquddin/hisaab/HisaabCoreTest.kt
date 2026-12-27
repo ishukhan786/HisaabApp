@@ -1070,4 +1070,71 @@ class HisaabCoreTest {
     fun audit_07_dbVersionNonDestructiveUpgrade() {
         assertEquals(6, HisaabDbHelper.DB_VERSION)
     }
+
+    @Test
+    fun v243_fix01_persistSessionFailsCleanlyWhenTokenStorageFails() {
+        var metadataCommitted = false
+        val failed = CloudSyncManager.persistSessionAtomically(
+            storeToken = { Result.failure(IllegalStateException("AndroidKeyStore unavailable")) },
+            commitMetadata = {
+                metadataCommitted = true
+                true
+            }
+        )
+        assertTrue("Login must fail if secure token storage fails", failed.isFailure)
+        assertFalse("is_logged_in metadata must NOT be committed without a stored token", metadataCommitted)
+
+        val succeeded = CloudSyncManager.persistSessionAtomically(
+            storeToken = { Result.success(Unit) },
+            commitMetadata = {
+                metadataCommitted = true
+                true
+            }
+        )
+        assertTrue("Login succeeds once encrypted token is persisted", succeeded.isSuccess)
+        assertTrue(metadataCommitted)
+    }
+
+    @Test
+    fun v243_fix04_canonicalSortedKeyBackupChecksumAndLegacyCompatibility() {
+        val objA = org.json.JSONObject().apply {
+            put("z", 1)
+            put("a", org.json.JSONObject().apply {
+                put("second", "two")
+                put("first", "one")
+            })
+        }
+        val objB = org.json.JSONObject().apply {
+            put("a", org.json.JSONObject().apply {
+                put("first", "one")
+                put("second", "two")
+            })
+            put("z", 1)
+        }
+        assertEquals(
+            "Canonical JSON must produce identical strings regardless of key insertion order",
+            BackupManager.canonicalizeJson(objA),
+            BackupManager.canonicalizeJson(objB)
+        )
+        assertEquals(
+            "Canonical SHA-256 must match regardless of key order",
+            BackupManager.computeCanonicalDigest(objA),
+            BackupManager.computeCanonicalDigest(objB)
+        )
+
+        // Existing pre-canonical v2.4.2 backup (integrity block without format="canonical-v1") must still parse
+        val legacyRoot = org.json.JSONObject(
+            """{"version":4,"title":"Early v2.4.2","branches":["P1"],"rows":[],"journal":{"rows":[],"cashCounts":{}},"khatas":[]}"""
+        )
+        legacyRoot.put(
+            "integrity",
+            org.json.JSONObject().apply {
+                put("algorithm", "SHA-256")
+                put("recordCount", 1)
+                put("sha256", BackupManager.computePayloadDigest(legacyRoot))
+            }
+        )
+        val (restoredLegacy, _) = BackupManager.parseDesktopV4Json(legacyRoot.toString())
+        assertEquals("Early v2.4.2", restoredLegacy.settings.title)
+    }
 }

@@ -80,6 +80,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.ishtiaquddin.hisaab.data.BackupManager
 import com.ishtiaquddin.hisaab.data.DriveBackupFile
 import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
@@ -1086,12 +1087,31 @@ fun SettingsScreen(
         )
     }
 
-    pendingRestore?.let { (_, preview) ->
+    pendingRestore?.let { (candidateState, preview) ->
+        val safetyWarning = remember(state, candidateState) {
+            BackupManager.validateRestoreSafety(state, candidateState)
+        }
         AlertDialog(
             onDismissRequest = { viewModel.cancelRestore() },
             title = { Text(tr("بیک اَپ بحال کریں؟", "Restore Backup?")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (safetyWarning != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = safetyWarning.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                     Text(tr("عنوان: ${preview.title}", "Title: ${preview.title}"), fontWeight = FontWeight.Bold)
                     Text(tr("تاریخوں کا دورانیہ: ${preview.dateRange}", "Date Range: ${preview.dateRange}"))
                     HorizontalDivider()

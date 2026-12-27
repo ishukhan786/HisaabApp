@@ -548,9 +548,12 @@ fun JournalScreen(
             initial = editingEntry,
             defaultDate = filters.journalDate,
             onDismiss = { showEntryDialog = false },
-            onSave = { entry ->
-                viewModel.saveJournalEntry(entry)
-                showEntryDialog = false
+            onSave = { entry, onError ->
+                viewModel.saveJournalEntry(
+                    entry = entry,
+                    onSuccess = { showEntryDialog = false },
+                    onError = onError
+                )
             }
         )
     }
@@ -643,7 +646,7 @@ private fun JournalEntryDialog(
     initial: JournalEntry?,
     defaultDate: String,
     onDismiss: () -> Unit,
-    onSave: (JournalEntry) -> Unit
+    onSave: (JournalEntry, onError: (String) -> Unit) -> Unit
 ) {
     var detail by remember { mutableStateOf(initial?.detail.orEmpty()) }
     var debit by remember { mutableStateOf(initial?.debit.orEmpty()) }
@@ -838,7 +841,8 @@ private fun JournalEntryDialog(
                                     detail = detail.trim(),
                                     debit = debit.trim(),
                                     credit = credit.trim()
-                                )
+                                ),
+                                { err -> errorMsg = err }
                             )
                         }
                     },

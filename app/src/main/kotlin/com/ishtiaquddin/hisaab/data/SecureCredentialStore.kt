@@ -4,7 +4,6 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
-import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -14,6 +13,8 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Android Keystore-backed AES-256-GCM credential protection for sensitive auth tokens.
  * - Uses hardware/TEE-backed AndroidKeyStore when available (API 26+).
+ * - Never passes a caller-provided IV in ENCRYPT_MODE (required by AndroidKeyStore randomized encryption);
+ *   uses cipher.init(ENCRYPT_MODE, key) and stores cipher.iv alongside the ciphertext.
  * - Transparently migrates legacy plaintext SharedPreferences tokens on first read without logging out users.
  * - Rejects tampered ciphertext via GCM authentication tag verification.
  */
@@ -24,8 +25,6 @@ object SecureCredentialStore {
     private const val GCM_TAG_BITS = 128
     private const val IV_BYTES = 12
     internal const val ENCRYPTED_PREFIX = "enc_v1:"
-
-    private val secureRandom = SecureRandom()
 
     private fun getOrCreateKeystoreKey(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -44,9 +43,12 @@ object SecureCredentialStore {
     }
 
     internal fun encryptWithKey(key: SecretKey, plaintext: String): String {
-        val iv = ByteArray(IV_BYTES).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        // Do NOT pass a caller-provided IV in ENCRYPT_MODE: AndroidKeyStore enforces
+        // randomizedEncryptionRequired=true and generates a secure random IV internally.
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        require(iv != null && iv.size == IV_BYTES) { "Cipher did not generate a valid $IV_BYTES-byte GCM IV" }
         val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         val combined = ByteArray(iv.size + ciphertext.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
@@ -67,16 +69,21 @@ object SecureCredentialStore {
         }.getOrNull()
     }
 
-    /** Encrypts and stores [value] under [key] using Android Keystore AES-256-GCM. */
-    fun putSecret(prefs: SharedPreferences, key: String, value: String) {
+    /**
+     * Encrypts and stores [value] under [key] using Android Keystore AES-256-GCM.
+     * Reports failure explicitly so callers never treat a failed token write as a successful login.
+     */
+    fun putSecret(prefs: SharedPreferences, key: String, value: String): Result<Unit> {
         if (value.isBlank()) {
-            prefs.edit().remove(key).apply()
-            return
+            val ok = prefs.edit().remove(key).commit()
+            return if (ok) Result.success(Unit)
+            else Result.failure(IllegalStateException("Failed to clear stored credential"))
         }
-        val stored = runCatching {
-            encryptWithKey(getOrCreateKeystoreKey(), value)
-        }.getOrNull() ?: return // Never fall back to writing a fresh token in plaintext
-        prefs.edit().putString(key, stored).apply()
+        return runCatching {
+            val stored = encryptWithKey(getOrCreateKeystoreKey(), value)
+            val committed = prefs.edit().putString(key, stored).commit()
+            check(committed) { "Failed to persist encrypted credential to SharedPreferences" }
+        }
     }
 
     /**
