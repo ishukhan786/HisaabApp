@@ -9,49 +9,72 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+
+/**
+ * Pure atomic transaction coordinator for recycle-bin delete/restore flows.
+ * Guarantees trash copy is ALWAYS persisted BEFORE original deletion, and in-memory state
+ * is NEVER mutated if any database step throws (rollback).
+ */
+internal object AtomicTrashCoordinator {
+    fun <S> executeAtomic(
+        initialState: S,
+        runInTransaction: () -> Unit,
+        nextState: (S) -> S
+    ): Result<S> = runCatching {
+        runInTransaction()
+        nextState(initialState)
+    }
+}
 
 /** [HisaabState] together with the repository [HisaabRepository.version] it was read at. */
 data class RepoSnapshot(val state: HisaabState, val version: Long)
 
 /**
  * Opening Cash (سابقہ کیش) lookup for every date, following desktop journal.js logic: days are walked in
- * chronological order, adding each day's جمع − بنام, and a day with a recorded cashCount overrides the closing
- * balance for the next day. Built once per journal change so lookups stay cheap while the user edits a cash count.
+ * chronological order using exact [BigDecimal] arithmetic, adding each day's جمع − بنام, and a day with a
+ * recorded cashCount overrides the closing balance for the next day.
  */
 class CashBalanceTimeline(state: HisaabState) {
 
     private val dates: List<String>
-    private val closing: DoubleArray
+    private val closing: Array<BigDecimal>
 
     init {
         val entriesByDate = state.journalEntries.groupBy { it.date }
-        var balance = 0.0
+        var balance = BigDecimal.ZERO
         dates = (entriesByDate.keys + state.cashCounts.keys).sorted()
-        closing = DoubleArray(dates.size)
+        closing = Array(dates.size) { BigDecimal.ZERO }
         dates.forEachIndexed { idx, d ->
-            entriesByDate[d]?.forEach { balance += UrduUtils.parseAmount(it.credit) - UrduUtils.parseAmount(it.debit) }
+            entriesByDate[d]?.forEach {
+                balance = balance
+                    .add(UrduUtils.parseAmountBigDecimal(it.credit))
+                    .subtract(UrduUtils.parseAmountBigDecimal(it.debit))
+            }
             val counted = state.cashCounts[d]
             if (!counted.isNullOrBlank()) {
-                balance = UrduUtils.parseAmount(counted)
+                balance = UrduUtils.parseAmountBigDecimal(counted)
             }
             closing[idx] = balance
         }
     }
 
-    /** Closing balance of the last day strictly before [isoDate]; 0 when there is none. */
-    fun openingCash(isoDate: String): Double {
-        // Index of the first date >= isoDate (dates are ISO, so text order is date order)
+    /** Exact [BigDecimal] closing balance of the last day strictly before [isoDate]; ZERO when none. */
+    fun openingCashDecimal(isoDate: String): BigDecimal {
         var low = 0
         var high = dates.size
         while (low < high) {
             val mid = (low + high) ushr 1
             if (dates[mid] < isoDate) low = mid + 1 else high = mid
         }
-        return if (low == 0) 0.0 else closing[low - 1]
+        return if (low == 0) BigDecimal.ZERO else closing[low - 1]
     }
+
+    /** Closing balance of the last day strictly before [isoDate]; 0 when there is none. */
+    fun openingCash(isoDate: String): Double = openingCashDecimal(isoDate).toDouble()
 }
 
 class HisaabRepository(context: Context) {
@@ -168,6 +191,12 @@ class HisaabRepository(context: Context) {
     // --- Register Entries ---
 
     suspend fun upsertRegisterEntry(entry: RegisterEntry): Result<Unit> = withContext(Dispatchers.IO) {
+        val normBalance = UrduUtils.validateAndNormalizeAmount(entry.balance, fieldLabelUr = "بقایا رقم", allowNegative = true)
+            .getOrElse { return@withContext Result.failure(it) }
+        val normAed = UrduUtils.validateAndNormalizeAmount(entry.aed, fieldLabelUr = "درہم رقم", allowNegative = false)
+            .getOrElse { return@withContext Result.failure(it) }
+        val normPkr = UrduUtils.validateAndNormalizeAmount(entry.pkr, fieldLabelUr = "روپیہ رقم", allowNegative = false)
+            .getOrElse { return@withContext Result.failure(it) }
         val rawId = entry.id.ifBlank { UUID.randomUUID().toString() }
         writeMutex.withLock {
             val current = _state.value
@@ -181,9 +210,9 @@ class HisaabRepository(context: Context) {
                 id = rawId,
                 position = existing?.position ?: current.registerEntries.size,
                 mobile = UrduUtils.normalizeDigits(entry.mobile),
-                balance = UrduUtils.normalizeNumericInput(entry.balance),
-                aed = UrduUtils.normalizeNumericInput(entry.aed),
-                pkr = UrduUtils.normalizeNumericInput(entry.pkr)
+                balance = normBalance,
+                aed = normAed,
+                pkr = normPkr
             )
             db.upsertRegisterRow(normalized)
             val list = if (existing != null) {
@@ -233,7 +262,11 @@ class HisaabRepository(context: Context) {
 
     // --- Journal Entries & Cash Counts ---
 
-    suspend fun upsertJournalEntry(entry: JournalEntry) = withContext(Dispatchers.IO) {
+    suspend fun upsertJournalEntry(entry: JournalEntry): Result<Unit> = withContext(Dispatchers.IO) {
+        val normDebit = UrduUtils.validateAndNormalizeAmount(entry.debit, fieldLabelUr = "بنام رقم", allowNegative = false)
+            .getOrElse { return@withContext Result.failure(it) }
+        val normCredit = UrduUtils.validateAndNormalizeAmount(entry.credit, fieldLabelUr = "جمع رقم", allowNegative = false)
+            .getOrElse { return@withContext Result.failure(it) }
         val rawId = entry.id.ifBlank { UUID.randomUUID().toString() }
         writeMutex.withLock {
             val current = _state.value
@@ -241,8 +274,8 @@ class HisaabRepository(context: Context) {
             val normalized = entry.copy(
                 id = rawId,
                 position = existing?.position ?: current.journalEntries.size,
-                debit = UrduUtils.normalizeNumericInput(entry.debit),
-                credit = UrduUtils.normalizeNumericInput(entry.credit)
+                debit = normDebit,
+                credit = normCredit
             )
             db.upsertJournalRow(normalized)
             val list = if (existing != null) {
@@ -251,6 +284,7 @@ class HisaabRepository(context: Context) {
                 current.journalEntries + normalized
             }
             publish(current.copy(journalEntries = list))
+            Result.success(Unit)
         }
     }
 
@@ -278,13 +312,15 @@ class HisaabRepository(context: Context) {
         }
     }
 
-    suspend fun setCashCount(isoDate: String, amount: String) = withContext(Dispatchers.IO) {
-        val norm = UrduUtils.normalizeNumericInput(amount)
+    suspend fun setCashCount(isoDate: String, amount: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val norm = UrduUtils.validateAndNormalizeAmount(amount, fieldLabelUr = "نقدی رقم", allowNegative = true)
+            .getOrElse { return@withContext Result.failure(it) }
         writeMutex.withLock {
             db.upsertCashCount(isoDate, norm)
             val map = _state.value.cashCounts.toMutableMap()
             if (norm.isBlank()) map.remove(isoDate) else map[isoDate] = norm
             publish(_state.value.copy(cashCounts = map))
+            Result.success(Unit)
         }
     }
 
@@ -366,18 +402,20 @@ class HisaabRepository(context: Context) {
                 entries = targetEntries,
                 deletedAtMs = nowMs
             )
-            db.deleteKhataAccountRow(id)
-            db.insertKhataAccountTrashRow(trashItem)
-            db.purgeExpiredKhataAccountTrash(cutoff)
-            val updatedAccountTrash = listOf(trashItem) + current.khataAccountTrash
-                .filter { it.id != id && it.deletedAtMs >= cutoff }
-            publish(
-                current.copy(
-                    khataAccounts = current.khataAccounts.filterNot { it.id == id },
-                    khataEntries = current.khataEntries.filterNot { it.khataId == id },
-                    khataAccountTrash = updatedAccountTrash
-                )
-            )
+            val updated = AtomicTrashCoordinator.executeAtomic(
+                initialState = current,
+                runInTransaction = { db.moveKhataAccountToTrashTransaction(id, trashItem, cutoff) },
+                nextState = { s ->
+                    val updatedAccountTrash = listOf(trashItem) + s.khataAccountTrash
+                        .filter { it.id != id && it.deletedAtMs >= cutoff }
+                    s.copy(
+                        khataAccounts = s.khataAccounts.filterNot { it.id == id },
+                        khataEntries = s.khataEntries.filterNot { it.khataId == id },
+                        khataAccountTrash = updatedAccountTrash
+                    )
+                }
+            ).getOrThrow()
+            publish(updated)
         }
     }
 
@@ -453,8 +491,10 @@ class HisaabRepository(context: Context) {
     }
 
     suspend fun upsertKhataEntry(entry: KhataEntry): Result<Unit> = withContext(Dispatchers.IO) {
-        val normDebit = UrduUtils.normalizeNumericInput(entry.debit)
-        val normCredit = UrduUtils.normalizeNumericInput(entry.credit)
+        val normDebit = UrduUtils.validateAndNormalizeAmount(entry.debit, fieldLabelUr = "بنام رقم", allowNegative = false)
+            .getOrElse { return@withContext Result.failure(it) }
+        val normCredit = UrduUtils.validateAndNormalizeAmount(entry.credit, fieldLabelUr = "جمع رقم", allowNegative = false)
+            .getOrElse { return@withContext Result.failure(it) }
         if (normDebit.isNotBlank() && normCredit.isNotBlank()) {
             return@withContext Result.failure(IllegalArgumentException("ایک اندراج میں صرف بنام یا جمع درج کریں"))
         }
@@ -501,17 +541,19 @@ class HisaabRepository(context: Context) {
                 credit = target.credit,
                 deletedAtMs = nowMs
             )
-            db.deleteKhataEntryRow(id)
-            db.insertKhataTrashRow(trashItem)
-            db.purgeExpiredKhataTrash(cutoff)
-            val updatedTrash = listOf(trashItem) + current.khataTrash
-                .filter { it.id != id && it.deletedAtMs >= cutoff }
-            publish(
-                current.copy(
-                    khataEntries = current.khataEntries.filterNot { it.id == id },
-                    khataTrash = updatedTrash
-                )
-            )
+            val updated = AtomicTrashCoordinator.executeAtomic(
+                initialState = current,
+                runInTransaction = { db.moveKhataEntryToTrashTransaction(id, trashItem, cutoff) },
+                nextState = { s ->
+                    val updatedTrash = listOf(trashItem) + s.khataTrash
+                        .filter { it.id != id && it.deletedAtMs >= cutoff }
+                    s.copy(
+                        khataEntries = s.khataEntries.filterNot { it.id == id },
+                        khataTrash = updatedTrash
+                    )
+                }
+            ).getOrThrow()
+            publish(updated)
         }
     }
 
@@ -526,12 +568,11 @@ class HisaabRepository(context: Context) {
             if (current.khataAccounts.none { it.id == entry.khataId }) return@withLock false
             val list = current.khataEntries.toMutableList()
             list.add(index.coerceIn(0, list.size), entry)
-            db.deleteKhataTrashRow(entry.id)
             val updated = current.copy(
                 khataEntries = list,
                 khataTrash = current.khataTrash.filterNot { it.id == entry.id }
             )
-            db.saveFullState(updated)
+            db.restoreKhataEntryAtPositionTransaction(updated, entry.id)
             publish(updated)
             true
         }
@@ -560,14 +601,19 @@ class HisaabRepository(context: Context) {
                 debit = item.debit,
                 credit = item.credit
             )
-            db.upsertKhataEntryRow(restored)
-            db.deleteKhataTrashRow(trashId)
-            publish(
-                current.copy(
-                    khataEntries = current.khataEntries + restored,
-                    khataTrash = current.khataTrash.filterNot { it.id == trashId }
-                )
-            )
+            val updated = AtomicTrashCoordinator.executeAtomic(
+                initialState = current,
+                runInTransaction = { db.restoreKhataEntryFromTrashTransaction(restored, trashId) },
+                nextState = { s ->
+                    s.copy(
+                        khataEntries = s.khataEntries + restored,
+                        khataTrash = s.khataTrash.filterNot { it.id == trashId }
+                    )
+                }
+            ).getOrElse { err ->
+                return@withLock Result.failure(IllegalArgumentException(err.message ?: "اندراج بحال نہ ہو سکا"))
+            }
+            publish(updated)
             Result.success(Unit)
         }
     }
@@ -602,13 +648,18 @@ class HisaabRepository(context: Context) {
         commitSettings { it.copy(darkTheme = !it.darkTheme) }
     }
 
-    suspend fun updateAuditParams(rate: String, fee: String) {
+    suspend fun updateAuditParams(rate: String, fee: String): Result<Unit> {
+        val normRate = UrduUtils.validateAndNormalizeAmount(rate, fieldLabelUr = "آڈٹ ریٹ", allowNegative = false, maxDecimalPlaces = 4)
+            .getOrElse { return Result.failure(it) }
+        val normFee = UrduUtils.validateAndNormalizeAmount(fee, fieldLabelUr = "آڈٹ فیس", allowNegative = false, maxDecimalPlaces = 2)
+            .getOrElse { return Result.failure(it) }
         commitSettings {
             it.copy(
-                auditRate = UrduUtils.normalizeNumericInput(rate),
-                auditFee = UrduUtils.normalizeNumericInput(fee)
+                auditRate = normRate,
+                auditFee = normFee
             )
         }
+        return Result.success(Unit)
     }
 
     /**
@@ -624,8 +675,19 @@ class HisaabRepository(context: Context) {
         }
     }
 
-    suspend fun restoreState(newState: HisaabState) {
-        commit { newState }
+    suspend fun restoreState(newState: HisaabState, replaceTrash: Boolean = false) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            db.saveFullState(newState, replaceTrash = replaceTrash)
+            val published = if (replaceTrash) {
+                newState
+            } else {
+                newState.copy(
+                    khataTrash = _state.value.khataTrash,
+                    khataAccountTrash = _state.value.khataAccountTrash
+                )
+            }
+            publish(published)
+        }
     }
 
     companion object {

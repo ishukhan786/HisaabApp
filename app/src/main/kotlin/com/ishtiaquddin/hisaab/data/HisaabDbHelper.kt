@@ -122,6 +122,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         createSyncedIdsTable(db)
         createKhataTrashTable(db)
         createKhataAccountTrashTable(db)
+        createPerformanceIndexes(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -132,6 +133,19 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             runCatching { db.execSQL("ALTER TABLE khata_trash ADD COLUMN entry_time TEXT NOT NULL DEFAULT ''") }
         }
         if (oldVersion < 5) createKhataAccountTrashTable(db)
+        if (oldVersion < 6) createPerformanceIndexes(db)
+    }
+
+    /**
+     * Non-destructive indexes added in DB v6 to keep 10k-100k record queries fast without
+     * altering or dropping any existing customer tables or columns.
+     */
+    private fun createPerformanceIndexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_register_position ON register_entries(position)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_register_branch_date ON register_entries(branch, entry_date)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_journal_position ON journal_entries(position)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_khata_entries_date ON khata_entries(khata_id, entry_date, entry_time, position)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_khata_accounts_code ON khata_accounts(code)")
     }
 
     private fun createKhataAccountTrashTable(db: SQLiteDatabase) {
@@ -238,10 +252,18 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         )
     }
 
-    fun saveFullState(state: HisaabState) {
+    fun saveFullState(state: HisaabState, replaceTrash: Boolean = false) {
         val db = writableDatabase
         db.beginTransaction()
         try {
+            writeFullStateInTransaction(db, state, replaceTrash)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun writeFullStateInTransaction(db: SQLiteDatabase, state: HisaabState, replaceTrash: Boolean) {
             writeSettings(db, state.settings)
 
             db.delete("parties", null, null)
@@ -319,11 +341,12 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     put("credit", e.credit)
                 })
             }
-
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+            if (replaceTrash) {
+                db.delete("khata_trash", null, null)
+                state.khataTrash.forEach { insertKhataTrashRowInDb(db, it) }
+                db.delete("khata_account_trash", null, null)
+                state.khataAccountTrash.forEach { insertKhataAccountTrashRowInDb(db, it) }
+            }
     }
 
     fun saveSettingsOnly(settings: AppSettings) {
@@ -436,8 +459,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         writableDatabase.delete("khata_entries", "id = ?", arrayOf(id))
     }
 
-    fun insertKhataTrashRow(item: KhataTrashItem) {
-        writableDatabase.insertWithOnConflict(
+    private fun insertKhataTrashRowInDb(db: SQLiteDatabase, item: KhataTrashItem) {
+        db.insertWithOnConflict(
             "khata_trash",
             null,
             ContentValues().apply {
@@ -456,23 +479,48 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         )
     }
 
+    fun insertKhataTrashRow(item: KhataTrashItem) {
+        insertKhataTrashRowInDb(writableDatabase, item)
+    }
+
     fun deleteKhataTrashRow(id: String) {
-        writableDatabase.delete("khata_trash", "id = ?", arrayOf(id))
-    }
-
-    fun purgeExpiredKhataTrash(cutoffMs: Long) {
-        writableDatabase.delete("khata_trash", "deleted_at_ms < ?", arrayOf(cutoffMs.toString()))
-    }
-
-    fun clearKhataTrash(khataId: String? = null) {
-        if (khataId.isNullOrBlank()) {
-            writableDatabase.delete("khata_trash", null, null)
-        } else {
-            writableDatabase.delete("khata_trash", "khata_id = ?", arrayOf(khataId))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("khata_trash", "id = ?", arrayOf(id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
-    fun insertKhataAccountTrashRow(item: KhataAccountTrashItem) {
+    fun purgeExpiredKhataTrash(cutoffMs: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("khata_trash", "deleted_at_ms < ?", arrayOf(cutoffMs.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun clearKhataTrash(khataId: String? = null) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (khataId.isNullOrBlank()) {
+                db.delete("khata_trash", null, null)
+            } else {
+                db.delete("khata_trash", "khata_id = ?", arrayOf(khataId))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertKhataAccountTrashRowInDb(db: SQLiteDatabase, item: KhataAccountTrashItem) {
         val entriesArr = JSONArray().apply {
             item.entries.forEach { e ->
                 put(
@@ -489,7 +537,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 )
             }
         }
-        writableDatabase.insertWithOnConflict(
+        db.insertWithOnConflict(
             "khata_account_trash",
             null,
             ContentValues().apply {
@@ -506,16 +554,121 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         )
     }
 
+    fun insertKhataAccountTrashRow(item: KhataAccountTrashItem) {
+        insertKhataAccountTrashRowInDb(writableDatabase, item)
+    }
+
     fun deleteKhataAccountTrashRow(id: String) {
-        writableDatabase.delete("khata_account_trash", "id = ?", arrayOf(id))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("khata_account_trash", "id = ?", arrayOf(id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun purgeExpiredKhataAccountTrash(cutoffMs: Long) {
-        writableDatabase.delete("khata_account_trash", "deleted_at_ms < ?", arrayOf(cutoffMs.toString()))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("khata_account_trash", "deleted_at_ms < ?", arrayOf(cutoffMs.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun clearKhataAccountTrash() {
-        writableDatabase.delete("khata_account_trash", null, null)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("khata_account_trash", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Atomically archives a customer account + all its entries into `khata_account_trash`
+     * BEFORE deleting the original account and child entries. Rolls back completely on any error.
+     */
+    fun moveKhataAccountToTrashTransaction(accountId: String, trashItem: KhataAccountTrashItem, cutoffMs: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            insertKhataAccountTrashRowInDb(db, trashItem)
+            db.delete("khata_entries", "khata_id = ?", arrayOf(accountId))
+            db.delete("khata_accounts", "id = ?", arrayOf(accountId))
+            db.delete("khata_account_trash", "deleted_at_ms < ?", arrayOf(cutoffMs.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Atomically archives a khata entry into `khata_trash` BEFORE deleting the original row.
+     * Rolls back completely on any error so no entry is ever lost.
+     */
+    fun moveKhataEntryToTrashTransaction(entryId: String, trashItem: KhataTrashItem, cutoffMs: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            insertKhataTrashRowInDb(db, trashItem)
+            db.delete("khata_entries", "id = ?", arrayOf(entryId))
+            db.delete("khata_trash", "deleted_at_ms < ?", arrayOf(cutoffMs.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Atomically restores a khata entry from `khata_trash` into `khata_entries` and removes its trash row.
+     */
+    fun restoreKhataEntryFromTrashTransaction(entry: KhataEntry, trashId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict(
+                "khata_entries",
+                null,
+                ContentValues().apply {
+                    put("id", entry.id)
+                    put("khata_id", entry.khataId)
+                    put("position", entry.position)
+                    put("entry_date", entry.date)
+                    put("entry_time", entry.time)
+                    put("detail", entry.detail)
+                    put("debit", entry.debit)
+                    put("credit", entry.credit)
+                },
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            db.delete("khata_trash", "id = ?", arrayOf(trashId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Atomically restores a deleted khata entry at its original position and deletes its trash copy
+     * inside a single SQLite transaction.
+     */
+    fun restoreKhataEntryAtPositionTransaction(updatedState: HisaabState, trashId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            writeFullStateInTransaction(db, updatedState, replaceTrash = false)
+            db.delete("khata_trash", "id = ?", arrayOf(trashId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun restoreKhataAccountTransaction(account: KhataAccount, entries: List<KhataEntry>, trashId: String) {
@@ -799,6 +952,6 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         private const val DB_NAME = "hisaab_mobile.db"
-        private const val DB_VERSION = 5
+        const val DB_VERSION = 6
     }
 }
