@@ -765,7 +765,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     private fun readParties(db: SQLiteDatabase): List<Party> {
         val list = mutableListOf<Party>()
-        db.rawQuery("SELECT name, currency, position FROM parties ORDER BY position ASC", null).use { c ->
+        db.rawQuery("SELECT name, currency, position FROM parties ORDER BY position ASC, name ASC", null).use { c ->
             while (c.moveToNext()) {
                 list.add(Party(name = c.getString(0), currency = c.getString(1), position = c.getInt(2)))
             }
@@ -776,7 +776,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     private fun readRegisterEntries(db: SQLiteDatabase): List<RegisterEntry> {
         val list = mutableListOf<RegisterEntry>()
         db.rawQuery(
-            "SELECT id, position, entry_date, sender, mobile, receiver, place, branch, balance, aed, pkr, order_type, balance_type FROM register_entries ORDER BY position ASC",
+            "SELECT id, position, entry_date, sender, mobile, receiver, place, branch, balance, aed, pkr, order_type, balance_type FROM register_entries ORDER BY position ASC, id ASC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -805,7 +805,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     private fun readJournalEntries(db: SQLiteDatabase): List<JournalEntry> {
         val list = mutableListOf<JournalEntry>()
         db.rawQuery(
-            "SELECT id, position, entry_date, detail, debit, credit FROM journal_entries ORDER BY position ASC",
+            "SELECT id, position, entry_date, detail, debit, credit FROM journal_entries ORDER BY position ASC, id ASC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -837,7 +837,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     private fun readKhataAccounts(db: SQLiteDatabase): List<KhataAccount> {
         val list = mutableListOf<KhataAccount>()
         db.rawQuery(
-            "SELECT id, position, code, name, mobile, address, currency FROM khata_accounts ORDER BY position ASC",
+            "SELECT id, position, code, name, mobile, address, currency FROM khata_accounts ORDER BY position ASC, id ASC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -860,7 +860,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     private fun readKhataEntries(db: SQLiteDatabase): List<KhataEntry> {
         val list = mutableListOf<KhataEntry>()
         db.rawQuery(
-            "SELECT id, khata_id, position, entry_date, entry_time, detail, debit, credit FROM khata_entries ORDER BY position ASC",
+            "SELECT id, khata_id, position, entry_date, entry_time, detail, debit, credit FROM khata_entries ORDER BY position ASC, id ASC",
             null
         ).use { c ->
             while (c.moveToNext()) {

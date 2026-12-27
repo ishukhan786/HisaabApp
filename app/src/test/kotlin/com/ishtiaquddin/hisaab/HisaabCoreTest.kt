@@ -17,10 +17,14 @@ import com.ishtiaquddin.hisaab.data.KhataAccount
 import com.ishtiaquddin.hisaab.data.KhataAccountTrashItem
 import com.ishtiaquddin.hisaab.data.KhataEntry
 import com.ishtiaquddin.hisaab.data.KhataTrashItem
+import com.ishtiaquddin.hisaab.data.ORPHAN_KHATA_ID
+import com.ishtiaquddin.hisaab.data.ParsedAuthSession
 import com.ishtiaquddin.hisaab.data.Party
 import com.ishtiaquddin.hisaab.data.RegisterEntry
 import com.ishtiaquddin.hisaab.data.RepoSnapshot
 import com.ishtiaquddin.hisaab.data.SecureCredentialStore
+import com.ishtiaquddin.hisaab.data.UNASSIGNED_PARTY_KEY
+import com.ishtiaquddin.hisaab.data.sortedChronologically
 import com.ishtiaquddin.hisaab.ui.LogoutCoordinator
 import com.ishtiaquddin.hisaab.ui.PerDateDebouncer
 import com.ishtiaquddin.hisaab.ui.ReLoginCapabilities
@@ -55,7 +59,7 @@ class HisaabCoreTest {
         assertEquals("صفر", UrduUtils.amountToUrduShort("0"))
         assertEquals("پانچ سو", UrduUtils.amountToUrduShort("500"))
         assertEquals("پچیس ہزار", UrduUtils.amountToUrduShort("25000"))
-        assertEquals("دو لاکھ", UrduUtils.amountToUrduShort("250000"))
+        assertEquals("دو لاکھ پچاس ہزار", UrduUtils.amountToUrduShort("250000"))
         assertEquals("ایک کروڑ", UrduUtils.amountToUrduShort("10000000"))
     }
 
@@ -1187,5 +1191,187 @@ class HisaabCoreTest {
 
         val decompressed = java.util.zip.GZIPInputStream(compressed.inputStream()).use { it.readBytes() }.toString(Charsets.UTF_8)
         assertEquals(raw, decompressed)
+    }
+
+    // =========================================================================================
+    // v2.5.0 10-Point Audit Fixes Tests
+    // =========================================================================================
+
+    @Test
+    fun v250_fix02_backupParsingNeverDropsDuplicatesOrSilentlyReplacesInvalidDates() {
+        val trickyJson = """
+            {
+              "version": 4,
+              "title": "Audit Test",
+              "auditRate": "78.5",
+              "auditFee": "15",
+              "branches": ["P1"],
+              "rows": [
+                {"id": "r1", "entryDate": "2026-12-27", "sender": "A", "branch": "P1", "pkr": "1000"},
+                {"id": "r1", "entryDate": "not-a-date", "sender": "B", "branch": "P1", "pkr": "BAD_AMT"}
+              ],
+              "journal": {
+                "rows": [
+                  {"id": "j1", "date": "2026-12-27", "detail": "One", "debit": "100"},
+                  {"id": "j1", "date": "2026-12-27", "detail": "Two", "credit": "200"}
+                ],
+                "cashCounts": {}
+              },
+              "khatas": [
+                {"id": "k1", "code": "2026-001", "name": "Ali", "rows": [{"id": "e1", "date": "2026-12-27", "debit": "500"}]},
+                {"id": "k1", "code": "2026-001", "name": "Bilal", "rows": [{"id": "e1", "date": "bad-date", "credit": "300"}]}
+              ]
+            }
+        """.trimIndent()
+        val (parsed, preview) = BackupManager.parseDesktopV4Json(
+            rawJson = trickyJson,
+            sourceFileName = "Hisaab-ali-dev1-2026-12-27.json",
+            sourceUsername = "ali"
+        )
+        // Zero records dropped!
+        assertEquals(2, parsed.registerEntries.size)
+        assertEquals(2, parsed.journalEntries.size)
+        assertEquals(2, parsed.khataAccounts.size)
+        assertEquals(2, parsed.khataEntries.size)
+        // Duplicate code renamed & unique
+        assertNotEquals(parsed.khataAccounts[0].code, parsed.khataAccounts[1].code)
+        assertEquals(1, preview.renamedCodes)
+        assertTrue(preview.reassignedIds >= 3)
+        // Invalid dates preserved & flagged (NOT silently overwritten with todayIso!)
+        assertEquals("not-a-date", parsed.registerEntries[1].entryDate)
+        assertEquals("bad-date", parsed.khataEntries[1].date)
+        assertEquals(2, preview.flaggedDates)
+        assertEquals(1, preview.flaggedAmounts)
+        assertEquals("Hisaab-ali-dev1-2026-12-27.json", preview.sourceFileName)
+        assertEquals("ali", preview.sourceUsername)
+        // Audit params preserved in backup
+        assertEquals("78.5", parsed.settings.auditRate)
+        assertEquals("15", parsed.settings.auditFee)
+    }
+
+    @Test
+    fun v250_fix03_syncMergeReportsConflictsAndPreservesOrphanedEntries() {
+        val baseAcc = KhataAccount("k1", 0, "2026-001", "Ali")
+        val baseEntry = KhataEntry("e1", "k1", 0, "2026-12-20", "09:00", "Base", debit = "100")
+        val baseState = HisaabState(
+            parties = listOf(Party("BranchA", "pkr", 0)),
+            khataAccounts = listOf(baseAcc),
+            khataEntries = listOf(baseEntry)
+        )
+        // Device A (server): deleted k1 & edited e1? Actually server deleted k1; Device B (local) added e2 under k1 & edited e1
+        val serverState = HisaabState(
+            parties = listOf(Party("BranchB", "pkr", 0)),
+            registerEntries = listOf(RegisterEntry("r1", 0, "2026-12-27", sender = "S", branch = "BranchA", pkr = "500")),
+            khataAccounts = emptyList(),
+            khataEntries = emptyList()
+        )
+        val localState = HisaabState(
+            parties = listOf(Party("BranchA", "pkr", 0)),
+            khataAccounts = listOf(baseAcc),
+            khataEntries = listOf(
+                baseEntry,
+                KhataEntry("e2", "k1", 1, "2026-12-27", "10:00", "New entry on phone", debit = "250")
+            )
+        )
+        val report = CloudSyncManager.mergeStatesWithReport(
+            server = serverState,
+            local = localState,
+            base = mapOf("khataAccounts" to setOf("k1"), "khataEntries" to setOf("e1"), "parties" to setOf("BranchA")),
+            baseState = baseState
+        )
+        // e2 MUST NOT be dropped! It must be moved to ORPHAN_KHATA_ID recovery account
+        assertTrue("Recovery khata account must be created for orphaned entry", report.mergedState.khataAccounts.any { it.id == ORPHAN_KHATA_ID })
+        assertTrue("New entry e2 must be preserved under ORPHAN_KHATA_ID", report.mergedState.khataEntries.any { it.id == "e2" && it.khataId == ORPHAN_KHATA_ID })
+        assertTrue("Orphan notice must be surfaced to user", report.orphanedEntries.isNotEmpty())
+    }
+
+    @Test
+    fun v250_fix04_currencyTotalsNeverMixPkrAndAed() {
+        val items = listOf(
+            MonetaryAmount(BigDecimal("5000"), "pkr"),
+            MonetaryAmount(BigDecimal("2500"), "pkr"),
+            MonetaryAmount(BigDecimal("100.50"), "aed"),
+            MonetaryAmount(BigDecimal("49.50"), "aed")
+        )
+        val grouped = UrduUtils.sumByCurrency(items)
+        assertEquals(2, grouped.size)
+        assertEquals(0, BigDecimal("7500").compareTo(grouped["pkr"]!!.amount))
+        assertEquals(0, BigDecimal("150.00").compareTo(grouped["aed"]!!.amount))
+        val formatted = UrduUtils.formatCurrencyTotals(grouped)
+        assertTrue("Formatted totals must include PKR separately", formatted.contains("PKR"))
+        assertTrue("Formatted totals must include AED separately", formatted.contains("AED"))
+    }
+
+    @Test
+    fun v250_fix05_urduAmountInWordsFullNoTruncation() {
+        assertEquals("ایک لاکھ پچاس ہزار", UrduUtils.amountToUrduShort("150000"))
+        assertEquals("ایک لاکھ ننانوے ہزار نو سو ننانوے", UrduUtils.amountToUrduShort("199999"))
+        assertEquals("دو لاکھ پچاس ہزار", UrduUtils.amountToUrduShort("250000"))
+        assertEquals("ایک لاکھ", UrduUtils.amountToUrduShort("100000"))
+        assertEquals("ایک ہزار ایک", UrduUtils.amountToUrduShort("1001"))
+        assertEquals("صفر", UrduUtils.amountToUrduShort("0"))
+        assertEquals("ایک سو پچاس اعشاریہ پچاس", UrduUtils.amountToUrduShort("150.50"))
+        assertEquals("منفی پانچ سو", UrduUtils.amountToUrduShort("-500"))
+    }
+
+    @Test
+    fun v250_fix06_driveRestoreNeverFallsBackToOtherUserAndPaginates() {
+        val files = listOf(
+            DriveBackupFile("f1", "Hisaab-otheruser-dev1-2026-12-27_12-00-00.json", "2026-12-27T12:00:00Z", 500)
+        )
+        val selected = GoogleDriveBackupManager.selectLatestBackupForUser(files, "ali")
+        assertEquals("Must NEVER fall back to another user's backup", null, selected)
+        assertEquals("otheruser", GoogleDriveBackupManager.extractUsernameFromBackupName(files[0].name))
+
+        // Pagination collects across multiple nextPageToken pages
+        var calls = 0
+        val all = GoogleDriveBackupManager.collectPaginatedBackups { token ->
+            calls++
+            when (token) {
+                null -> listOf(DriveBackupFile("1", "a.json", "", 10)) to "page2"
+                "page2" -> listOf(DriveBackupFile("2", "b.json", "", 20)) to null
+                else -> emptyList<DriveBackupFile>() to null
+            }
+        }
+        assertEquals(2, calls)
+        assertEquals(listOf("1", "2"), all.map { it.id })
+    }
+
+    @Test
+    fun v250_fix07_missingExpiryIsExpiredAndRefreshGuardedBySessionGen() {
+        val missingExpSession = ParsedAuthSession(
+            username = "admin",
+            isAdmin = true,
+            token = "valid.sig",
+            expiresAtMs = 0L
+        )
+        assertTrue("expiresAtMs == 0 must be treated as EXPIRED", missingExpSession.isExpired(1_000_000L))
+        assertFalse("Logout/session change during in-flight refresh must block commit", CloudSyncManager.shouldCommitRefresh(1L, 2L, true))
+        assertFalse("Logged out during in-flight refresh must block commit", CloudSyncManager.shouldCommitRefresh(1L, 1L, false))
+        assertTrue("Same active session allows refresh commit", CloudSyncManager.shouldCommitRefresh(2L, 2L, true))
+    }
+
+    @Test
+    fun v250_fix08_and_09_and_10_commaValidationGzipFallbackAndTimeSorting() {
+        // Fix #8: Malformed comma grouping "12,34" MUST be rejected!
+        assertTrue("Malformed comma '12,34' must fail", UrduUtils.parseAmountStrict("12,34").isFailure)
+        assertTrue("Valid Pakistani grouping '1,50,000' must pass", UrduUtils.parseAmountStrict("1,50,000").isSuccess)
+        assertTrue("Valid Intl grouping '150,000' must pass", UrduUtils.parseAmountStrict("150,000").isSuccess)
+        assertTrue("Invalid stored amount flagged", UrduUtils.isInvalidStoredAmount("12,34"))
+        assertFalse("Valid stored amount not flagged", UrduUtils.isInvalidStoredAmount("1500.50"))
+
+        // Fix #9: Gzip fallback triggers on 400/415/501
+        assertTrue(CloudSyncManager.shouldFallbackFromGzip(400))
+        assertTrue(CloudSyncManager.shouldFallbackFromGzip(415))
+        assertTrue(CloudSyncManager.shouldFallbackFromGzip(501))
+        assertFalse(CloudSyncManager.shouldFallbackFromGzip(409))
+
+        // Fix #10: Time normalization ensures "9:00" sorts before "10:00"
+        val entries = listOf(
+            KhataEntry("e2", "k1", 0, "2026-12-27", "10:00", "Ten"),
+            KhataEntry("e1", "k1", 1, "2026-12-27", "9:00", "Nine")
+        ).sortedChronologically()
+        assertEquals(listOf("e1", "e2"), entries.map { it.id })
+        assertEquals("09:00", UrduUtils.normalizeTime24("9:00"))
     }
 }

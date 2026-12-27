@@ -54,12 +54,18 @@ data class KhataEntry(
     val credit: String = ""
 )
 
+/** Sentinel branch selector for Register entries whose party was deleted or does not exist locally. */
+const val UNASSIGNED_PARTY_KEY = "__UNASSIGNED__"
+
+/** Sentinel Khata account id for orphaned entries whose account was deleted on another device during sync. */
+const val ORPHAN_KHATA_ID = "__ORPHAN_KHATA__"
+
 /**
- * Sorts khata entries in chronological order: Date (YYYY-MM-DD) -> Time (24h HH:mm) -> insertion position.
- * Ensures editing an entry's date or time immediately repositions it and recalculates running balances accurately.
+ * Sorts khata entries in chronological order: Date (YYYY-MM-DD) -> normalized Time (24h HH:mm) -> position -> id.
+ * Ensures "9:00" sorts before "10:00" and editing date/time immediately repositions the entry.
  */
 fun List<KhataEntry>.sortedChronologically(): List<KhataEntry> =
-    sortedWith(compareBy<KhataEntry>({ it.date }, { it.time }, { it.position }))
+    sortedWith(compareBy<KhataEntry>({ it.date }, { UrduUtils.normalizeTime24(it.time) }, { it.position }, { it.id }))
 
 data class AppSettings(
     val title: String = "Hisaab Register",
@@ -113,7 +119,14 @@ data class BackupPreview(
     val registerCount: Int,
     val journalCount: Int,
     val cashCountDays: Int,
-    val khataCount: Int
+    val khataCount: Int,
+    val sourceFileName: String = "",
+    val sourceUsername: String = "",
+    val renamedCodes: Int = 0,
+    val reassignedIds: Int = 0,
+    val flaggedDates: Int = 0,
+    val flaggedAmounts: Int = 0,
+    val warnings: List<String> = emptyList()
 )
 
 data class DailySummaryRow(

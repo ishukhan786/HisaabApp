@@ -36,10 +36,21 @@ data class ParsedAuthSession(
     val expiresAtMs: Long,
     val maxExpiresAtMs: Long = 0L
 ) {
+    /** Missing or non-positive expiry is ALWAYS treated as expired (never "never expires"). */
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
         token.isBlank() ||
-            (expiresAtMs > 0L && nowMs >= expiresAtMs) ||
+            expiresAtMs <= 0L ||
+            nowMs >= expiresAtMs ||
             (maxExpiresAtMs > 0L && nowMs >= maxExpiresAtMs)
+}
+
+/** Result of a 3-way sync merge including any visible conflict or orphan notices. */
+data class SyncMergeReport(
+    val mergedState: HisaabState,
+    val conflicts: List<String> = emptyList(),
+    val orphanedEntries: List<String> = emptyList()
+) {
+    val allNotices: List<String> get() = conflicts + orphanedEntries
 }
 
 /**
@@ -70,9 +81,11 @@ class CloudSyncManager(context: Context) {
         val t = authToken
         if (t.isBlank()) return false
         val exp = authTokenExpiresAtMs
+        // Missing expiry (<= 0) MUST be treated as expired, never "never expires"!
+        if (exp <= 0L) return false
         val maxExp = authTokenMaxExpiresAtMs
         if (maxExp > 0L && nowMs >= maxExp) return false
-        return exp == 0L || nowMs < exp
+        return nowMs < exp
     }
 
     val isEnabled: Boolean
@@ -88,12 +101,29 @@ class CloudSyncManager(context: Context) {
     val loggedInUsername: String
         get() = authPrefs.getString("username", "").orEmpty()
 
-    /** Strictly driven by the server's explicit `isAdmin` field; never inferred from username. */
+    /**
+     * Strictly driven by the server's explicit `isAdmin` field and stored encrypted via
+     * AndroidKeyStore ([SecureCredentialStore]) rather than plain SharedPreferences.
+     */
     val isAdmin: Boolean
-        get() = authPrefs.getBoolean("is_admin", false)
+        get() {
+            val enc = SecureCredentialStore.getSecret(authPrefs, "is_admin_sec")
+            if (enc == "1" || enc == "0") return enc == "1"
+            // One-time seamless migration from legacy plain SharedPreferences boolean
+            if (authPrefs.contains("is_admin")) {
+                val legacy = authPrefs.getBoolean("is_admin", false)
+                SecureCredentialStore.putSecret(authPrefs, "is_admin_sec", if (legacy) "1" else "0")
+                authPrefs.edit().remove("is_admin").apply()
+                return legacy
+            }
+            return false
+        }
 
     @Volatile
     var onTokenExpired: (() -> Unit)? = null
+
+    @Volatile
+    var onSyncNotices: ((List<String>) -> Unit)? = null
 
     private fun applyAuthHeader(conn: HttpURLConnection) {
         val token = authToken
@@ -115,11 +145,13 @@ class CloudSyncManager(context: Context) {
 
     /**
      * Proactively refreshes the sliding Bearer token via POST /api/auth/refresh when nearing
-     * its 24h expiry, while respecting the server's hard maximum session lifetime.
+     * its 24h expiry, guarded by [sessionId] so a logout or new login while refresh is in flight
+     * can NEVER be overwritten by the stale refresh response.
      */
     private fun refreshTokenIfNeeded(nowMs: Long = System.currentTimeMillis()) {
         if (!isEnabled) return
         if (!shouldRefreshToken(nowMs, authTokenExpiresAtMs, authTokenMaxExpiresAtMs)) return
+        val capturedSessionGen = sessionId
         runCatching {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/auth/refresh").openConnection() as HttpURLConnection).apply {
@@ -133,16 +165,20 @@ class CloudSyncManager(context: Context) {
             conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val body = readResponseBody(conn)
+            if (!shouldCommitRefresh(capturedSessionGen, sessionId, isLoggedIn)) return
             if (code == 401) {
                 handleHttpUnauthorized()
                 return
             }
             if (code !in 200..299) return
             val refreshed = parseAuthSession(body, fallbackUsername = loggedInUsername, nowMs = nowMs)
-            if (refreshed.token.isBlank()) return
+            // Reject refresh responses with missing token or missing/expired expiry
+            if (refreshed.isExpired(nowMs)) return
+            if (!shouldCommitRefresh(capturedSessionGen, sessionId, isLoggedIn)) return
             persistSessionAtomically(
                 storeToken = { SecureCredentialStore.putSecret(authPrefs, "auth_token", refreshed.token) },
                 commitMetadata = {
+                    if (!shouldCommitRefresh(capturedSessionGen, sessionId, isLoggedIn)) return@persistSessionAtomically false
                     authPrefs.edit()
                         .putLong("auth_token_expires_at_ms", refreshed.expiresAtMs)
                         .apply {
@@ -158,7 +194,8 @@ class CloudSyncManager(context: Context) {
 
     suspend fun loginWithCredentials(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
             val cleanUser = username.trim()
-            if (cleanUser.isEmpty() || password.isEmpty()) {
+            val cleanPass = password.trim()
+            if (cleanUser.isEmpty() || cleanPass.isEmpty()) {
                 return@withContext Result.failure(IllegalArgumentException("Please enter both username and password."))
             }
             validateLoginUsername(isLoggedIn, loggedInUsername, cleanUser).getOrElse {
@@ -178,7 +215,7 @@ class CloudSyncManager(context: Context) {
             }
             val payload = JSONObject().apply {
                 put("username", cleanUser)
-                put("password", password)
+                put("password", cleanPass)
             }.toString()
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
 
@@ -189,20 +226,26 @@ class CloudSyncManager(context: Context) {
                 error(msg.ifBlank { "Invalid username or password." })
             }
             val session = parseAuthSession(body, fallbackUsername = cleanUser)
-            if (session.token.isBlank()) {
-                error("Server did not issue a session token. Please update the backend.")
+            if (session.isExpired()) {
+                error("Server did not issue a valid expiring session token. Please update the backend.")
             }
             val previousUsername = loggedInUsername
             val shouldReset = shouldResetSyncPositionOnLogin(previousUsername, session.username)
-            // Persist the encrypted token FIRST; if Keystore/storage fails, login/register MUST fail
-            // cleanly rather than succeeding without a token!
+            sessionId++
+            // Persist encrypted token & encrypted is_admin flag FIRST; if Keystore/storage fails,
+            // login MUST fail cleanly rather than succeeding without a token!
             persistSessionAtomically(
-                storeToken = { SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token) },
+                storeToken = {
+                    SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token).getOrElse {
+                        return@persistSessionAtomically Result.failure(it)
+                    }
+                    SecureCredentialStore.putSecret(authPrefs, "is_admin_sec", if (session.isAdmin) "1" else "0")
+                },
                 commitMetadata = {
                     authPrefs.edit()
                         .putBoolean("is_logged_in", true)
                         .putString("username", session.username)
-                        .putBoolean("is_admin", session.isAdmin)
+                        .remove("is_admin")
                         .putLong("auth_token_expires_at_ms", session.expiresAtMs)
                         .putLong("auth_token_max_expires_at_ms", session.maxExpiresAtMs)
                         .commit()
@@ -219,10 +262,12 @@ class CloudSyncManager(context: Context) {
     }
 
     fun logout() {
+        sessionId++
         SecureCredentialStore.removeSecret(authPrefs, "auth_token")
+        SecureCredentialStore.removeSecret(authPrefs, "is_admin_sec")
         authPrefs.edit()
             .putBoolean("is_logged_in", false)
-            .putBoolean("is_admin", false)
+            .remove("is_admin")
             .remove("username")
             .remove("auth_token_expires_at_ms")
             .remove("auth_token_max_expires_at_ms")
@@ -252,8 +297,10 @@ class CloudSyncManager(context: Context) {
         if (userChanged && cleanNewUser.length < 3) {
             return@withContext Result.failure(IllegalArgumentException("نیا یوزر نیم کم از کم 3 حروف کا ہونا چاہیے"))
         }
-        if (passChanged && cleanNewPass.length < 4) {
-            return@withContext Result.failure(IllegalArgumentException("نیا پاس ورڈ کم از کم 4 ہندسوں/حروف کا ہونا چاہیے"))
+        if (passChanged && cleanNewPass.length < MIN_NEW_PASSWORD_LENGTH) {
+            return@withContext Result.failure(
+                IllegalArgumentException("نیا پاس ورڈ کم از کم $MIN_NEW_PASSWORD_LENGTH حروف/ہندسوں کا ہونا چاہیے (حروف اور ہندسے دونوں استعمال کر سکتے ہیں)")
+            )
         }
         runCatching {
             val base = normalizeBaseUrl(serverUrl)
@@ -401,8 +448,8 @@ class CloudSyncManager(context: Context) {
         if (cleanNewUser.isEmpty() && cleanNewPass.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Enter a new username or password."))
         }
-        if (cleanNewPass.isNotEmpty() && cleanNewPass.length < 4) {
-            return@withContext Result.failure(IllegalArgumentException("Password must be at least 4 characters."))
+        if (cleanNewPass.isNotEmpty() && cleanNewPass.length < MIN_NEW_PASSWORD_LENGTH) {
+            return@withContext Result.failure(IllegalArgumentException("Password must be at least $MIN_NEW_PASSWORD_LENGTH characters."))
         }
         runCatching {
             val base = normalizeBaseUrl(serverUrl)
@@ -458,11 +505,12 @@ class CloudSyncManager(context: Context) {
 
     suspend fun registerWithCredentials(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanUser = username.trim()
+        val cleanPass = password.trim()
         if (cleanUser.length < 3) {
             return@withContext Result.failure(IllegalArgumentException("Username must be at least 3 characters."))
         }
-        if (password.length < 4) {
-            return@withContext Result.failure(IllegalArgumentException("Password must be at least 4 characters."))
+        if (cleanPass.length < MIN_NEW_PASSWORD_LENGTH) {
+            return@withContext Result.failure(IllegalArgumentException("Password must be at least $MIN_NEW_PASSWORD_LENGTH characters."))
         }
         if (serverUrl.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("Server URL is not configured."))
@@ -478,7 +526,7 @@ class CloudSyncManager(context: Context) {
             }
             val payload = JSONObject().apply {
                 put("username", cleanUser)
-                put("password", password)
+                put("password", cleanPass)
             }.toString()
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
 
@@ -489,20 +537,26 @@ class CloudSyncManager(context: Context) {
                 error(msg.ifBlank { "Could not create account." })
             }
             val session = parseAuthSession(body, fallbackUsername = cleanUser)
-            if (session.token.isBlank()) {
-                error("Server did not issue a session token. Please update the backend.")
+            if (session.isExpired()) {
+                error("Server did not issue a valid expiring session token. Please update the backend.")
             }
             val previousUsername = loggedInUsername
             val shouldReset = shouldResetSyncPositionOnLogin(previousUsername, session.username)
-            // Persist the encrypted token FIRST; if Keystore/storage fails, login/register MUST fail
-            // cleanly rather than succeeding without a token!
+            sessionId++
+            // Persist the encrypted token & encrypted is_admin flag FIRST; if Keystore/storage fails,
+            // register MUST fail cleanly rather than succeeding without a token!
             persistSessionAtomically(
-                storeToken = { SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token) },
+                storeToken = {
+                    SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token).getOrElse {
+                        return@persistSessionAtomically Result.failure(it)
+                    }
+                    SecureCredentialStore.putSecret(authPrefs, "is_admin_sec", if (session.isAdmin) "1" else "0")
+                },
                 commitMetadata = {
                     authPrefs.edit()
                         .putBoolean("is_logged_in", true)
                         .putString("username", session.username)
-                        .putBoolean("is_admin", session.isAdmin)
+                        .remove("is_admin")
                         .putLong("auth_token_expires_at_ms", session.expiresAtMs)
                         .putLong("auth_token_max_expires_at_ms", session.maxExpiresAtMs)
                         .commit()
@@ -647,7 +701,7 @@ class CloudSyncManager(context: Context) {
                         markSynced(repository, pull.state, pull.revision, snap.version, session)
                         return PassResult.Done(pull.revision)
                     }
-                    val merged = mergeStates(
+                    val mergeReport = mergeStatesWithReport(
                         server = pull.state,
                         local = currentLocal,
                         base = base,
@@ -655,6 +709,8 @@ class CloudSyncManager(context: Context) {
                         baseState = baseState,
                         preferServerOnUnbasedConflict = !dirty
                     )
+                    val merged = mergeReport.mergedState
+                    if (mergeReport.allNotices.isNotEmpty()) onSyncNotices?.invoke(mergeReport.allNotices)
                     if (sessionChanged()) return PassResult.Done(lastRevision, reachedServer = false)
                     if (!repository.applyRemote(snap.version, merged)) return PassResult.Retry
                     when (val push = executePush(merged, pull.revision)) {
@@ -675,6 +731,10 @@ class CloudSyncManager(context: Context) {
                             if (failOnError) error(push.message)
                             return PassResult.Done(lastRevision, reachedServer = false)
                         }
+                        is PushOutcome.GzipRejected -> {
+                            if (failOnError) error("HTTP ${push.code}")
+                            return PassResult.Done(lastRevision, reachedServer = false)
+                        }
                     }
                 }
                 PullOutcome.Empty -> {
@@ -687,6 +747,7 @@ class CloudSyncManager(context: Context) {
                                 return PassResult.Done(push.revision)
                             }
                             is PushOutcome.Error -> if (failOnError) error(push.message)
+                            is PushOutcome.GzipRejected -> if (failOnError) error("HTTP ${push.code}")
                             is PushOutcome.Conflict -> {
                                 // Do NOT save push.serverRevision — its state hasn't been pulled/merged/applied yet!
                                 lastRevision = resolveRevisionAfterConflict(
@@ -719,13 +780,15 @@ class CloudSyncManager(context: Context) {
                 is PushOutcome.Conflict -> {
                     val serverState = push.serverState
                     if (serverState != null) {
-                        val merged = mergeStates(
+                        val mergeReport = mergeStatesWithReport(
                             server = serverState,
                             local = currentLocal,
                             base = base,
                             baseCashValues = baseCashValues,
                             baseState = baseState
                         )
+                        val merged = mergeReport.mergedState
+                        if (mergeReport.allNotices.isNotEmpty()) onSyncNotices?.invoke(mergeReport.allNotices)
                         if (sessionChanged()) return PassResult.Done(lastRevision, reachedServer = false)
                         if (!repository.applyRemote(snap.version, merged)) return PassResult.Retry
                         // serverState at push.serverRevision IS now merged and applied locally
@@ -741,6 +804,10 @@ class CloudSyncManager(context: Context) {
                             }
                             is PushOutcome.Error -> {
                                 if (failOnError) error(retry.message)
+                                return PassResult.Done(lastRevision, reachedServer = false)
+                            }
+                            is PushOutcome.GzipRejected -> {
+                                if (failOnError) error("HTTP ${retry.code}")
                                 return PassResult.Done(lastRevision, reachedServer = false)
                             }
                             is PushOutcome.Conflict -> {
@@ -761,6 +828,10 @@ class CloudSyncManager(context: Context) {
                 }
                 is PushOutcome.Error -> {
                     if (failOnError) error(push.message)
+                    return PassResult.Done(lastRevision, reachedServer = false)
+                }
+                is PushOutcome.GzipRejected -> {
+                    if (failOnError) error("HTTP ${push.code}")
                     return PassResult.Done(lastRevision, reachedServer = false)
                 }
             }
@@ -798,6 +869,7 @@ class CloudSyncManager(context: Context) {
                                 return PassResult.Done(push.serverRevision)
                             }
                             is PushOutcome.Error -> error(push.message)
+                            is PushOutcome.GzipRejected -> error("HTTP ${push.code}")
                         }
                     }
                     return PassResult.Done(lastRevision)
@@ -812,6 +884,7 @@ class CloudSyncManager(context: Context) {
                                 return PassResult.Done(push.revision)
                             }
                             is PushOutcome.Error -> if (failOnError) error(push.message)
+                            is PushOutcome.GzipRejected -> if (failOnError) error("HTTP ${push.code}")
                             is PushOutcome.Conflict -> {
                                 lastRevision = resolveRevisionAfterConflict(
                                     currentRevision = lastRevision,
@@ -900,7 +973,18 @@ class CloudSyncManager(context: Context) {
             s.journalEntries.isNotEmpty() ||
             s.cashCounts.isNotEmpty() ||
             s.khataAccounts.isNotEmpty() ||
-            s.khataEntries.isNotEmpty()
+            s.khataEntries.isNotEmpty() ||
+            hasCustomSettings(s.settings)
+
+    private fun hasCustomSettings(settings: AppSettings): Boolean =
+        settings.title.trim().let { it.isNotEmpty() && it != "Hisaab Register" } ||
+            settings.lockedDates.isNotEmpty() ||
+            settings.auditRate.isNotBlank() ||
+            (settings.auditFee.isNotBlank() && settings.auditFee != "10")
+
+    private var gzipDisabled: Boolean
+        get() = prefs.getBoolean("gzip_disabled", false)
+        set(value) = prefs.edit().putBoolean("gzip_disabled", value).apply()
 
     private sealed class PullOutcome {
         data class Loaded(val revision: Long, val state: HisaabState) : PullOutcome()
@@ -911,6 +995,7 @@ class CloudSyncManager(context: Context) {
     private sealed class PushOutcome {
         data class Saved(val revision: Long) : PushOutcome()
         data class Conflict(val serverRevision: Long, val serverState: HisaabState?) : PushOutcome()
+        data class GzipRejected(val code: Int) : PushOutcome()
         data class Error(val message: String) : PushOutcome()
     }
 
@@ -944,6 +1029,31 @@ class CloudSyncManager(context: Context) {
     }
 
     private fun executePush(state: HisaabState, expectedRevision: Long): PushOutcome {
+        val stateJson = JSONObject(BackupManager.exportToDesktopV4Json(state, UrduUtils.todayIso()))
+        val payloadBytes = JSONObject().apply {
+            put("revision", expectedRevision)
+            put("force", false)
+            put("state", stateJson)
+        }.toString().toByteArray(Charsets.UTF_8)
+        val wantGzip = !gzipDisabled && payloadBytes.size >= GZIP_THRESHOLD_BYTES
+        val firstAttempt = executePushOnce(state.settings, payloadBytes, expectedRevision, useGzip = wantGzip)
+        if (wantGzip && firstAttempt is PushOutcome.GzipRejected) {
+            gzipDisabled = true
+            return executePushOnce(state.settings, payloadBytes, expectedRevision, useGzip = false)
+        }
+        return if (firstAttempt is PushOutcome.GzipRejected) {
+            PushOutcome.Error("HTTP ${firstAttempt.code}")
+        } else {
+            firstAttempt
+        }
+    }
+
+    private fun executePushOnce(
+        settings: AppSettings,
+        payloadBytes: ByteArray,
+        expectedRevision: Long,
+        useGzip: Boolean
+    ): PushOutcome {
         return runCatching {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/save").openConnection() as HttpURLConnection).apply {
@@ -952,21 +1062,10 @@ class CloudSyncManager(context: Context) {
                 readTimeout = 15000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                if (useGzip) setRequestProperty("Content-Encoding", "gzip")
                 applyAuthHeader(this)
             }
-            val stateJson = JSONObject(BackupManager.exportToDesktopV4Json(state, UrduUtils.todayIso()))
-            val payloadBytes = JSONObject().apply {
-                put("revision", expectedRevision)
-                put("force", false)
-                put("state", stateJson)
-            }.toString().toByteArray(Charsets.UTF_8)
-            val useGzip = payloadBytes.size >= GZIP_THRESHOLD_BYTES
-            val wireBytes = if (useGzip) {
-                conn.setRequestProperty("Content-Encoding", "gzip")
-                gzipPayload(payloadBytes)
-            } else {
-                payloadBytes
-            }
+            val wireBytes = if (useGzip) gzipPayload(payloadBytes) else payloadBytes
             conn.outputStream.use { it.write(wireBytes) }
 
             val code = conn.responseCode
@@ -975,12 +1074,15 @@ class CloudSyncManager(context: Context) {
                 handleHttpUnauthorized()
                 return PushOutcome.Error("Session expired. Please sign in again.")
             }
+            if (useGzip && shouldFallbackFromGzip(code)) {
+                return PushOutcome.GzipRejected(code)
+            }
             if (code == 409) {
                 val root = JSONObject(body)
                 val serverRev = root.optLong("serverRevision", 0L)
                 val serverStateObj = root.optJSONObject("serverState")
                 val parsedServer = serverStateObj?.let {
-                    runCatching { BackupManager.parseDesktopV4Json(it.toString(), state.settings).first }.getOrNull()
+                    runCatching { BackupManager.parseDesktopV4Json(it.toString(), settings).first }.getOrNull()
                 }
                 return PushOutcome.Conflict(serverRevision = serverRev, serverState = parsedServer)
             }
@@ -1083,6 +1185,18 @@ class CloudSyncManager(context: Context) {
 
         internal const val TOKEN_REFRESH_WINDOW_MS = 4L * 60L * 60L * 1000L // refresh within 4h of expiry
         internal const val GZIP_THRESHOLD_BYTES = 8 * 1024 // compress /api/save payloads >= 8 KB
+        internal const val MIN_NEW_PASSWORD_LENGTH = 6
+
+        /** True when a gzipped push receives a rejection status and should retry with plain JSON. */
+        internal fun shouldFallbackFromGzip(httpCode: Int): Boolean =
+            httpCode == 400 || httpCode == 415 || httpCode == 501
+
+        /** Guards token refresh against logout or account switch races while refresh is in flight. */
+        internal fun shouldCommitRefresh(
+            capturedSessionGen: Long,
+            currentSessionGen: Long,
+            isStillLoggedIn: Boolean
+        ): Boolean = isStillLoggedIn && capturedSessionGen == currentSessionGen
 
         /** True when token is nearing sliding expiry but still within hard max lifetime. */
         internal fun shouldRefreshToken(
@@ -1157,7 +1271,30 @@ class CloudSyncManager(context: Context) {
             baseCashValues: Map<String, String> = emptyMap(),
             baseState: HisaabState? = null,
             preferServerOnUnbasedConflict: Boolean = false
-        ): HisaabState {
+        ): HisaabState = mergeStatesWithReport(
+            server = server,
+            local = local,
+            base = base,
+            baseCashValues = baseCashValues,
+            baseState = baseState,
+            preferServerOnUnbasedConflict = preferServerOnUnbasedConflict
+        ).mergedState
+
+        /**
+         * Full 3-way merge that NEVER silently drops orphaned entries and produces a visible
+         * [SyncMergeReport] listing any edit conflicts or orphaned records moved to recovery views.
+         */
+        internal fun mergeStatesWithReport(
+            server: HisaabState,
+            local: HisaabState,
+            base: Map<String, Set<String>>,
+            baseCashValues: Map<String, String> = emptyMap(),
+            baseState: HisaabState? = null,
+            preferServerOnUnbasedConflict: Boolean = false
+        ): SyncMergeReport {
+            val conflicts = mutableListOf<String>()
+            val orphans = mutableListOf<String>()
+
             val basePartyIds = base[PARTIES].orEmpty() + baseState?.parties.orEmpty().map { it.name }
             val basePartiesByKey = baseState?.parties.orEmpty().associateBy { it.name }
             val mergedParties = mergeByKey3Way(
@@ -1167,7 +1304,8 @@ class CloudSyncManager(context: Context) {
                 baseByKey = basePartiesByKey,
                 key = { it.name },
                 canonical = { it.copy(position = 0) },
-                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict
+                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict,
+                onConflict = { k -> conflicts.add("پارٹی «$k» دو ڈیوائسز پر بیک وقت تبدیل ہوئی — مقامی تبدیلی رکھی گئی") }
             ).mapIndexed { idx, p -> p.copy(position = idx) }
 
             val baseRegIds = base[REGISTER].orEmpty() + baseState?.registerEntries.orEmpty().map { it.id }
@@ -1179,8 +1317,15 @@ class CloudSyncManager(context: Context) {
                 baseByKey = baseRegByKey,
                 key = { it.id },
                 canonical = { it.copy(position = 0) },
-                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict
+                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict,
+                onConflict = { k -> conflicts.add("رجسٹر اندراج ($k) دو ڈیوائسز پر تبدیل ہوا — مقامی ورژن رکھا گیا") }
             ).mapIndexed { idx, r -> r.copy(position = idx) }
+
+            val mergedPartyNames = mergedParties.map { it.name }.toSet()
+            val orphanRegCount = mergedReg.count { it.branch.isNotBlank() && it.branch !in mergedPartyNames }
+            if (orphanRegCount > 0) {
+                orphans.add("پارٹی تبدیل/حذف ہونے کی وجہ سے $orphanRegCount رجسٹر اندراجات «بغیر پارٹی» سیکشن میں محفوظ ہیں")
+            }
 
             val baseJournalIds = base[JOURNAL].orEmpty() + baseState?.journalEntries.orEmpty().map { it.id }
             val baseJournalByKey = baseState?.journalEntries.orEmpty().associateBy { it.id }
@@ -1191,7 +1336,8 @@ class CloudSyncManager(context: Context) {
                 baseByKey = baseJournalByKey,
                 key = { it.id },
                 canonical = { it.copy(position = 0) },
-                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict
+                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict,
+                onConflict = { k -> conflicts.add("روزنامچہ اندراج ($k) دو ڈیوائسز پر تبدیل ہوا — مقامی ورژن رکھا گیا") }
             ).mapIndexed { idx, j -> j.copy(position = idx) }
 
             val effectiveBaseCash = LinkedHashMap<String, String>().apply {
@@ -1218,7 +1364,12 @@ class CloudSyncManager(context: Context) {
                             baseNorm != null && locNorm == baseNorm && srvNorm != baseNorm -> srvAmt
                             baseNorm != null && srvNorm == baseNorm && locNorm != baseNorm -> locAmt
                             baseNorm == null && preferServerOnUnbasedConflict -> srvAmt
-                            else -> locAmt
+                            else -> {
+                                if (baseNorm != null) {
+                                    conflicts.add("تاریخ $d کا کیش کاؤنٹ دو ڈیوائسز پر تبدیل ہوا — مقامی رقم رکھی گئی")
+                                }
+                                locAmt
+                            }
                         }
                     }
                     srvAmt != null -> if (d !in baseCash) srvAmt else null
@@ -1240,7 +1391,8 @@ class CloudSyncManager(context: Context) {
                 baseByKey = baseAccountsByKey,
                 key = { it.id },
                 canonical = { it.copy(position = 0) },
-                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict
+                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict,
+                onConflict = { k -> conflicts.add("کھاتہ اکاؤنٹ ($k) دو ڈیوائسز پر تبدیل ہوا — مقامی ورژن رکھا گیا") }
             )
             val khataMap = LinkedHashMap<String, KhataAccount>()
             val codeOwners = HashMap<String, String>()
@@ -1251,22 +1403,53 @@ class CloudSyncManager(context: Context) {
                 khataMap[acc.id] = acc.copy(code = safeCode)
                 codeOwners[safeCode] = acc.id
             }
-            val validKhataIds = khataMap.keys
-            val mergedKhatas = khataMap.values.mapIndexed { idx, k -> k.copy(position = idx) }
 
             val baseKhataEntryIds = base[KHATA_ENTRIES].orEmpty() + baseState?.khataEntries.orEmpty().map { it.id }
             val baseKhataEntriesByKey = baseState?.khataEntries.orEmpty().associateBy { it.id }
-            val mergedKhataEntries = mergeByKey3Way(
+            val rawMergedKhataEntries = mergeByKey3Way(
                 server = server.khataEntries,
                 local = local.khataEntries,
                 baseIds = baseKhataEntryIds,
                 baseByKey = baseKhataEntriesByKey,
                 key = { it.id },
                 canonical = { it.copy(position = 0) },
-                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict
+                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict,
+                onConflict = { k -> conflicts.add("کھاتہ اندراج ($k) دو ڈیوائسز پر تبدیل ہوا — مقامی ورژن رکھا گیا") }
             )
-                .filter { it.khataId in validKhataIds }
-                .mapIndexed { idx, e -> e.copy(position = idx) }
+
+            // NEVER silently drop orphaned Khata entries whose parent account was deleted on another device!
+            val orphanEntries = rawMergedKhataEntries.filter { it.khataId !in khataMap.keys }
+            if (orphanEntries.isNotEmpty()) {
+                if (ORPHAN_KHATA_ID !in khataMap) {
+                    val safeOrphanCode = if ("ORPHAN-001" !in codeOwners) "ORPHAN-001" else UrduUtils.nextKhataCode(codeOwners.keys.toList())
+                    khataMap[ORPHAN_KHATA_ID] = KhataAccount(
+                        id = ORPHAN_KHATA_ID,
+                        position = khataMap.size,
+                        code = safeOrphanCode,
+                        name = "بغیر کھاتہ (سنک ریکوری)",
+                        currency = "pkr"
+                    )
+                    codeOwners[safeOrphanCode] = ORPHAN_KHATA_ID
+                }
+                orphans.add("دوسری ڈیوائس پر کھاتہ حذف ہونے کی وجہ سے ${orphanEntries.size} اندراجات «بغیر کھاتہ (سنک ریکوری)» میں محفوظ کر دیے گئے")
+            }
+            val mergedKhatas = khataMap.values.mapIndexed { idx, k -> k.copy(position = idx) }
+            val mergedKhataEntries = rawMergedKhataEntries.mapIndexed { idx, e ->
+                val targetKhataId = if (e.khataId in khataMap.keys) e.khataId else ORPHAN_KHATA_ID
+                e.copy(khataId = targetKhataId, position = idx)
+            }
+
+            // Sync recycle-bin items across devices (union by id, newest deletedAtMs wins)
+            val mergedKhataTrash = (server.khataTrash + local.khataTrash)
+                .groupBy { it.id }
+                .values
+                .map { group -> group.maxBy { it.deletedAtMs } }
+                .sortedByDescending { it.deletedAtMs }
+            val mergedKhataAccountTrash = (server.khataAccountTrash + local.khataAccountTrash)
+                .groupBy { it.id }
+                .values
+                .map { group -> group.maxBy { it.deletedAtMs } }
+                .sortedByDescending { it.deletedAtMs }
 
             // 3-way merge for settings (title, auditRate, auditFee) & lockedDates
             val baseSettings = baseState?.settings
@@ -1299,8 +1482,8 @@ class CloudSyncManager(context: Context) {
                     val inLocal = d in local.settings.lockedDates
                     when {
                         inServer && inLocal -> add(d)
-                        inServer -> if (d !in baseLocked) add(d) // unlocked locally if present in base
-                        inLocal -> if (d !in baseLocked) add(d)  // unlocked on server if present in base
+                        inServer -> if (d !in baseLocked) add(d)
+                        inLocal -> if (d !in baseLocked) add(d)
                     }
                 }
             }
@@ -1312,14 +1495,20 @@ class CloudSyncManager(context: Context) {
                 lockedDates = mergedLockedDates
             )
 
-            return HisaabState(
-                settings = mergedSettings,
-                parties = mergedParties,
-                registerEntries = mergedReg,
-                journalEntries = mergedJournal,
-                cashCounts = mergedCash,
-                khataAccounts = mergedKhatas,
-                khataEntries = mergedKhataEntries
+            return SyncMergeReport(
+                mergedState = HisaabState(
+                    settings = mergedSettings,
+                    parties = mergedParties,
+                    registerEntries = mergedReg,
+                    journalEntries = mergedJournal,
+                    cashCounts = mergedCash,
+                    khataAccounts = mergedKhatas,
+                    khataEntries = mergedKhataEntries,
+                    khataTrash = mergedKhataTrash,
+                    khataAccountTrash = mergedKhataAccountTrash
+                ),
+                conflicts = conflicts,
+                orphanedEntries = orphans
             )
         }
 
@@ -1345,7 +1534,8 @@ class CloudSyncManager(context: Context) {
             baseByKey: Map<String, T>,
             key: (T) -> String,
             canonical: (T) -> T,
-            preferServerOnUnbasedConflict: Boolean
+            preferServerOnUnbasedConflict: Boolean,
+            onConflict: ((String) -> Unit)? = null
         ): List<T> {
             val serverByKey = server.associateBy(key)
             val localByKey = local.associateBy(key)
@@ -1368,7 +1558,10 @@ class CloudSyncManager(context: Context) {
                             baseCanon != null && locCanon == baseCanon && srvCanon != baseCanon -> srv
                             baseCanon != null && srvCanon == baseCanon && locCanon != baseCanon -> loc
                             baseCanon == null && preferServerOnUnbasedConflict -> srv
-                            else -> loc
+                            else -> {
+                                if (baseCanon != null) onConflict?.invoke(k)
+                                loc
+                            }
                         }
                     }
                     srv != null -> if (k !in baseIds) srv else null

@@ -64,7 +64,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -125,6 +127,8 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
     val needsReLogin by viewModel.needsReLogin.collectAsState()
     val offlineReadOnlyMode by viewModel.offlineReadOnlyMode.collectAsState()
+    val isAppLocked by viewModel.isAppLocked.collectAsState()
+    val syncConflicts by viewModel.syncConflicts.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
     val loggedInUsername by viewModel.loggedInUsername.collectAsState()
     val isLoggingIn by viewModel.isLoggingIn.collectAsState()
@@ -166,6 +170,31 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                 onLogin = { u, p -> viewModel.login(u, p) }
             )
             return@HisaabTheme
+        }
+        if (isLoggedIn && isAppLocked) {
+            AppLockPinScreen(
+                username = loggedInUsername,
+                onVerify = { pin -> viewModel.verifyAppLockPin(pin) }
+            )
+            return@HisaabTheme
+        }
+        if (syncConflicts.isNotEmpty()) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { viewModel.dismissSyncConflicts() },
+                title = { Text(tr("سنک اطلاعات و تنازعات", "Sync Conflict / Recovery Notices"), fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        syncConflicts.forEach { notice ->
+                            Text("• $notice", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(onClick = { viewModel.dismissSyncConflicts() }) {
+                        Text(tr("ٹھیک ہے", "OK"))
+                    }
+                }
+            )
         }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -540,5 +569,65 @@ private fun NavTab3DItem(
             color = labelColor,
             maxLines = 1
         )
+    }
+}
+
+@Composable
+private fun AppLockPinScreen(
+    username: String,
+    onVerify: (String) -> Boolean
+) {
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val wrongPinMsg = tr("غلط پن — دوبارہ کوشش کریں", "Incorrect PIN — please try again")
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Card(
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = tr("ایپ لاک", "App Locked"),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (username.isNotBlank()) {
+                        Text(
+                            text = username,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    androidx.compose.material3.OutlinedTextField(
+                        value = pin,
+                        onValueChange = { pin = it; error = null },
+                        label = { Text(tr("ایپ لاک پن درج کریں", "Enter App Lock PIN")) },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (error != null) {
+                        Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            if (!onVerify(pin)) {
+                                error = wrongPinMsg
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(tr("ان لاک کریں", "Unlock"), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }

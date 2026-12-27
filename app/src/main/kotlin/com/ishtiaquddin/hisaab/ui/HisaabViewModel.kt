@@ -22,6 +22,8 @@ import com.ishtiaquddin.hisaab.data.JournalEntry
 import com.ishtiaquddin.hisaab.data.KhataAccount
 import com.ishtiaquddin.hisaab.data.KhataEntry
 import com.ishtiaquddin.hisaab.data.RegisterEntry
+import com.ishtiaquddin.hisaab.data.SecureCredentialStore
+import com.ishtiaquddin.hisaab.data.UNASSIGNED_PARTY_KEY
 import com.ishtiaquddin.hisaab.util.UrduUtils
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -310,6 +312,55 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _loginError = MutableStateFlow<String?>(null)
     val loginError: StateFlow<String?> = _loginError.asStateFlow()
 
+    private val _syncConflicts = MutableStateFlow<List<String>>(emptyList())
+    val syncConflicts: StateFlow<List<String>> = _syncConflicts.asStateFlow()
+
+    fun dismissSyncConflicts() {
+        _syncConflicts.value = emptyList()
+    }
+
+    // --- App Lock (PIN stored encrypted via AndroidKeyStore) ---
+    private val appLockPrefs = application.getSharedPreferences("hisaab_app_lock", android.content.Context.MODE_PRIVATE)
+    private val _appLockEnabled = MutableStateFlow(appLockPrefs.getBoolean("enabled", false))
+    val appLockEnabled: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
+
+    private val _isAppLocked = MutableStateFlow(
+        cloudSync.isLoggedIn && appLockPrefs.getBoolean("enabled", false) &&
+            SecureCredentialStore.getSecret(appLockPrefs, "pin_sec").isNotBlank()
+    )
+    val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
+
+    fun setAppLockPin(pin: String): Result<Unit> {
+        val clean = UrduUtils.normalizeDigits(pin).trim()
+        if (clean.length < 4 || clean.length > 8 || !clean.all { it.isDigit() }) {
+            return Result.failure(IllegalArgumentException(msg("ایپ لاک پن 4 سے 8 ہندسوں کا ہونا چاہیے", "App Lock PIN must be 4 to 8 digits")))
+        }
+        return SecureCredentialStore.putSecret(appLockPrefs, "pin_sec", clean).map {
+            appLockPrefs.edit().putBoolean("enabled", true).apply()
+            _appLockEnabled.value = true
+            _isAppLocked.value = false
+            showMessage(msg("✓ ایپ لاک پن فعال ہو گیا", "✓ App Lock PIN enabled"))
+        }
+    }
+
+    fun disableAppLock() {
+        SecureCredentialStore.removeSecret(appLockPrefs, "pin_sec")
+        appLockPrefs.edit().putBoolean("enabled", false).apply()
+        _appLockEnabled.value = false
+        _isAppLocked.value = false
+        showMessage(msg("ایپ لاک بند کر دیا گیا", "App Lock disabled"))
+    }
+
+    fun verifyAppLockPin(input: String): Boolean {
+        val saved = SecureCredentialStore.getSecret(appLockPrefs, "pin_sec")
+        val clean = UrduUtils.normalizeDigits(input).trim()
+        if (saved.isNotBlank() && clean == saved) {
+            _isAppLocked.value = false
+            return true
+        }
+        return false
+    }
+
     // --- Google Drive Backup State ---
     private val _driveAccount = MutableStateFlow(driveBackup.getSignedInAccount())
     val driveAccount: StateFlow<DriveAccountInfo?> = _driveAccount.asStateFlow()
@@ -349,6 +400,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         cloudSync.onTokenExpired = {
             if (_isLoggedIn.value) {
                 _needsReLogin.value = true
+            }
+        }
+        cloudSync.onSyncNotices = { notices ->
+            if (notices.isNotEmpty()) {
+                _syncConflicts.value = notices
             }
         }
         launchSafely {
@@ -823,12 +879,22 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     // --- Register helpers ---
 
     fun filteredRegisterEntries(s: HisaabState, f: UiFilters): List<RegisterEntry> {
-        val activeParty = f.selectedParty?.takeIf { name -> s.parties.any { it.name == name } }
-            ?: s.parties.firstOrNull()?.name
-            ?: return emptyList()
+        val knownParties = s.parties.map { it.name }.toSet()
+        val hasUnassigned = s.registerEntries.any { it.branch.isBlank() || it.branch !in knownParties }
+        val activeParty = when {
+            f.selectedParty == UNASSIGNED_PARTY_KEY && hasUnassigned -> UNASSIGNED_PARTY_KEY
+            f.selectedParty != null && f.selectedParty in knownParties -> f.selectedParty
+            s.parties.isNotEmpty() -> s.parties.first().name
+            hasUnassigned -> UNASSIGNED_PARTY_KEY
+            else -> return emptyList()
+        }
         val q = f.registerSearch.trim().lowercase()
         return s.registerEntries.filter { r ->
-            val partyOk = r.branch == activeParty
+            val partyOk = if (activeParty == UNASSIGNED_PARTY_KEY) {
+                r.branch.isBlank() || r.branch !in knownParties
+            } else {
+                r.branch == activeParty
+            }
             val dateOk = when (f.dateFilterMode) {
                 DateFilterMode.ALL -> true
                 DateFilterMode.DAY -> r.entryDate == f.registerDate
@@ -845,6 +911,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun activeCurrencyCode(s: HisaabState, selectedParty: String?): String {
+        if (selectedParty == UNASSIGNED_PARTY_KEY) return "pkr"
         val activeParty = selectedParty?.takeIf { name -> s.parties.any { it.name == name } }
             ?: s.parties.firstOrNull()?.name
             ?: return "pkr"
@@ -852,10 +919,15 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun computeDailySummary(s: HisaabState, selectedParty: String?): List<DailySummaryRow> {
-        val activeParty = selectedParty?.takeIf { name -> s.parties.any { it.name == name } }
-            ?: s.parties.firstOrNull()?.name
-            ?: return emptyList()
-        val list = s.registerEntries.filter { it.branch == activeParty }
+        val knownParties = s.parties.map { it.name }.toSet()
+        val list = if (selectedParty == UNASSIGNED_PARTY_KEY) {
+            s.registerEntries.filter { it.branch.isBlank() || it.branch !in knownParties }
+        } else {
+            val activeParty = selectedParty?.takeIf { it in knownParties }
+                ?: s.parties.firstOrNull()?.name
+                ?: return emptyList()
+            s.registerEntries.filter { it.branch == activeParty }
+        }
         return list.groupBy { it.entryDate }
             .entries
             .sortedByDescending { it.key }
@@ -994,8 +1066,13 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val idx = list.indexOfFirst { it.id == id }
         if (idx >= 0) pendingJournalUndos[id] = idx to list[idx]
         launchSafely {
-            repository.deleteJournalEntry(id)
-            scheduleAutoPush()
+            repository.deleteJournalEntry(id).fold(
+                onSuccess = { scheduleAutoPush() },
+                onFailure = {
+                    pendingJournalUndos.remove(id)
+                    showMessage(it.message ?: "خرابی")
+                }
+            )
         }
     }
 
@@ -1016,8 +1093,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setCashCount(isoDate: String, amount: String) {
         if (!guardWritable()) return
-        // Validate strict financial format before scheduling persistence or cloud sync
-        val validation = UrduUtils.validateAndNormalizeAmount(amount, fieldLabelUr = "نقدی رقم", allowNegative = true)
+        // Validate strict financial format before scheduling persistence or cloud sync (non-negative!)
+        val validation = UrduUtils.validateAndNormalizeAmount(amount, fieldLabelUr = "نقدی رقم", allowNegative = false)
         if (validation.isFailure) {
             showMessage(validation.exceptionOrNull()?.message ?: "غلط نقدی رقم")
             return
@@ -1192,9 +1269,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun updateAuditParams(rate: String, fee: String) {
         if (!guardWritable()) return
         launchSafely {
-            repository.updateAuditParams(rate, fee).onFailure {
-                showMessage(it.message ?: "غلط آڈٹ رقم")
-            }
+            repository.updateAuditParams(rate, fee).fold(
+                onSuccess = { scheduleAutoPush() },
+                onFailure = { showMessage(it.message ?: "غلط آڈٹ رقم") }
+            )
         }
     }
 
@@ -1215,19 +1293,25 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun importBackupJson(uri: Uri) {
         if (!guardWritable()) return
         launchSafely("فائل پڑھنے میں خرابی") {
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "local-backup.json"
             val raw = withContext(Dispatchers.IO) {
                 getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     ?: error("فائل نہیں کھل سکی")
             }
-            prepareRestoreFromJson(raw)
+            prepareRestoreFromJson(raw, sourceFileName = fileName, sourceUsername = "")
         }
     }
 
-    fun prepareRestoreFromJson(rawJson: String) {
+    fun prepareRestoreFromJson(rawJson: String, sourceFileName: String = "", sourceUsername: String = "") {
         if (!guardWritable()) return
         launchSafely("بیک اَپ فائل درست نہیں") {
             val (newState, preview) = withContext(Dispatchers.IO) {
-                BackupManager.parseDesktopV4Json(rawJson, state.value.settings)
+                BackupManager.parseDesktopV4Json(
+                    rawJson = rawJson,
+                    currentSettings = state.value.settings,
+                    sourceFileName = sourceFileName,
+                    sourceUsername = sourceUsername
+                )
             }
             _pendingRestore.value = newState to preview
         }
@@ -1242,8 +1326,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val target = _pendingRestore.value?.first ?: return
         _pendingRestore.value = null
         launchSafely {
-            val hasTrashInBackup = target.khataTrash.isNotEmpty() || target.khataAccountTrash.isNotEmpty()
-            repository.restoreState(target, replaceTrash = hasTrashInBackup)
+            // Always replace trash to match the backup (if backup has empty trash, local trash is cleared!)
+            repository.restoreState(target, replaceTrash = true)
             _filters.update { it.copy(selectedParty = null, selectedKhataId = null) }
             showMessage(msg("بیک اَپ کامیابی سے بحال ہو گیا", "Backup restored successfully"))
             scheduleAutoPush()
@@ -1456,15 +1540,24 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                             )
                             return@fold
                         }
-                        // Prefer the latest backup matching the current logged-in user; otherwise overall latest
-                        val safeUser = _loggedInUsername.value.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
-                        val latest = if (safeUser.isNotEmpty()) {
-                            list.firstOrNull { it.name.startsWith("Hisaab-$safeUser-", ignoreCase = true) } ?: list.first()
-                        } else {
-                            list.first()
+                        // Strictly match current logged-in user's backup — NEVER fall back to another user's backup!
+                        val latest = GoogleDriveBackupManager.selectLatestBackupForUser(list, _loggedInUsername.value)
+                        if (latest == null) {
+                            showMessage(
+                                if (_isEnglish.value) "No Google Drive backup found for user \"${_loggedInUsername.value}\". Restore stopped to prevent loading another user's data."
+                                else "یوزر «${_loggedInUsername.value}» کا کوئی گوگل ڈرائیو بیک اَپ نہیں ملا — کسی اور یوزر کا ڈیٹا لوڈ ہونے سے روک دیا گیا۔"
+                            )
+                            return@fold
                         }
+                        val ownerUser = GoogleDriveBackupManager.extractUsernameFromBackupName(latest.name)
                         driveBackup.downloadBackup(latest.id).fold(
-                            onSuccess = { raw -> prepareRestoreFromJson(raw) },
+                            onSuccess = { raw ->
+                                prepareRestoreFromJson(
+                                    rawJson = raw,
+                                    sourceFileName = latest.name,
+                                    sourceUsername = ownerUser
+                                )
+                            },
                             onFailure = { err ->
                                 if (err is DriveRecoverableAuthException && err.recoveryIntent != null) {
                                     _driveConsentIntent.value = err.recoveryIntent
@@ -1500,8 +1593,15 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         launchSafely {
             _driveBusy.value = true
             try {
+                val ownerUser = GoogleDriveBackupManager.extractUsernameFromBackupName(file.name)
                 driveBackup.downloadBackup(file.id).fold(
-                    onSuccess = { raw -> prepareRestoreFromJson(raw) },
+                    onSuccess = { raw ->
+                        prepareRestoreFromJson(
+                            rawJson = raw,
+                            sourceFileName = file.name,
+                            sourceUsername = ownerUser
+                        )
+                    },
                     onFailure = { err ->
                         if (err is DriveRecoverableAuthException && err.recoveryIntent != null) {
                             _driveConsentIntent.value = err.recoveryIntent

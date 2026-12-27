@@ -114,7 +114,22 @@ fun SettingsScreen(
     val driveBackups by viewModel.driveBackups.collectAsState()
     val driveConsentIntent by viewModel.driveConsentIntent.collectAsState()
     val isLoggingOut by viewModel.isLoggingOut.collectAsState()
+    val appLockEnabled by viewModel.appLockEnabled.collectAsState()
     val isReadOnly = LocalIsReadOnly.current
+    var showAppLockPinDialog by remember { mutableStateOf(false) }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> if (uri != null) viewModel.exportBackupJson(uri) }
+    val importJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) viewModel.importBackupJson(uri) }
+    val exportRegCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri -> if (uri != null) viewModel.exportRegisterCsv(uri) }
+    val exportJournalCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri -> if (uri != null) viewModel.exportJournalCsv(uri) }
     var titleInput by remember(state.settings.title) { mutableStateOf(state.settings.title) }
     var showPartyManager by remember { mutableStateOf(false) }
     var showChangeAccount by remember { mutableStateOf(false) }
@@ -879,6 +894,103 @@ fun SettingsScreen(
                                 Text(tr("ڈرائیو سے بحال", "Restore"), maxLines = 1)
                             }
                         }
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.loadGoogleDriveBackups()
+                                showDriveBackupsSheet = true
+                            },
+                            enabled = !driveBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("گوگل ڈرائیو بیک اَپس کی فہرست دیکھیں", "View Google Drive Backups List"))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 4.5: Local Backup (JSON / CSV) & App Lock Security
+        item {
+            SectionHeader(title = tr("مقامی بیک اَپ اور ایپ لاک", "Local Backup & App Lock"))
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                exportJsonLauncher.launch("Hisaab-Backup-${UrduUtils.todayIso()}.json")
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(tr("JSON ایکسپورٹ", "Export JSON"), maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            enabled = !isReadOnly,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(tr("JSON امپورٹ", "Import JSON"), maxLines = 1)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                exportRegCsvLauncher.launch("Hisaab-Register-${UrduUtils.todayIso()}.csv")
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(tr("رجسٹر CSV", "Register CSV"), maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                exportJournalCsvLauncher.launch("Hisaab-Journal-${UrduUtils.todayIso()}.csv")
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(tr("روزنامچہ CSV", "Journal CSV"), maxLines = 1)
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                tr("ایپ لاک پن (App Lock PIN)", "App Lock PIN"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                if (appLockEnabled) tr("ایپ کھولتے وقت پن مانگا جائے گا", "PIN required whenever opening the app")
+                                else tr("اضافی حفاظت کے لیے 4-8 ہندسوں کا پن لگائیں", "Protect local records with a 4-8 digit PIN"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = appLockEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable) showAppLockPinDialog = true
+                                else viewModel.disableAppLock()
+                            }
+                        )
                     }
                 }
             }
@@ -1044,8 +1156,12 @@ fun SettingsScreen(
     }
 
     if (showPartyManager) {
+        val partyCounts = remember(state.registerEntries) {
+            state.registerEntries.groupingBy { it.branch }.eachCount()
+        }
         PartyManagerDialog(
             parties = state.parties,
+            partyEntryCounts = partyCounts,
             onAdd = { name, curr, onOk, onErr -> viewModel.addParty(name, curr, onOk, onErr) },
             onUpdate = { old, new, curr, onErr -> viewModel.updateParty(old, new, curr, onErr) },
             onDelete = { viewModel.deleteParty(it) },
@@ -1113,7 +1229,38 @@ fun SettingsScreen(
                         }
                     }
                     Text(tr("عنوان: ${preview.title}", "Title: ${preview.title}"), fontWeight = FontWeight.Bold)
+                    if (preview.sourceFileName.isNotBlank()) {
+                        Text(
+                            tr("فائل: ${preview.sourceFileName}", "File: ${preview.sourceFileName}"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (preview.sourceUsername.isNotBlank()) {
+                        Text(
+                            tr("بیک اَپ اکاؤنٹ: ${preview.sourceUsername}", "Backup Account: ${preview.sourceUsername}"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Text(tr("تاریخوں کا دورانیہ: ${preview.dateRange}", "Date Range: ${preview.dateRange}"))
+                    if (preview.warnings.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                preview.warnings.forEach { w ->
+                                    Text("• $w", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
                     HorizontalDivider()
                     Text(tr("بیک اَپ میں موجود ریکارڈز:", "Records in Backup:"), fontWeight = FontWeight.SemiBold)
                     Text(tr("• پارٹیاں: ${preview.partyCount} (موجودہ: ${state.parties.size})", "• Parties: ${preview.partyCount} (Current: ${state.parties.size})"))
@@ -1136,6 +1283,45 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.cancelRestore() }) {
+                    Text(tr("منسوخ", "Cancel"))
+                }
+            }
+        )
+    }
+
+    if (showAppLockPinDialog) {
+        var pinInput by remember { mutableStateOf("") }
+        var pinError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showAppLockPinDialog = false },
+            title = { Text(tr("ایپ لاک پن سیٹ کریں", "Set App Lock PIN"), fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { pinInput = it; pinError = null },
+                        label = { Text(tr("4 سے 8 ہندسوں کا پن", "4-8 Digit PIN")) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (pinError != null) {
+                        Text(pinError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.setAppLockPin(pinInput).fold(
+                        onSuccess = { showAppLockPinDialog = false },
+                        onFailure = { pinError = it.message }
+                    )
+                }) {
+                    Text(tr("محفوظ کریں", "Save"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAppLockPinDialog = false }) {
                     Text(tr("منسوخ", "Cancel"))
                 }
             }

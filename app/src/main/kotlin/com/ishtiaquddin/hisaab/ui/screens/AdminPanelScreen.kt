@@ -104,7 +104,9 @@ import com.ishtiaquddin.hisaab.ui.theme.HisaabDebitRedBg
 import com.ishtiaquddin.hisaab.ui.theme.HisaabGold
 import com.ishtiaquddin.hisaab.ui.theme.HisaabInk
 import com.ishtiaquddin.hisaab.util.HisaabPrintManager
+import com.ishtiaquddin.hisaab.util.MonetaryAmount
 import com.ishtiaquddin.hisaab.util.UrduUtils
+import java.math.BigDecimal
 import kotlin.math.abs
 
 enum class AdminSectionMode {
@@ -1272,16 +1274,20 @@ private fun UserDataInspectorView(
                             )
                         }
                     } else {
-                        // Combined Khata Totals
+                        // Per-currency Khata Totals (NEVER mix PKR and AED!)
                         item {
-                            var totalRecv = 0.0
-                            var totalPay = 0.0
+                            val recvItems = mutableListOf<MonetaryAmount>()
+                            val payItems = mutableListOf<MonetaryAmount>()
                             userState.khataAccounts.forEach { acc ->
                                 val rows = entriesByKhata[acc.id].orEmpty()
-                                val net = rows.sumOf { UrduUtils.parseAmount(it.debit) - UrduUtils.parseAmount(it.credit) }
-                                if (net > 0.005) totalRecv += net
-                                else if (net < -0.005) totalPay += abs(net)
+                                val d = UrduUtils.sumAmounts(rows.map { it.debit })
+                                val c = UrduUtils.sumAmounts(rows.map { it.credit })
+                                val net = d.subtract(c)
+                                if (net > BigDecimal("0.005")) recvItems.add(MonetaryAmount(net, acc.currency))
+                                else if (net < BigDecimal("-0.005")) payItems.add(MonetaryAmount(net.abs(), acc.currency))
                             }
+                            val recvText = UrduUtils.formatCurrencyTotals(UrduUtils.sumByCurrency(recvItems), useAbs = true)
+                            val payText = UrduUtils.formatCurrencyTotals(UrduUtils.sumByCurrency(payItems), useAbs = true)
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
@@ -1307,7 +1313,7 @@ private fun UserDataInspectorView(
                                             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                                 Text(tr("کل لینا ہے (بنام)", "Total Receivable"), style = MaterialTheme.typography.labelSmall, color = HisaabDebitRed)
                                                 LtrText(
-                                                    text = UrduUtils.formatAmount(totalRecv),
+                                                    text = recvText,
                                                     style = MaterialTheme.typography.titleMedium,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     color = HisaabDebitRed
@@ -1322,7 +1328,7 @@ private fun UserDataInspectorView(
                                             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                                 Text(tr("کل دینا ہے (جمع)", "Total Payable"), style = MaterialTheme.typography.labelSmall, color = HisaabCreditGreen)
                                                 LtrText(
-                                                    text = UrduUtils.formatAmount(totalPay),
+                                                    text = payText,
                                                     style = MaterialTheme.typography.titleMedium,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     color = HisaabCreditGreen

@@ -163,6 +163,65 @@ class GoogleDriveBackupManager(context: Context) {
         internal fun normalizeAccountKey(username: String): String =
             username.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "").ifBlank { "default" }
 
+        private const val MAX_LIST_PAGES = 20
+
+        internal fun parseDriveListPage(respJson: String): Pair<List<DriveBackupFile>, String?> {
+            val root = JSONObject(respJson)
+            val arr = root.optJSONArray("files")
+            val items = mutableListOf<DriveBackupFile>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    items.add(
+                        DriveBackupFile(
+                            id = o.optString("id", ""),
+                            name = o.optString("name", "backup.json"),
+                            modifiedTime = o.optString("modifiedTime", ""),
+                            sizeBytes = o.optString("size", "0").toLongOrNull() ?: 0L
+                        )
+                    )
+                }
+            }
+            val next = root.optString("nextPageToken", "").takeIf { it.isNotBlank() }
+            return items to next
+        }
+
+        internal fun collectPaginatedBackups(
+            maxPages: Int = MAX_LIST_PAGES,
+            fetchPage: (pageToken: String?) -> Pair<List<DriveBackupFile>, String?>
+        ): List<DriveBackupFile> {
+            val all = mutableListOf<DriveBackupFile>()
+            var token: String? = null
+            var pages = 0
+            while (pages < maxPages) {
+                val (items, nextToken) = fetchPage(token)
+                all.addAll(items)
+                pages++
+                if (nextToken.isNullOrBlank() || nextToken == token) break
+                token = nextToken
+            }
+            return all
+        }
+
+        /** Extracts the account username segment from `Hisaab-<username>-...json` filenames. */
+        internal fun extractUsernameFromBackupName(fileName: String): String {
+            if (!fileName.startsWith("Hisaab-", ignoreCase = true)) return ""
+            val rest = fileName.substringAfter("Hisaab-", "")
+            val firstPart = rest.substringBefore('-', "")
+            if (firstPart.length == 4 && firstPart.all { it.isDigit() }) return ""
+            return firstPart
+        }
+
+        /**
+         * Selects the latest backup strictly matching [username].
+         * NEVER falls back to another user's backup when [username] is non-blank!
+         */
+        internal fun selectLatestBackupForUser(files: List<DriveBackupFile>, username: String): DriveBackupFile? {
+            val safeUser = username.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
+            if (safeUser.isEmpty()) return files.firstOrNull()
+            return files.firstOrNull { it.name.startsWith("Hisaab-$safeUser-", ignoreCase = true) }
+        }
+
         /**
          * Per-account auto-backup guard:
          * - Blocks strictly older timestamps or an accidental empty snapshot (0 records) when this SAME account had data.
@@ -553,22 +612,12 @@ class GoogleDriveBackupManager(context: Context) {
         val query = "'$folderId' in parents and trashed=false and mimeType='application/json'"
         val encodedQ = URLEncoder.encode(query, "UTF-8")
         val encodedOrder = URLEncoder.encode("modifiedTime desc", "UTF-8")
-        val url = "$DRIVE_FILES_API?q=$encodedQ&orderBy=$encodedOrder&pageSize=30&fields=files(id,name,modifiedTime,size)&spaces=drive"
-        val resp = httpRequest("GET", url, token)
-        val arr = JSONObject(resp).optJSONArray("files") ?: return emptyList()
-        val result = mutableListOf<DriveBackupFile>()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            result.add(
-                DriveBackupFile(
-                    id = o.optString("id", ""),
-                    name = o.optString("name", "backup.json"),
-                    modifiedTime = o.optString("modifiedTime", ""),
-                    sizeBytes = o.optString("size", "0").toLongOrNull() ?: 0L
-                )
-            )
+        val baseUrl = "$DRIVE_FILES_API?q=$encodedQ&orderBy=$encodedOrder&pageSize=100&fields=nextPageToken,files(id,name,modifiedTime,size)&spaces=drive"
+        return collectPaginatedBackups { pageToken ->
+            val url = if (pageToken.isNullOrBlank()) baseUrl else "$baseUrl&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}"
+            val resp = httpRequest("GET", url, token)
+            parseDriveListPage(resp)
         }
-        return result
     }
 
     suspend fun listBackups(): Result<List<DriveBackupFile>> = withContext(Dispatchers.IO) {

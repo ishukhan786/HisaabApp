@@ -76,7 +76,9 @@ import com.ishtiaquddin.hisaab.ui.theme.HisaabDebitRedBg
 import com.ishtiaquddin.hisaab.ui.theme.HisaabGold
 import com.ishtiaquddin.hisaab.ui.theme.HisaabInk
 import com.ishtiaquddin.hisaab.ui.tr
+import com.ishtiaquddin.hisaab.util.MonetaryAmount
 import com.ishtiaquddin.hisaab.util.UrduUtils
+import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -133,17 +135,47 @@ fun DashboardScreen(
         }
     }
 
-    val totalReceivable = remember(khataSummaries) {
-        khataSummaries.filter { it.netBalance > 0.005 }.sumOf { it.netBalance }
+    // Per-currency Khata totals using MonetaryAmount (NEVER mix PKR and AED!)
+    val receivableByCurrency = remember(khataSummaries) {
+        UrduUtils.sumByCurrency(
+            khataSummaries.filter { it.netBalance > 0.005 }.map {
+                MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency)
+            }
+        )
     }
-    val totalPayable = remember(khataSummaries) {
-        khataSummaries.filter { it.netBalance < -0.005 }.sumOf { abs(it.netBalance) }
+    val payableByCurrency = remember(khataSummaries) {
+        UrduUtils.sumByCurrency(
+            khataSummaries.filter { it.netBalance < -0.005 }.map {
+                MonetaryAmount(BigDecimal.valueOf(abs(it.netBalance)), it.account.currency)
+            }
+        )
     }
-    val netKhataPosition = totalReceivable - totalPayable
+    val netByCurrency = remember(khataSummaries) {
+        UrduUtils.sumByCurrency(
+            khataSummaries.map {
+                MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency)
+            }
+        )
+    }
+    val totalReceivableText = remember(receivableByCurrency, usePakistaniCommas) {
+        UrduUtils.formatCurrencyTotals(receivableByCurrency, useAbs = true)
+    }
+    val totalPayableText = remember(payableByCurrency, usePakistaniCommas) {
+        UrduUtils.formatCurrencyTotals(payableByCurrency, useAbs = true)
+    }
+    val netKhataText = remember(netByCurrency, usePakistaniCommas) {
+        UrduUtils.formatCurrencyTotals(netByCurrency, useAbs = false)
+    }
     val overdueAccounts = remember(khataSummaries) { khataSummaries.filter { it.isOverdue30Days } }
-    val overdueTotalActive = remember(overdueAccounts) {
-        overdueAccounts.sumOf { it.netBalance }
+    val overdueByCurrency = remember(overdueAccounts) {
+        UrduUtils.sumByCurrency(
+            overdueAccounts.map { MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency) }
+        )
     }
+    val overdueTotalText = remember(overdueByCurrency, usePakistaniCommas) {
+        UrduUtils.formatCurrencyTotals(overdueByCurrency, useAbs = true)
+    }
+    val singleCurrencyNet = if (netByCurrency.size == 1) netByCurrency.values.first().amount.toDouble() else 0.0
     val receivableCount = remember(khataSummaries) { khataSummaries.count { it.netBalance > 0.005 } }
     val payableCount = remember(khataSummaries) { khataSummaries.count { it.netBalance < -0.005 } }
 
@@ -167,15 +199,23 @@ fun DashboardScreen(
         else UrduUtils.parseAmount(todayCashCountRaw) - todayClosingCash
     }
 
-    // 3. Today's Register metrics
+    // 3. Today's Register metrics (separate PKR and AFN — NEVER add AFN into PKR!)
+    val partyCurrencyMap = remember(state.parties) { state.parties.associate { it.name to it.currency } }
     val todayRegisterEntries = remember(state.registerEntries, today) {
         state.registerEntries.filter { it.entryDate == today }
     }
     val todayRegAed = remember(todayRegisterEntries) {
-        todayRegisterEntries.sumOf { UrduUtils.parseAmount(it.aed) }
+        UrduUtils.sumAmounts(todayRegisterEntries.map { it.aed }).toDouble()
     }
-    val todayRegPkr = remember(todayRegisterEntries) {
-        todayRegisterEntries.sumOf { UrduUtils.parseAmount(it.pkr) }
+    val todayRegPkr = remember(todayRegisterEntries, partyCurrencyMap) {
+        UrduUtils.sumAmounts(
+            todayRegisterEntries.filter { (partyCurrencyMap[it.branch] ?: "pkr") != "afn" }.map { it.pkr }
+        ).toDouble()
+    }
+    val todayRegAfn = remember(todayRegisterEntries, partyCurrencyMap) {
+        UrduUtils.sumAmounts(
+            todayRegisterEntries.filter { partyCurrencyMap[it.branch] == "afn" }.map { it.pkr }
+        ).toDouble()
     }
 
     // 4. 7-Day Cashflow Chart data (toggle between Journal and Khata)
@@ -222,7 +262,11 @@ fun DashboardScreen(
         val accMap = state.khataAccounts.associateBy { it.id }
         val items = mutableListOf<DashActivityItem>()
 
-        state.khataEntries.takeLast(10).forEach { e ->
+        // Sort by date/time descending FIRST, then take top 10 from each source
+        state.khataEntries
+            .sortedByDescending { "${it.date}_${UrduUtils.normalizeTime24(it.time).ifBlank { "00:00" }}_${it.position.toString().padStart(6, '0')}" }
+            .take(10)
+            .forEach { e ->
             val acc = accMap[e.khataId]
             val d = UrduUtils.parseAmount(e.debit)
             val c = UrduUtils.parseAmount(e.credit)
@@ -249,7 +293,10 @@ fun DashboardScreen(
             )
         }
 
-        state.journalEntries.takeLast(10).forEach { j ->
+        state.journalEntries
+            .sortedByDescending { "${it.date}_${it.position.toString().padStart(6, '0')}" }
+            .take(10)
+            .forEach { j ->
             val d = UrduUtils.parseAmount(j.debit)
             val c = UrduUtils.parseAmount(j.credit)
             val isDebit = d >= c
@@ -271,7 +318,10 @@ fun DashboardScreen(
             )
         }
 
-        state.registerEntries.takeLast(10).forEach { r ->
+        state.registerEntries
+            .sortedByDescending { "${it.entryDate}_${it.position.toString().padStart(6, '0')}" }
+            .take(10)
+            .forEach { r ->
             val titleText = listOf(r.sender, r.receiver).filter { it.isNotBlank() }.joinToString(" → ")
                 .ifBlank { r.branch.ifBlank { if (isEnglish) "Register Order" else "رجسٹر آرڈر" } }
             val aedVal = UrduUtils.parseAmount(r.aed)
@@ -356,8 +406,9 @@ fun DashboardScreen(
                             color = Color.White.copy(alpha = 0.82f)
                         )
                         val posLabel = when {
-                            netKhataPosition > 0.005 -> tr("لینا ہے", "Receivable")
-                            netKhataPosition < -0.005 -> tr("دینا ہے", "Payable")
+                            netByCurrency.size > 1 -> tr("کرنسی وار", "By Currency")
+                            singleCurrencyNet > 0.005 -> tr("لینا ہے", "Receivable")
+                            singleCurrencyNet < -0.005 -> tr("دینا ہے", "Payable")
                             else -> tr("برابر", "Settled")
                         }
                         Surface(
@@ -374,9 +425,9 @@ fun DashboardScreen(
                         }
                     }
                     AutoSizeLtrText(
-                        text = UrduUtils.formatAmount(abs(netKhataPosition)),
-                        maxFontSize = 28.sp,
-                        minFontSize = 18.sp,
+                        text = netKhataText,
+                        maxFontSize = 26.sp,
+                        minFontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White
                     )
@@ -386,13 +437,13 @@ fun DashboardScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HeroMetricTile(
                         label = tr("لینا ہے", "Receivable"),
-                        value = UrduUtils.formatAmount(totalReceivable),
+                        value = totalReceivableText,
                         modifier = Modifier.weight(1f),
                         valueColor = Color(0xFFFCA5A5)
                     )
                     HeroMetricTile(
                         label = tr("دینا ہے", "Payable"),
-                        value = UrduUtils.formatAmount(totalPayable),
+                        value = totalPayableText,
                         modifier = Modifier.weight(1f),
                         valueColor = Color(0xFF86EFAC)
                     )
@@ -480,7 +531,11 @@ fun DashboardScreen(
                         title = tr("آج کا رجسٹر", "Today's Register"),
                         primaryValue = "${todayRegisterEntries.size} ${tr("آرڈرز", "Orders")}",
                         subtitle1 = "AED: ${UrduUtils.formatAmount(todayRegAed)}",
-                        subtitle2 = "PKR: ${UrduUtils.formatAmount(todayRegPkr)}",
+                        subtitle2 = if (todayRegAfn > 0.005) {
+                            "PKR: ${UrduUtils.formatAmount(todayRegPkr)} · AFN: ${UrduUtils.formatAmount(todayRegAfn)}"
+                        } else {
+                            "PKR: ${UrduUtils.formatAmount(todayRegPkr)}"
+                        },
                         modifier = Modifier.weight(1f),
                         onClick = {
                             viewModel.setRegisterDate(today)
@@ -543,7 +598,7 @@ fun DashboardScreen(
                         title = tr("30+ دن بقایا", "30+ Days Overdue"),
                         primaryValue = if (hasOverdue) "${overdueAccounts.size} ${tr("کھاتے", "Accounts")}" else tr("سب کلیئر", "All Clear"),
                         primaryColor = if (hasOverdue) HisaabDebitRed else HisaabCreditGreen,
-                        subtitle1 = if (hasOverdue) UrduUtils.formatAmount(overdueTotalActive) else tr("کوئی پرانا بقایا نہیں", "No overdue balances"),
+                        subtitle1 = if (hasOverdue) overdueTotalText else tr("کوئی پرانا بقایا نہیں", "No overdue balances"),
                         subtitle2 = if (hasOverdue) tr("دیکھنے کے لیے کلک کریں", "Tap to review") else tr("بہترین ریکارڈ", "Healthy ledger"),
                         borderColor = if (hasOverdue) HisaabDebitRed.copy(alpha = 0.35f) else null,
                         modifier = Modifier.weight(1f),

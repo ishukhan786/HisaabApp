@@ -144,7 +144,9 @@ import com.ishtiaquddin.hisaab.ui.theme.HisaabDebitRed
 import com.ishtiaquddin.hisaab.ui.theme.HisaabDebitRedBg
 import com.ishtiaquddin.hisaab.ui.theme.HisaabGold
 import com.ishtiaquddin.hisaab.util.HisaabPrintManager
+import com.ishtiaquddin.hisaab.util.MonetaryAmount
 import com.ishtiaquddin.hisaab.util.UrduUtils
+import java.math.BigDecimal
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -214,9 +216,28 @@ private fun KhataDirectoryView(
         }
     }
 
-    val totalReceivables = remember(summaries) { summaries.filter { it.netBalance > 0.005 }.sumOf { it.netBalance } }
-    val totalPayables = remember(summaries) { summaries.filter { it.netBalance < -0.005 }.sumOf { abs(it.netBalance) } }
-    val netAll = totalReceivables - totalPayables
+    val receivablesByCurrency = remember(summaries) {
+        UrduUtils.sumByCurrency(
+            summaries.filter { it.netBalance > 0.005 }.map {
+                MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency)
+            }
+        )
+    }
+    val payablesByCurrency = remember(summaries) {
+        UrduUtils.sumByCurrency(
+            summaries.filter { it.netBalance < -0.005 }.map {
+                MonetaryAmount(BigDecimal.valueOf(abs(it.netBalance)), it.account.currency)
+            }
+        )
+    }
+    val netByCurrency = remember(summaries) {
+        UrduUtils.sumByCurrency(
+            summaries.map { MonetaryAmount(BigDecimal.valueOf(it.netBalance), it.account.currency) }
+        )
+    }
+    val totalReceivablesText = UrduUtils.formatCurrencyTotals(receivablesByCurrency, useAbs = true)
+    val totalPayablesText = UrduUtils.formatCurrencyTotals(payablesByCurrency, useAbs = true)
+    val netAllText = UrduUtils.formatCurrencyTotals(netByCurrency, useAbs = false)
 
     val filtered = remember(summaries, filters.khataSearch, filters.khataFilterTab) {
         val q = filters.khataSearch.trim().lowercase()
@@ -346,19 +367,19 @@ private fun KhataDirectoryView(
                     ) {
                         HeroMetricTile(
                             label = tr("قابلِ وصول", "Receivable"),
-                            value = UrduUtils.formatAmount(totalReceivables),
+                            value = totalReceivablesText,
                             modifier = Modifier.weight(1f),
                             valueColor = Color(0xFFFECACA)
                         )
                         HeroMetricTile(
                             label = tr("واجب الادا", "Payable"),
-                            value = UrduUtils.formatAmount(totalPayables),
+                            value = totalPayablesText,
                             modifier = Modifier.weight(1f),
                             valueColor = Color(0xFFBBF7D0)
                         )
                         HeroMetricTile(
                             label = tr("خالص بقایا", "Net Balance"),
-                            value = UrduUtils.formatAmount(netAll),
+                            value = netAllText,
                             modifier = Modifier.weight(1f),
                             valueColor = HisaabGold
                         )

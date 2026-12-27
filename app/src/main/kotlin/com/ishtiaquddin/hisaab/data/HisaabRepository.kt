@@ -133,11 +133,16 @@ class HisaabRepository(context: Context) {
     suspend fun applyRemote(expectedVersion: Long, newState: HisaabState): Boolean = withContext(Dispatchers.IO) {
         writeMutex.withLock {
             if (version != expectedVersion) return@withLock false
-            db.saveFullState(newState)
-            _state.value = newState.copy(
-                khataTrash = _state.value.khataTrash,
-                khataAccountTrash = _state.value.khataAccountTrash
-            )
+            val hasTrash = newState.khataTrash.isNotEmpty() || newState.khataAccountTrash.isNotEmpty()
+            db.saveFullState(newState, replaceTrash = hasTrash)
+            _state.value = if (hasTrash) {
+                newState
+            } else {
+                newState.copy(
+                    khataTrash = _state.value.khataTrash,
+                    khataAccountTrash = _state.value.khataAccountTrash
+                )
+            }
             true
         }
     }
@@ -208,7 +213,7 @@ class HisaabRepository(context: Context) {
             }
             val normalized = entry.copy(
                 id = rawId,
-                position = existing?.position ?: current.registerEntries.size,
+                position = existing?.position ?: ((current.registerEntries.maxOfOrNull { it.position } ?: -1) + 1),
                 mobile = UrduUtils.normalizeDigits(entry.mobile),
                 balance = normBalance,
                 aed = normAed,
@@ -267,13 +272,20 @@ class HisaabRepository(context: Context) {
             .getOrElse { return@withContext Result.failure(it) }
         val normCredit = UrduUtils.validateAndNormalizeAmount(entry.credit, fieldLabelUr = "جمع رقم", allowNegative = false)
             .getOrElse { return@withContext Result.failure(it) }
+        if (normDebit.isNotBlank() && normCredit.isNotBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("ایک اندراج میں صرف بنام یا جمع درج کریں"))
+        }
         val rawId = entry.id.ifBlank { UUID.randomUUID().toString() }
         writeMutex.withLock {
             val current = _state.value
             val existing = current.journalEntries.find { it.id == rawId }
+            val existingDate = existing?.date
+            if (current.settings.lockedDates.any { it == existingDate || it == entry.date }) {
+                return@withLock Result.failure(IllegalArgumentException(LOCKED_DAY_MESSAGE))
+            }
             val normalized = entry.copy(
                 id = rawId,
-                position = existing?.position ?: current.journalEntries.size,
+                position = existing?.position ?: ((current.journalEntries.maxOfOrNull { it.position } ?: -1) + 1),
                 debit = normDebit,
                 credit = normCredit
             )
@@ -288,13 +300,16 @@ class HisaabRepository(context: Context) {
         }
     }
 
-    suspend fun deleteJournalEntry(id: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteJournalEntry(id: String): Result<Unit> = withContext(Dispatchers.IO) {
         writeMutex.withLock {
             val current = _state.value
-            if (current.journalEntries.any { it.id == id }) {
-                db.deleteJournalRow(id)
-                publish(current.copy(journalEntries = current.journalEntries.filterNot { it.id == id }))
+            val target = current.journalEntries.find { it.id == id } ?: return@withLock Result.success(Unit)
+            if (target.date in current.settings.lockedDates) {
+                return@withLock Result.failure(IllegalArgumentException(LOCKED_DAY_MESSAGE))
             }
+            db.deleteJournalRow(id)
+            publish(current.copy(journalEntries = current.journalEntries.filterNot { it.id == id }))
+            Result.success(Unit)
         }
     }
 
@@ -313,9 +328,12 @@ class HisaabRepository(context: Context) {
     }
 
     suspend fun setCashCount(isoDate: String, amount: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val norm = UrduUtils.validateAndNormalizeAmount(amount, fieldLabelUr = "نقدی رقم", allowNegative = true)
+        val norm = UrduUtils.validateAndNormalizeAmount(amount, fieldLabelUr = "نقدی رقم", allowNegative = false)
             .getOrElse { return@withContext Result.failure(it) }
         writeMutex.withLock {
+            if (isoDate in _state.value.settings.lockedDates) {
+                return@withLock Result.failure(IllegalArgumentException(LOCKED_DAY_MESSAGE))
+            }
             db.upsertCashCount(isoDate, norm)
             val map = _state.value.cashCounts.toMutableMap()
             if (norm.isBlank()) map.remove(isoDate) else map[isoDate] = norm
@@ -364,7 +382,7 @@ class HisaabRepository(context: Context) {
             val rawId = existing?.id ?: UUID.randomUUID().toString()
             val normalized = account.copy(
                 id = rawId,
-                position = existing?.position ?: current.khataAccounts.size,
+                position = existing?.position ?: ((current.khataAccounts.maxOfOrNull { it.position } ?: -1) + 1),
                 code = code,
                 name = name,
                 mobile = UrduUtils.normalizeDigits(account.mobile),
@@ -507,7 +525,8 @@ class HisaabRepository(context: Context) {
             val existing = current.khataEntries.find { it.id == rawId }
             val normalized = entry.copy(
                 id = rawId,
-                position = existing?.position ?: current.khataEntries.size,
+                position = existing?.position ?: ((current.khataEntries.maxOfOrNull { it.position } ?: -1) + 1),
+                time = UrduUtils.normalizeTime24(entry.time),
                 debit = normDebit,
                 credit = normCredit
             )

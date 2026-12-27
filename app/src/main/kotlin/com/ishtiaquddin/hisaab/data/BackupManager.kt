@@ -110,6 +110,8 @@ object BackupManager {
         root.put("version", 4)
         root.put("title", state.settings.title.take(100))
         root.put("date", if (UrduUtils.isValidIsoDate(currentDate)) currentDate else UrduUtils.todayIso())
+        if (state.settings.auditRate.isNotBlank()) root.put("auditRate", state.settings.auditRate)
+        if (state.settings.auditFee.isNotBlank()) root.put("auditFee", state.settings.auditFee)
 
         val branches = JSONArray()
         val partyCurrencies = JSONObject()
@@ -257,7 +259,12 @@ object BackupManager {
     /**
      * Parses a Desktop Hisaab v4 JSON backup and returns the new HisaabState alongside a Restore Preview.
      */
-    fun parseDesktopV4Json(rawJson: String, currentSettings: AppSettings = AppSettings()): Pair<HisaabState, BackupPreview> {
+    fun parseDesktopV4Json(
+        rawJson: String,
+        currentSettings: AppSettings = AppSettings(),
+        sourceFileName: String = "",
+        sourceUsername: String = ""
+    ): Pair<HisaabState, BackupPreview> {
         require(rawJson.isNotBlank()) { "بیک اَپ فائل خالی ہے" }
         val root = runCatching { JSONObject(rawJson) }.getOrElse {
             throw IllegalArgumentException("بیک اَپ فائل خراب یا نامکمل ہے (درست JSON نہیں)")
@@ -288,6 +295,25 @@ object BackupManager {
         }
 
         val title = root.optString("title", "Hisaab Register").ifBlank { "Hisaab Register" }.take(100)
+        val auditRate = if (root.has("auditRate")) root.optString("auditRate", "") else currentSettings.auditRate
+        val auditFee = if (root.has("auditFee")) root.optString("auditFee", "10") else currentSettings.auditFee
+
+        var renamedCodes = 0
+        var reassignedIds = 0
+        var flaggedDates = 0
+        var flaggedAmounts = 0
+        val warnings = mutableListOf<String>()
+
+        fun parseDatePreservingInvalid(rawDate: String): String {
+            val trimmed = rawDate.trim()
+            if (UrduUtils.isValidIsoDate(trimmed)) return trimmed
+            flaggedDates++
+            return trimmed // Never silently overwrite with today's date!
+        }
+
+        fun flagIfInvalidAmount(raw: String) {
+            if (UrduUtils.isInvalidStoredAmount(raw)) flaggedAmounts++
+        }
 
         val partyCurrenciesObj = root.optJSONObject("partyCurrencies")
         val branchesArr = root.optJSONArray("branches") ?: JSONArray()
@@ -315,13 +341,25 @@ object BackupManager {
         val seenRowIds = mutableSetOf<String>()
         for (i in 0 until rowsArr.length()) {
             val obj = rowsArr.optJSONObject(i) ?: continue
-            val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
-            if (!seenRowIds.add(id)) continue
-            val entryDate = obj.optString("entryDate", "").takeIf { UrduUtils.isValidIsoDate(it) } ?: UrduUtils.todayIso()
+            var id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+            if (!seenRowIds.add(id)) {
+                reassignedIds++
+                id = "${id}_dup_$i"
+                while (!seenRowIds.add(id)) {
+                    id = "${id}_${UUID.randomUUID().toString().take(6)}"
+                }
+            }
+            val entryDate = parseDatePreservingInvalid(obj.optString("entryDate", ""))
             val branch = obj.optString("branch", "")
             if (branch.isNotBlank() && seenParties.add(branch)) {
                 parties.add(Party(name = branch, currency = "pkr", position = parties.size))
             }
+            val balance = obj.optString("balance", "")
+            val aed = obj.optString("aed", "")
+            val pkr = obj.optString("pkr", "")
+            flagIfInvalidAmount(balance)
+            flagIfInvalidAmount(aed)
+            flagIfInvalidAmount(pkr)
             val entry = RegisterEntry(
                 id = id,
                 position = registerEntries.size,
@@ -331,9 +369,9 @@ object BackupManager {
                 receiver = obj.optString("receiver", ""),
                 place = obj.optString("place", ""),
                 branch = branch,
-                balance = obj.optString("balance", ""),
-                aed = obj.optString("aed", ""),
-                pkr = obj.optString("pkr", ""),
+                balance = balance,
+                aed = aed,
+                pkr = pkr,
                 orderType = obj.optString("orderType", ""),
                 balanceType = obj.optString("balanceType", "")
             )
@@ -350,12 +388,20 @@ object BackupManager {
             val seenJIds = mutableSetOf<String>()
             for (i in 0 until jRows.length()) {
                 val obj = jRows.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
-                if (!seenJIds.add(id)) continue
-                val date = obj.optString("date", "").takeIf { UrduUtils.isValidIsoDate(it) } ?: UrduUtils.todayIso()
+                var id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+                if (!seenJIds.add(id)) {
+                    reassignedIds++
+                    id = "${id}_dup_$i"
+                    while (!seenJIds.add(id)) {
+                        id = "${id}_${UUID.randomUUID().toString().take(6)}"
+                    }
+                }
+                val date = parseDatePreservingInvalid(obj.optString("date", ""))
                 val detail = obj.optString("detail", "")
                 val debit = obj.optString("debit", "")
                 val credit = obj.optString("credit", "")
+                flagIfInvalidAmount(debit)
+                flagIfInvalidAmount(credit)
                 if (detail.isNotBlank() || debit.isNotBlank() || credit.isNotBlank()) {
                     journalEntries.add(JournalEntry(id = id, position = journalEntries.size, date = date, detail = detail, debit = debit, credit = credit))
                 }
@@ -366,7 +412,9 @@ object BackupManager {
                 while (keys.hasNext()) {
                     val date = keys.next()
                     val amt = ccObj.optString(date, "")
-                    if (UrduUtils.isValidIsoDate(date) && amt.isNotBlank()) {
+                    if (amt.isNotBlank()) {
+                        if (!UrduUtils.isValidIsoDate(date)) flaggedDates++
+                        flagIfInvalidAmount(amt)
                         cashCounts[date] = amt
                     }
                 }
@@ -382,11 +430,21 @@ object BackupManager {
             val globalSeenEIds = mutableSetOf<String>()
             for (i in 0 until khatasArr.length()) {
                 val obj = khatasArr.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
-                val code = obj.optString("code", "").trim().uppercase()
-                val name = obj.optString("name", "").trim()
-                if (code.isEmpty() || name.isEmpty()) continue
-                if (!seenKIds.add(id) || !seenKCodes.add(code)) continue
+                var id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+                if (!seenKIds.add(id)) {
+                    reassignedIds++
+                    id = "${id}_dup_$i"
+                    while (!seenKIds.add(id)) {
+                        id = "${id}_${UUID.randomUUID().toString().take(6)}"
+                    }
+                }
+                var code = obj.optString("code", "").trim().uppercase()
+                if (code.isEmpty() || !seenKCodes.add(code)) {
+                    code = UrduUtils.nextKhataCode(seenKCodes.toList())
+                    seenKCodes.add(code)
+                    renamedCodes++
+                }
+                val name = obj.optString("name", "").trim().ifBlank { "کھاتہ $code" }
                 val curr = obj.optString("currency", "pkr")
                 khataAccounts.add(
                     KhataAccount(
@@ -405,17 +463,20 @@ object BackupManager {
                     val rawId = eObj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
                     var uniqueId = rawId
                     if (!globalSeenEIds.add(uniqueId)) {
+                        reassignedIds++
                         uniqueId = "${id}_$rawId"
                         if (!globalSeenEIds.add(uniqueId)) {
                             uniqueId = "${id}_${rawId}_${UUID.randomUUID()}"
                             globalSeenEIds.add(uniqueId)
                         }
                     }
-                    val date = eObj.optString("date", "").takeIf { UrduUtils.isValidIsoDate(it) } ?: UrduUtils.todayIso()
-                    val time = eObj.optString("time", "").trim()
+                    val date = parseDatePreservingInvalid(eObj.optString("date", ""))
+                    val time = UrduUtils.normalizeTime24(eObj.optString("time", "").trim())
                     val detail = eObj.optString("detail", "")
                     val debit = eObj.optString("debit", "")
                     val credit = eObj.optString("credit", "")
+                    flagIfInvalidAmount(debit)
+                    flagIfInvalidAmount(credit)
                     if (detail.isNotBlank() || debit.isNotBlank() || credit.isNotBlank()) {
                         khataEntries.add(
                             KhataEntry(
@@ -434,10 +495,15 @@ object BackupManager {
             }
         }
 
+        if (renamedCodes > 0) warnings.add("ڈپلیکیٹ کھاتہ کوڈز تبدیل کیے گئے: $renamedCodes (کوئی کھاتہ حذف نہیں ہوا)")
+        if (reassignedIds > 0) warnings.add("ڈپلیکیٹ آئی ڈیز کو نیا یونیک آئی ڈی دیا گیا: $reassignedIds")
+        if (flaggedDates > 0) warnings.add("غلط تاریخ والے ریکارڈز (نشان زدہ): $flaggedDates")
+        if (flaggedAmounts > 0) warnings.add("غلط رقم والے ریکارڈز (نشان زدہ): $flaggedAmounts")
+
         val allDates = buildList {
-            registerEntries.forEach { add(it.entryDate) }
-            journalEntries.forEach { add(it.date) }
-            khataEntries.forEach { add(it.date) }
+            registerEntries.forEach { if (UrduUtils.isValidIsoDate(it.entryDate)) add(it.entryDate) }
+            journalEntries.forEach { if (UrduUtils.isValidIsoDate(it.date)) add(it.date) }
+            khataEntries.forEach { if (UrduUtils.isValidIsoDate(it.date)) add(it.date) }
         }.sorted()
 
         val dateRange = when {
@@ -514,7 +580,12 @@ object BackupManager {
         }
 
         val newState = HisaabState(
-            settings = currentSettings.copy(title = title, lockedDates = lockedDates),
+            settings = currentSettings.copy(
+                title = title,
+                lockedDates = lockedDates,
+                auditRate = auditRate,
+                auditFee = auditFee
+            ),
             parties = parties,
             registerEntries = registerEntries,
             journalEntries = journalEntries,
@@ -532,7 +603,14 @@ object BackupManager {
             registerCount = registerEntries.size,
             journalCount = journalEntries.size,
             cashCountDays = cashCounts.size,
-            khataCount = khataAccounts.size
+            khataCount = khataAccounts.size,
+            sourceFileName = sourceFileName,
+            sourceUsername = sourceUsername,
+            renamedCodes = renamedCodes,
+            reassignedIds = reassignedIds,
+            flaggedDates = flaggedDates,
+            flaggedAmounts = flaggedAmounts,
+            warnings = warnings
         )
 
         return newState to preview

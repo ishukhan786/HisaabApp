@@ -100,6 +100,7 @@ import com.ishtiaquddin.hisaab.data.DailySummaryRow
 import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.data.Party
 import com.ishtiaquddin.hisaab.data.RegisterEntry
+import com.ishtiaquddin.hisaab.data.UNASSIGNED_PARTY_KEY
 import com.ishtiaquddin.hisaab.ui.DateFilterMode
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.LocalIsEnglish
@@ -141,9 +142,18 @@ fun RegisterScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val activeParty = remember(state.parties, filters.selectedParty) {
-        state.parties.find { it.name == filters.selectedParty }?.name
-            ?: state.parties.firstOrNull()?.name
+    val knownPartyNamesTop = remember(state.parties) { state.parties.map { it.name }.toSet() }
+    val hasUnassignedTop = remember(state.registerEntries, knownPartyNamesTop) {
+        state.registerEntries.any { it.branch.isBlank() || it.branch !in knownPartyNamesTop }
+    }
+    val activeParty = remember(state.parties, filters.selectedParty, hasUnassignedTop) {
+        when {
+            filters.selectedParty == UNASSIGNED_PARTY_KEY && hasUnassignedTop -> UNASSIGNED_PARTY_KEY
+            state.parties.any { it.name == filters.selectedParty } -> filters.selectedParty
+            state.parties.isNotEmpty() -> state.parties.first().name
+            hasUnassignedTop -> UNASSIGNED_PARTY_KEY
+            else -> null
+        }
     }
     LaunchedEffect(activeParty, filters.selectedParty) {
         if (activeParty != filters.selectedParty) {
@@ -192,8 +202,17 @@ fun RegisterScreen(
             }
         }
     }
-    val partyCounts = remember(dateScopedEntries) {
-        dateScopedEntries.groupingBy { it.branch }.eachCount()
+    val knownPartyNames = remember(state.parties) { state.parties.map { it.name }.toSet() }
+    val hasAnyUnassigned = remember(state.registerEntries, knownPartyNames) {
+        state.registerEntries.any { it.branch.isBlank() || it.branch !in knownPartyNames }
+    }
+    val partyCounts = remember(dateScopedEntries, knownPartyNames) {
+        dateScopedEntries.groupingBy { r ->
+            if (r.branch.isBlank() || r.branch !in knownPartyNames) UNASSIGNED_PARTY_KEY else r.branch
+        }.eachCount()
+    }
+    val allTimePartyCounts = remember(state.registerEntries) {
+        state.registerEntries.groupingBy { it.branch }.eachCount()
     }
     val feePerEntry = UrduUtils.parseAmount(state.settings.auditFee)
     val totalFee = filteredEntries.size * feePerEntry
@@ -233,7 +252,7 @@ fun RegisterScreen(
         ) {
             // 1. Sleek Borderless Party Strip (horizontal pills + compact Manage button)
             item {
-                if (state.parties.isEmpty()) {
+                if (state.parties.isEmpty() && !hasAnyUnassigned) {
                     Surface(
                         onClick = { if (!isReadOnly) showPartyManager = true },
                         enabled = !isReadOnly,
@@ -273,6 +292,15 @@ fun RegisterScreen(
                                     onClick = { viewModel.selectParty(party.name) }
                                 )
                             }
+                            if (hasAnyUnassigned) {
+                                PartyPillItem(
+                                    name = tr("بغیر پارٹی", "Unassigned"),
+                                    count = partyCounts[UNASSIGNED_PARTY_KEY] ?: 0,
+                                    currencyTag = null,
+                                    selected = activeParty == UNASSIGNED_PARTY_KEY,
+                                    onClick = { viewModel.selectParty(UNASSIGNED_PARTY_KEY) }
+                                )
+                            }
                         }
                         Surface(
                             onClick = { showPartyManager = true },
@@ -301,7 +329,11 @@ fun RegisterScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = activeParty ?: tr("کل مجموعہ حساب", "Total Summary"),
+                            text = when (activeParty) {
+                                UNASSIGNED_PARTY_KEY -> tr("بغیر پارٹی (محفوظ اندراجات)", "Unassigned Entries")
+                                null -> tr("کل مجموعہ حساب", "Total Summary")
+                                else -> activeParty
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = androidx.compose.ui.graphics.Color.White
@@ -796,6 +828,7 @@ fun RegisterScreen(
     if (showPartyManager) {
         PartyManagerDialog(
             parties = state.parties,
+            partyEntryCounts = allTimePartyCounts,
             onAdd = { name, curr, onOk, onErr -> viewModel.addParty(name, curr, onOk, onErr) },
             onUpdate = { old, new, curr, onErr -> viewModel.updateParty(old, new, curr, onErr) },
             onDelete = { viewModel.deleteParty(it) },
@@ -1615,6 +1648,7 @@ private fun RegisterEntryDialog(
 @Composable
 fun PartyManagerDialog(
     parties: List<Party>,
+    partyEntryCounts: Map<String, Int> = emptyMap(),
     onAdd: (String, String, () -> Unit, (String) -> Unit) -> Unit,
     onUpdate: (String, String, String, (String) -> Unit) -> Unit,
     onDelete: (String) -> Unit,
@@ -1623,6 +1657,7 @@ fun PartyManagerDialog(
     var newName by remember { mutableStateOf("") }
     var newCurrency by remember { mutableStateOf("pkr") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var partyPendingDelete by remember { mutableStateOf<Party?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1707,7 +1742,7 @@ fun PartyManagerDialog(
                                     }) {
                                         Text(if (party.currency == "afn") tr("PKR کریں", "Set PKR") else tr("AFN کریں", "Set AFN"))
                                     }
-                                    IconButton(onClick = { onDelete(party.name) }) {
+                                    IconButton(onClick = { partyPendingDelete = party }) {
                                         Icon(Icons.Default.Delete, contentDescription = tr("حذف", "Delete"), tint = HisaabDebitRed)
                                     }
                                 }
@@ -1721,6 +1756,49 @@ fun PartyManagerDialog(
             TextButton(onClick = onDismiss) { Text(tr("بند کریں", "Close")) }
         }
     )
+
+    partyPendingDelete?.let { target ->
+        val count = partyEntryCounts[target.name] ?: 0
+        AlertDialog(
+            onDismissRequest = { partyPendingDelete = null },
+            title = { Text(tr("پارٹی حذف کریں؟", "Delete Party?"), fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (count > 0) {
+                        tr(
+                            "پارٹی «${target.name}» میں $count اندراجات موجود ہیں۔ حذف کرنے پر یہ اندراجات ضائع نہیں ہوں گے بلکہ «بغیر پارٹی» سیکشن میں محفوظ رہیں گے۔ کیا آپ واقعی حذف کرنا چاہتے ہیں؟",
+                            "Party \"${target.name}\" has $count register entries. Deleting it will NOT erase those entries — they will remain visible under \"Unassigned\". Delete this party?"
+                        )
+                    } else {
+                        tr(
+                            "کیا آپ واقعی پارٹی «${target.name}» حذف کرنا چاہتے ہیں؟",
+                            "Are you sure you want to delete party \"${target.name}\"?"
+                        )
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val name = target.name
+                        partyPendingDelete = null
+                        onDelete(name)
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = HisaabDebitRed,
+                        contentColor = androidx.compose.ui.graphics.Color.White
+                    )
+                ) {
+                    Text(tr("ہاں، حذف کریں", "Yes, Delete"), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { partyPendingDelete = null }) {
+                    Text(tr("منسوخ", "Cancel"))
+                }
+            }
+        )
+    }
 }
 
 private enum class SummaryViewTab { DAILY, MONTHLY, DATE_WISE }

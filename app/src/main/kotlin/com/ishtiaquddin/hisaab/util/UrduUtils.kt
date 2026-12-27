@@ -97,7 +97,38 @@ object UrduUtils {
     }
 
     private val STRICT_DECIMAL_REGEX = Regex("^[+-]?(\\d+(\\.\\d*)?|\\.\\d+)$")
+    private val VALID_INTL_GROUPING = Regex("^\\d{1,3}(,\\d{3})+$")
+    private val VALID_PK_GROUPING = Regex("^\\d{1,2}(,\\d{2})*,\\d{3}$")
     private val ZERO_THRESHOLD = BigDecimal("0.005")
+
+    /** Returns true if a non-blank persisted/imported amount string is malformed and would otherwise be treated as 0. */
+    fun isInvalidStoredAmount(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        return parseAmountStrict(raw, allowNegative = true, maxDecimalPlaces = 6).isFailure
+    }
+
+    /** Sums [MonetaryAmount] values strictly per currency using [MonetaryAmount.plus] (never mixes currencies). */
+    fun sumByCurrency(items: Iterable<MonetaryAmount>): Map<String, MonetaryAmount> {
+        val acc = LinkedHashMap<String, MonetaryAmount>()
+        for (item in items) {
+            val cur = item.normalizedCurrency
+            val prev = acc[cur]
+            acc[cur] = if (prev == null) item else prev.plus(item)
+        }
+        return acc
+    }
+
+    /** Formats a per-currency totals map cleanly without ever mixing currencies (e.g. "PKR 50,000 · AED 1,200"). */
+    fun formatCurrencyTotals(totals: Map<String, MonetaryAmount>, useAbs: Boolean = false): String {
+        val nonZero = totals.entries
+            .sortedBy { if (it.key == "pkr") 0 else if (it.key == "aed") 1 else 2 }
+            .filter { it.value.amount.abs() >= ZERO_THRESHOLD }
+        if (nonZero.isEmpty()) return "0"
+        return nonZero.joinToString(" · ") { (cur, money) ->
+            val v = if (useAbs) money.amount.abs() else money.amount
+            "${cur.uppercase(Locale.ENGLISH)} ${formatAmount(v)}"
+        }
+    }
 
     fun normalizeNumericInput(input: String): String {
         val norm = normalizeDigits(input).replace(",", "").replace(" ", "").trim()
@@ -141,6 +172,17 @@ object UrduUtils {
             return Result.failure(
                 IllegalArgumentException("$fieldLabelUr درست نہیں: «$trimmed» — اعشاریہ کے بعد کوما نہیں آ سکتا")
             )
+        }
+
+        // Validate comma grouping when commas are present (reject malformed groupings like "12,34")
+        val unsignedForGrouping = normalized.removePrefix("-").removePrefix("+")
+        val intPartForGrouping = unsignedForGrouping.substringBefore('.')
+        if (intPartForGrouping.contains(',')) {
+            if (!VALID_INTL_GROUPING.matches(intPartForGrouping) && !VALID_PK_GROUPING.matches(intPartForGrouping)) {
+                return Result.failure(
+                    IllegalArgumentException("$fieldLabelUr میں کوما کی ترتیب درست نہیں: «$trimmed»")
+                )
+            }
         }
 
         val noCommas = normalized.replace(",", "")
@@ -326,47 +368,74 @@ object UrduUtils {
     }
 
     fun amountToUrduShort(amount: String): String {
-        val norm = normalizeDigits(amount).replace(",", "").replace(" ", "").trim()
-        if (norm.isEmpty()) return ""
-        val noSign = norm.removePrefix("-").removePrefix("+")
-        val intPart = noSign.substringBefore('.')
-        if (intPart.isEmpty() || !intPart.all { it.isDigit() }) return ""
-        val value = intPart.toBigIntegerOrNull() ?: return ""
-        return bigIntToUrduShort(value)
+        val parsed = parseAmountStrict(amount, allowNegative = true, maxDecimalPlaces = 6).getOrNull() ?: return ""
+        return amountToUrduShort(parsed)
     }
 
-    fun amountToUrduShort(amount: BigDecimal): String =
-        bigIntToUrduShort(amount.abs().toBigInteger())
+    fun amountToUrduShort(amount: BigDecimal): String {
+        val rounded = roundMoney(amount, 2)
+        if (rounded.compareTo(BigDecimal.ZERO) == 0) return "صفر"
+        val isNegative = rounded < BigDecimal.ZERO
+        val absVal = rounded.abs()
+        val intPart = absVal.toBigInteger()
+        val fracPart = absVal.subtract(BigDecimal(intPart))
+            .movePointRight(2)
+            .setScale(0, RoundingMode.HALF_UP)
+            .toInt()
+        val words = buildString {
+            if (isNegative) append("منفی ")
+            append(bigIntToUrduFull(intPart))
+            if (fracPart > 0) {
+                append(" اعشاریہ ")
+                append(URDU_NUMBERS_1_TO_99[fracPart] ?: bigIntToUrduFull(BigInteger.valueOf(fracPart.toLong())))
+            }
+        }
+        return words.trim()
+    }
 
     fun amountToUrduShort(amount: Double): String {
         if (!amount.isFinite()) return ""
         return amountToUrduShort(BigDecimal.valueOf(amount))
     }
 
-    private fun bigIntToUrduShort(value: BigInteger): String {
+    private fun bigIntToUrduFull(value: BigInteger): String {
         if (value == BigInteger.ZERO) return "صفر"
-        if (value >= CRORE) {
-            val crores = value / CRORE
+        val parts = mutableListOf<String>()
+        var rem = value
+
+        if (rem >= CRORE) {
+            val crores = rem / CRORE
+            rem %= CRORE
             val prefix = if (crores < BigInteger.valueOf(100)) {
                 URDU_NUMBERS_1_TO_99[crores.toInt()].orEmpty()
             } else {
-                bigIntToUrduShort(crores)
+                bigIntToUrduFull(crores)
             }
-            return "$prefix کروڑ"
+            if (prefix.isNotEmpty()) parts.add("$prefix کروڑ")
         }
-        if (value >= LAKH) {
-            val lakhs = (value / LAKH).toInt()
-            return "${URDU_NUMBERS_1_TO_99[lakhs].orEmpty()} لاکھ"
+        if (rem >= LAKH) {
+            val lakhs = (rem / LAKH).toInt()
+            rem %= LAKH
+            val w = URDU_NUMBERS_1_TO_99[lakhs].orEmpty()
+            if (w.isNotEmpty()) parts.add("$w لاکھ")
         }
-        if (value >= HAZAR) {
-            val hazar = (value / HAZAR).toInt()
-            return "${URDU_NUMBERS_1_TO_99[hazar].orEmpty()} ہزار"
+        if (rem >= HAZAR) {
+            val hazar = (rem / HAZAR).toInt()
+            rem %= HAZAR
+            val w = URDU_NUMBERS_1_TO_99[hazar].orEmpty()
+            if (w.isNotEmpty()) parts.add("$w ہزار")
         }
-        if (value >= SAU) {
-            val sau = (value / SAU).toInt()
-            return "${URDU_NUMBERS_1_TO_99[sau].orEmpty()} سو"
+        if (rem >= SAU) {
+            val sau = (rem / SAU).toInt()
+            rem %= SAU
+            val w = URDU_NUMBERS_1_TO_99[sau].orEmpty()
+            if (w.isNotEmpty()) parts.add("$w سو")
         }
-        return URDU_NUMBERS_1_TO_99[value.toInt()].orEmpty()
+        if (rem > BigInteger.ZERO) {
+            val w = URDU_NUMBERS_1_TO_99[rem.toInt()].orEmpty()
+            if (w.isNotEmpty()) parts.add(w)
+        }
+        return parts.joinToString(" ")
     }
 
     /**
@@ -399,8 +468,23 @@ object UrduUtils {
 
     fun nowTime24(): String = java.time.LocalTime.now().format(TIME_24_FMT)
 
+    /** Normalizes 24-hour time strings (e.g. "9:00" -> "09:00", "9:5" -> "09:05") for lexical sorting. */
+    fun normalizeTime24(raw: String): String {
+        val t = normalizeDigits(raw).trim()
+        if (t.isEmpty()) return ""
+        val parts = t.split(":")
+        if (parts.size == 2) {
+            val h = parts[0].toIntOrNull()
+            val m = parts[1].toIntOrNull()
+            if (h != null && m != null && h in 0..23 && m in 0..59) {
+                return "%02d:%02d".format(Locale.ENGLISH, h, m)
+            }
+        }
+        return t
+    }
+
     fun formatDisplayTime(time24: String): String {
-        val t = time24.trim()
+        val t = normalizeTime24(time24)
         if (t.isEmpty()) return ""
         return runCatching {
             java.time.LocalTime.parse(t, TIME_24_FMT).format(TIME_12_FMT)

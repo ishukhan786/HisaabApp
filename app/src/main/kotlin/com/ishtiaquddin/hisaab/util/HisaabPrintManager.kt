@@ -290,7 +290,10 @@ object HisaabPrintManager {
         html: String,
         landscape: Boolean
     ) {
-        if (activeWebView != null) return
+        if (activeWebView != null) {
+            android.widget.Toast.makeText(context, "پچھلی رپورٹ تیار ہو رہی ہے، چند سیکنڈ انتظار کریں", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         WebView.enableSlowWholeDocumentDraw()
         val pageWidthPt = if (landscape) 842 else 595   // A4 in points (72 dpi)
         val pageHeightPt = if (landscape) 595 else 842
@@ -601,7 +604,10 @@ object HisaabPrintManager {
         html: String,
         landscape: Boolean
     ) {
-        if (activeWebView != null) return
+        if (activeWebView != null) {
+            android.widget.Toast.makeText(context, "پچھلی رپورٹ تیار ہو رہی ہے، چند سیکنڈ انتظار کریں", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         WebView.enableSlowWholeDocumentDraw()
         val cssWidth = if (landscape) 1123 else 794
         val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
@@ -744,7 +750,10 @@ object HisaabPrintManager {
     }
 
     private fun printHtml(context: Context, jobName: String, html: String, landscape: Boolean) {
-        if (activeWebView != null) return // A print document is already being prepared
+        if (activeWebView != null) {
+            android.widget.Toast.makeText(context, "پچھلی رپورٹ تیار ہو رہی ہے، چند سیکنڈ انتظار کریں", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        } // A print document is already being prepared
         val webView = WebView(context).apply {
             settings.allowFileAccess = true
             settings.textZoom = 100
@@ -1272,6 +1281,7 @@ $CALIBRI_FONT_CSS
                   <div class="detail-item"><span class="detail-label">کھاتہ کوڈ:</span><span class="detail-val num">${esc(account.code)}</span></div>
                   <div class="detail-item"><span class="detail-label">موبائیل نمبر:</span><span class="detail-val num">${esc(account.mobile.ifBlank { "—" })}</span></div>
                   <div class="detail-item"><span class="detail-label">پتہ / مقام:</span><span class="detail-val">${esc(account.address.ifBlank { "—" })}</span></div>
+                  <div class="detail-item"><span class="detail-label">کرنسی:</span><span class="detail-val">${esc(currFull)}</span></div>
                   <div class="detail-item"><span class="detail-label">دورانیہ:</span><span class="detail-val num">$periodText</span></div>
                 </div>
               </div>
@@ -1372,13 +1382,36 @@ $CALIBRI_FONT_CSS
             }
         }
 
-        val totalBanam = calcs.filter { it.net > threshold }.fold(BigDecimal.ZERO) { acc, r -> acc.add(r.net) }
-        val totalJama = calcs.filter { it.net < negThreshold }.fold(BigDecimal.ZERO) { acc, r -> acc.add(r.net.abs()) }
-        val totalNet = totalBanam.subtract(totalJama)
-        val (netClass, netTag) = when {
-            totalNet > threshold -> "bal-banam" to "بنام"
-            totalNet < negThreshold -> "bal-jama" to "جمع"
-            else -> "bal-zero" to "برابر"
+        // Compute per-currency Banam / Jama / Baqaya using MonetaryAmount (NEVER mix PKR and AED!)
+        val currenciesPresent = calcs.map { it.account.currency.lowercase().ifBlank { "pkr" } }
+            .distinct()
+            .sortedBy { if (it == "pkr") 0 else if (it == "aed") 1 else 2 }
+            .ifEmpty { listOf("pkr") }
+        val showCurrencyLabel = currenciesPresent.size > 1 || currenciesPresent.first() != "pkr"
+        val summaryRowsHtml = buildString {
+            currenciesPresent.forEach { curr ->
+                val group = calcs.filter { it.account.currency.lowercase().ifBlank { "pkr" } == curr }
+                val banamMap = UrduUtils.sumByCurrency(
+                    group.filter { it.net > threshold }.map { MonetaryAmount(it.net, curr) }
+                )
+                val jamaMap = UrduUtils.sumByCurrency(
+                    group.filter { it.net < negThreshold }.map { MonetaryAmount(it.net.abs(), curr) }
+                )
+                val cBanam = banamMap[curr]?.amount ?: BigDecimal.ZERO
+                val cJama = jamaMap[curr]?.amount ?: BigDecimal.ZERO
+                val cNet = cBanam.subtract(cJama)
+                val (cNetClass, cNetTag) = when {
+                    cNet > threshold -> "bal-banam" to "بنام"
+                    cNet < negThreshold -> "bal-jama" to "جمع"
+                    else -> "bal-zero" to "برابر"
+                }
+                val currBadge = if (showCurrencyLabel) "<span class='curr-tag'>${curr.uppercase()}</span>" else ""
+                append("<tr>")
+                append("<td class='sum-banam-cell num'>$currBadge ${UrduUtils.formatAmount(cBanam)}</td>")
+                append("<td class='sum-jama-cell num'>$currBadge ${UrduUtils.formatAmount(cJama)}</td>")
+                append("<td class='sum-net-cell $cNetClass'><span class='sum-net-inline'>$currBadge<span class='bal-amt num'>${UrduUtils.formatAmount(cNet.abs())}</span><span class='bal-tag'>$cNetTag</span></span></td>")
+                append("</tr>")
+            }
         }
 
         val now = LocalDateTime.now()
@@ -1489,11 +1522,7 @@ $CALIBRI_FONT_CSS
                   </tr>
                 </thead>
                 <tbody>
-                  <tr>
-                    <td class="sum-banam-cell num">${UrduUtils.formatAmount(totalBanam)}</td>
-                    <td class="sum-jama-cell num">${UrduUtils.formatAmount(totalJama)}</td>
-                    <td class="sum-net-cell $netClass"><span class="sum-net-inline"><span class="bal-amt num">${UrduUtils.formatAmount(totalNet.abs())}</span><span class="bal-tag">$netTag</span></span></td>
-                  </tr>
+                  $summaryRowsHtml
                 </tbody>
               </table>
             </body>
