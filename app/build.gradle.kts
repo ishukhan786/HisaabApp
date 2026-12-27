@@ -20,10 +20,9 @@ android {
     applicationId = "com.ishtiaquddin.hisaab.mobile"
     minSdk = 26
     targetSdk = 36
-    versionCode = 108
-    versionName = "2.3.8"
+    versionCode = 109
+    versionName = "2.3.9"
     buildConfigField("String", "HISAAB_SERVER_URL", "\"${hisaabProp("hisaab.serverUrl")}\"")
-    buildConfigField("String", "HISAAB_SYNC_TOKEN", "\"${hisaabProp("hisaab.syncToken")}\"")
   }
 
   buildTypes {

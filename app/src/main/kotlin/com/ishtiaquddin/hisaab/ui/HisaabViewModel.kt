@@ -56,6 +56,84 @@ data class UiFilters(
     val khataFilterTab: KhataFilterTab = KhataFilterTab.ALL
 )
 
+/**
+ * Coordinates safe logout: flushes pending inputs, syncs to Cloud, and backs up to Google Drive.
+ * Never wipes local data if either Cloud sync or Google Drive backup fails.
+ */
+internal object LogoutCoordinator {
+    suspend fun executeSafeLogout(
+        shouldSyncCloud: Boolean,
+        shouldBackupDrive: Boolean,
+        flushPendingInputs: suspend () -> Unit,
+        syncCloud: suspend () -> Result<Unit>,
+        backupDrive: suspend () -> Result<Unit>,
+        clearLocalAndSignOut: suspend () -> Unit
+    ): Result<Unit> {
+        flushPendingInputs()
+        if (shouldSyncCloud) {
+            val syncRes = syncCloud()
+            if (syncRes.isFailure) {
+                return Result.failure(
+                    syncRes.exceptionOrNull() ?: IllegalStateException("Cloud sync failed before logout")
+                )
+            }
+        }
+        if (shouldBackupDrive) {
+            val driveRes = backupDrive()
+            if (driveRes.isFailure) {
+                return Result.failure(
+                    driveRes.exceptionOrNull() ?: IllegalStateException("Google Drive backup failed before logout")
+                )
+            }
+        }
+        clearLocalAndSignOut()
+        return Result.success(Unit)
+    }
+}
+
+/**
+ * Debounces rapid per-key updates independently so editing key B never cancels key A's pending save.
+ */
+internal class PerDateDebouncer(
+    private val scope: CoroutineScope,
+    private val delayMs: Long
+) {
+    private val jobs = LinkedHashMap<String, Job>()
+    private val pendingActions = LinkedHashMap<String, suspend () -> Unit>()
+
+    @Synchronized
+    fun schedule(key: String, action: suspend () -> Unit) {
+        jobs[key]?.cancel()
+        pendingActions[key] = action
+        jobs[key] = scope.launch {
+            delay(delayMs)
+            val toRun = synchronized(this@PerDateDebouncer) {
+                jobs.remove(key)
+                pendingActions.remove(key)
+            }
+            toRun?.invoke()
+        }
+    }
+
+    suspend fun flushAll() {
+        val actions = synchronized(this) {
+            jobs.values.forEach { it.cancel() }
+            jobs.clear()
+            val copy = pendingActions.values.toList()
+            pendingActions.clear()
+            copy
+        }
+        actions.forEach { it() }
+    }
+
+    @Synchronized
+    fun cancelAll() {
+        jobs.values.forEach { it.cancel() }
+        jobs.clear()
+        pendingActions.clear()
+    }
+}
+
 class HisaabViewModel(application: Application) : AndroidViewModel(application) {
 
     val repository = HisaabRepository(application)
@@ -77,7 +155,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     val isEnglish: StateFlow<Boolean> = _isEnglish.asStateFlow()
 
     private val _usePakistaniCommas = MutableStateFlow(
-        uiPrefs.getBoolean("use_pakistani_commas", false).also { UrduUtils.usePakistaniCommas = it }
+        uiPrefs.getBoolean("use_pakistani_commas", true).also { UrduUtils.usePakistaniCommas = it }
     )
     val usePakistaniCommas: StateFlow<Boolean> = _usePakistaniCommas.asStateFlow()
 
@@ -120,6 +198,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _isLoggingIn = MutableStateFlow(false)
     val isLoggingIn: StateFlow<Boolean> = _isLoggingIn.asStateFlow()
 
+    private val _isLoggingOut = MutableStateFlow(false)
+    val isLoggingOut: StateFlow<Boolean> = _isLoggingOut.asStateFlow()
+
     private val _loginError = MutableStateFlow<String?>(null)
     val loginError: StateFlow<String?> = _loginError.asStateFlow()
 
@@ -144,7 +225,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     private var autoPushJob: Job? = null
     private var pollJob: Job? = null
-    private var cashCountJob: Job? = null
+    private val cashCountDebouncer = PerDateDebouncer(viewModelScope, CASH_COUNT_DEBOUNCE_MS)
 
     // Deleted entries that can still be brought back from their snackbar, by entry id
     private val pendingRegisterUndos = mutableMapOf<String, Pair<Int, RegisterEntry>>()
@@ -265,28 +346,96 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private fun emptyLedger(keep: AppSettings) =
         HisaabState(settings = keep.copy(title = AppSettings().title, lockedDates = emptySet(), lastBackupAt = ""))
 
-    fun logout() {
-        pollJob?.cancel()
-        autoPushJob?.cancel()
-        autoDriveBackupJob?.cancel()
-        cashCountJob?.cancel()
-        driveBackup.clearDriveDirty()
-        cloudSync.logout()
-        val deviceSettings = state.value.settings
+    /**
+     * Safe logout: flushes pending cash counts, syncs to Cloud, and backs up to Google Drive first.
+     * NEVER wipes unsynced local data if either Cloud sync or Google Drive backup fails.
+     */
+    fun logout(
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        if (_isLoggingOut.value) return
         launchSafely {
-            repository.emptyKhataTrash(null)
-            repository.emptyKhataAccountTrash()
-            repository.restoreState(emptyLedger(deviceSettings))
+            _isLoggingOut.value = true
+            try {
+                val hasData = state.value.registerEntries.isNotEmpty() ||
+                    state.value.journalEntries.isNotEmpty() ||
+                    state.value.khataAccounts.isNotEmpty()
+                val result = LogoutCoordinator.executeSafeLogout(
+                    shouldSyncCloud = cloudSync.isEnabled && (hasData || cloudSync.hasUnsyncedChanges(repository)),
+                    shouldBackupDrive = driveBackup.isAutoBackupReady() && hasData,
+                    flushPendingInputs = { cashCountDebouncer.flushAll() },
+                    syncCloud = {
+                        cloudSync.manualSyncToMongo(repository).map { Unit }
+                    },
+                    backupDrive = {
+                        backupToGoogleDriveSyncForLogout()
+                    },
+                    clearLocalAndSignOut = {
+                        pollJob?.cancel()
+                        autoPushJob?.cancel()
+                        autoDriveBackupJob?.cancel()
+                        cashCountDebouncer.cancelAll()
+                        driveBackup.clearDriveDirty()
+                        cloudSync.logout()
+                        val deviceSettings = state.value.settings
+                        repository.emptyKhataTrash(null)
+                        repository.emptyKhataAccountTrash()
+                        repository.restoreState(emptyLedger(deviceSettings))
+                        pendingRegisterUndos.clear()
+                        pendingJournalUndos.clear()
+                        pendingKhataUndos.clear()
+                        _isLoggedIn.value = false
+                        _isAdmin.value = false
+                        _loggedInUsername.value = ""
+                        _adminUsers.value = emptyList()
+                        _inspectedUser.value = null
+                        _loginError.value = null
+                    }
+                )
+                result.fold(
+                    onSuccess = { onSuccess() },
+                    onFailure = { err ->
+                        val msg = err.message ?: msg(
+                            "لاگ آؤٹ منسوخ: ڈیٹا سنک یا بیک اَپ نہیں ہو سکا، آپ کا ڈیٹا محفوظ ہے۔",
+                            "Logout cancelled: sync or Drive backup failed. Your unsynced data was kept safe."
+                        )
+                        showMessage(msg)
+                        onError(msg)
+                    }
+                )
+            } finally {
+                _isLoggingOut.value = false
+            }
         }
-        pendingRegisterUndos.clear()
-        pendingJournalUndos.clear()
-        pendingKhataUndos.clear()
-        _isLoggedIn.value = false
-        _isAdmin.value = false
-        _loggedInUsername.value = ""
-        _adminUsers.value = emptyList()
-        _inspectedUser.value = null
-        _loginError.value = null
+    }
+
+    private suspend fun backupToGoogleDriveSyncForLogout(): Result<Unit> {
+        if (!driveUploadInFlight.compareAndSet(false, true)) {
+            return Result.failure(IllegalStateException(msg("گوگل ڈرائیو بیک اَپ پہلے سے جاری ہے، چند سیکنڈ بعد کوشش کریں", "Google Drive backup is already in progress, please retry in a moment")))
+        }
+        _driveBusy.value = true
+        return try {
+            val snap = state.value
+            val gen = driveBackup.captureDirtyGeneration()
+            val json = withContext(Dispatchers.IO) {
+                BackupManager.exportToDesktopV4Json(snap, _filters.value.registerDate)
+            }
+            driveBackup.uploadBackup(
+                jsonContent = json,
+                username = _loggedInUsername.value,
+                isAutoBackup = false,
+                recordCount = GoogleDriveBackupManager.countRecords(snap),
+                uploadedGeneration = gen
+            ).map {
+                _driveLastBackupAt.value = driveBackup.lastDriveBackupAt
+                repository.markBackupCompleted()
+                Unit
+            }
+        } finally {
+            driveUploadInFlight.set(false)
+            _driveBusy.value = false
+        }
     }
 
     fun loadAdminUsers() {
@@ -429,7 +578,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         autoDriveBackupJob = viewModelScope.launch {
             delay(6_000)
             if (driveBackup.hasPendingDriveBackup() && !_driveBusy.value) {
-                backupToGoogleDriveNow(silent = true, updateTodayIfExists = true)
+                backupToGoogleDriveNow(silent = true, isAutoBackup = true)
             }
         }
     }
@@ -438,19 +587,24 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         autoDriveBackupJob?.cancel()
         if (!_isLoggedIn.value || !driveBackup.hasPendingDriveBackup() || _driveBusy.value) return
         val snapshot = state.value
-        val hasData = snapshot.registerEntries.isNotEmpty() ||
-            snapshot.journalEntries.isNotEmpty() ||
-            snapshot.khataAccounts.isNotEmpty()
-        if (!hasData) return
+        val recordCount = GoogleDriveBackupManager.countRecords(snapshot)
+        if (recordCount == 0) return
         if (!driveUploadInFlight.compareAndSet(false, true)) return
         _driveBusy.value = true
+        val gen = driveBackup.captureDirtyGeneration()
         val regDate = _filters.value.registerDate
         val user = _loggedInUsername.value
         detachedBackupScope.launch {
             try {
                 runCatching {
                     val json = BackupManager.exportToDesktopV4Json(snapshot, regDate)
-                    driveBackup.uploadBackup(json, user, updateTodayIfExists = true).onSuccess {
+                    driveBackup.uploadBackup(
+                        jsonContent = json,
+                        username = user,
+                        isAutoBackup = true,
+                        recordCount = recordCount,
+                        uploadedGeneration = gen
+                    ).onSuccess {
                         _driveLastBackupAt.value = driveBackup.lastDriveBackupAt
                         repository.markBackupCompleted()
                     }
@@ -458,6 +612,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 driveUploadInFlight.set(false)
                 _driveBusy.value = false
+                if (driveBackup.hasPendingDriveBackup() && inForeground.value) {
+                    scheduleAutoDriveBackup()
+                }
             }
         }
     }
@@ -684,10 +841,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setCashCount(isoDate: String, amount: String) {
-        // Typed one character at a time: write (and push) once the user pauses rather than on every keystroke
-        cashCountJob?.cancel()
-        cashCountJob = launchSafely {
-            delay(CASH_COUNT_DEBOUNCE_MS)
+        // Debounce independently per date so switching dates never cancels an earlier date's save
+        cashCountDebouncer.schedule(isoDate) {
             repository.setCashCount(isoDate, amount)
             scheduleAutoPush()
         }
@@ -989,20 +1144,28 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         if (!_isLoggedIn.value || _driveBusy.value) return
         if (!driveBackup.shouldRunAutoBackup()) return
         val s = state.value
-        val hasData = s.registerEntries.isNotEmpty() || s.journalEntries.isNotEmpty() || s.khataAccounts.isNotEmpty()
-        if (!hasData) return
-        backupToGoogleDriveNow(silent = true, updateTodayIfExists = true)
+        if (GoogleDriveBackupManager.countRecords(s) == 0) return
+        backupToGoogleDriveNow(silent = true, isAutoBackup = true)
     }
 
-    fun backupToGoogleDriveNow(silent: Boolean = false, updateTodayIfExists: Boolean = false) {
+    fun backupToGoogleDriveNow(silent: Boolean = false, isAutoBackup: Boolean = false) {
         if (_driveBusy.value || !driveUploadInFlight.compareAndSet(false, true)) return
         launchSafely {
             _driveBusy.value = true
             try {
+                val snap = state.value
+                val gen = driveBackup.captureDirtyGeneration()
+                val recordCount = GoogleDriveBackupManager.countRecords(snap)
                 val json = withContext(Dispatchers.IO) {
-                    BackupManager.exportToDesktopV4Json(state.value, _filters.value.registerDate)
+                    BackupManager.exportToDesktopV4Json(snap, _filters.value.registerDate)
                 }
-                driveBackup.uploadBackup(json, _loggedInUsername.value, updateTodayIfExists = updateTodayIfExists).fold(
+                driveBackup.uploadBackup(
+                    jsonContent = json,
+                    username = _loggedInUsername.value,
+                    isAutoBackup = isAutoBackup,
+                    recordCount = recordCount,
+                    uploadedGeneration = gen
+                ).fold(
                     onSuccess = { file ->
                         _driveLastBackupAt.value = driveBackup.lastDriveBackupAt
                         repository.markBackupCompleted()
@@ -1029,6 +1192,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 driveUploadInFlight.set(false)
                 _driveBusy.value = false
+                // If an edit happened while this upload was in flight, schedule a retry immediately!
+                if (driveBackup.hasPendingDriveBackup()) {
+                    scheduleAutoDriveBackup()
+                }
             }
         }
     }

@@ -611,9 +611,17 @@ class HisaabRepository(context: Context) {
         }
     }
 
-    suspend fun markBackupCompleted() {
+    /**
+     * Records the local backup timestamp WITHOUT incrementing [version] and WITHOUT triggering cloud sync.
+     * `lastBackupAt` is device-local metadata, not an accounting mutation.
+     */
+    suspend fun markBackupCompleted() = withContext(Dispatchers.IO) {
         val now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
-        commitSettings { it.copy(lastBackupAt = now) }
+        writeMutex.withLock {
+            val next = applyBackupTimestampWithoutBumpingVersion(RepoSnapshot(_state.value, version), now)
+            db.saveSettingsOnly(next.state.settings)
+            _state.value = next.state
+        }
     }
 
     suspend fun restoreState(newState: HisaabState) {
@@ -623,5 +631,14 @@ class HisaabRepository(context: Context) {
     companion object {
         private const val LOCKED_DAY_MESSAGE = "یہ دن لاک ہے — پہلے اسے کھلا کریں"
         const val KHATA_TRASH_RETENTION_MS = 30L * 24L * 60L * 60L * 1000L // 30 days (1 month)
+
+        /** Pure version-preserving transition used by [markBackupCompleted]. */
+        internal fun applyBackupTimestampWithoutBumpingVersion(
+            snapshot: RepoSnapshot,
+            timestamp: String
+        ): RepoSnapshot = RepoSnapshot(
+            state = snapshot.state.copy(settings = snapshot.state.settings.copy(lastBackupAt = timestamp)),
+            version = snapshot.version
+        )
     }
 }

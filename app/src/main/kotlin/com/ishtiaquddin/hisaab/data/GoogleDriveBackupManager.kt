@@ -58,6 +58,53 @@ data class DriveBackupFile(
 
 class DriveRecoverableAuthException(val recoveryIntent: Intent?) : Exception("Google Drive permission required")
 
+/**
+ * Tracks Drive dirty state via monotonic edit generations so an upload that finishes
+ * AFTER a newer edit occurred NEVER clears the dirty flag and triggers a retry instead.
+ */
+class DriveDirtyTracker(
+    initialEditGen: Long = 0L,
+    initialBackedUpGen: Long = 0L
+) {
+    @Volatile
+    var editGeneration: Long = initialEditGen
+        private set
+
+    @Volatile
+    var backedUpGeneration: Long = initialBackedUpGen
+        private set
+
+    @Synchronized
+    fun markDirty(): Long {
+        editGeneration++
+        return editGeneration
+    }
+
+    @Synchronized
+    fun captureGeneration(): Long = editGeneration
+
+    /**
+     * Marks [uploadedGeneration] as backed up.
+     * Returns true if dirty was fully cleared (no edits happened during upload),
+     * or false if a newer edit happened mid-upload (caller must retry).
+     */
+    @Synchronized
+    fun markUploaded(uploadedGeneration: Long): Boolean {
+        if (uploadedGeneration > backedUpGeneration) {
+            backedUpGeneration = uploadedGeneration
+        }
+        return !isDirty()
+    }
+
+    @Synchronized
+    fun clearAll() {
+        backedUpGeneration = editGeneration
+    }
+
+    @Synchronized
+    fun isDirty(): Boolean = editGeneration > backedUpGeneration
+}
+
 class GoogleDriveBackupManager(context: Context) {
 
     private val appContext = context.applicationContext
@@ -71,6 +118,51 @@ class GoogleDriveBackupManager(context: Context) {
         private const val DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files"
         private const val MAX_BACKUPS_TO_KEEP = 15
         private const val AUTO_BACKUP_INTERVAL_MS = 24L * 60L * 60L * 1000L // 24 hours
+
+        /** Counts total user records in a state snapshot for auto-backup regression protection. */
+        internal fun countRecords(state: HisaabState): Int =
+            state.parties.size +
+                state.registerEntries.size +
+                state.journalEntries.size +
+                state.cashCounts.size +
+                state.khataAccounts.size +
+                state.khataEntries.size
+
+        /**
+         * Guards auto-backup against overwriting or superseding a good backup with older, empty, or shrunk data.
+         * Manual backups bypass this guard because the user explicitly requested them.
+         */
+        internal fun shouldAllowAutoBackup(
+            candidateRecordCount: Int,
+            candidateSizeBytes: Long,
+            candidateTimestampMs: Long,
+            lastGoodRecordCount: Int,
+            lastGoodSizeBytes: Long,
+            lastGoodTimestampMs: Long
+        ): Boolean {
+            if (candidateRecordCount <= 0 && lastGoodRecordCount > 0) return false
+            if (lastGoodTimestampMs > 0L && candidateTimestampMs < lastGoodTimestampMs) return false
+            if (lastGoodRecordCount > 0 && candidateRecordCount < lastGoodRecordCount) return false
+            if (lastGoodSizeBytes > 0L && candidateSizeBytes < (lastGoodSizeBytes * 8L) / 10L && candidateRecordCount <= lastGoodRecordCount) {
+                return false
+            }
+            return true
+        }
+
+        /** Builds a unique, versioned filename per user and per device so copies never overwrite each other. */
+        internal fun buildVersionedBackupFileName(
+            username: String,
+            deviceId: String,
+            timestamp: String
+        ): String {
+            val safeUser = username.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
+            val safeDev = deviceId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(12).ifBlank { "dev" }
+            return if (safeUser.isNotEmpty()) {
+                "Hisaab-$safeUser-$safeDev-$timestamp.json"
+            } else {
+                "Hisaab-Backup-$safeDev-$timestamp.json"
+            }
+        }
     }
 
     private val signInClient: GoogleSignInClient by lazy {
@@ -93,35 +185,67 @@ class GoogleDriveBackupManager(context: Context) {
             prefs.edit().putString("last_drive_backup_at", value).apply()
         }
 
+    private val dirtyTracker = DriveDirtyTracker(
+        initialEditGen = prefs.getLong("drive_edit_gen", if (prefs.getBoolean("drive_dirty", false)) 1L else 0L),
+        initialBackedUpGen = prefs.getLong("drive_backed_up_gen", 0L)
+    )
+
+    private fun persistDirtyTracker() {
+        prefs.edit()
+            .putLong("drive_edit_gen", dirtyTracker.editGeneration)
+            .putLong("drive_backed_up_gen", dirtyTracker.backedUpGeneration)
+            .putBoolean("drive_dirty", dirtyTracker.isDirty())
+            .apply()
+    }
+
+    val deviceId: String
+        get() {
+            val existing = prefs.getString("device_id", "").orEmpty()
+            if (existing.isNotBlank()) return existing
+            val created = java.util.UUID.randomUUID().toString().replace("-", "").take(6)
+            prefs.edit().putString("device_id", created).apply()
+            return created
+        }
+
+    var lastGoodRecordCount: Int
+        get() = prefs.getInt("last_good_record_count", 0)
+        private set(value) { prefs.edit().putInt("last_good_record_count", value).apply() }
+
+    var lastGoodSizeBytes: Long
+        get() = prefs.getLong("last_good_size_bytes", 0L)
+        private set(value) { prefs.edit().putLong("last_good_size_bytes", value).apply() }
+
+    var lastGoodTimestampMs: Long
+        get() = prefs.getLong("last_good_timestamp_ms", 0L)
+        private set(value) { prefs.edit().putLong("last_good_timestamp_ms", value).apply() }
+
     var lastDriveBackupMs: Long
         get() = prefs.getLong("last_drive_backup_ms", 0L)
         private set(value) {
             prefs.edit().putLong("last_drive_backup_ms", value).apply()
         }
 
-    var driveDirty: Boolean
-        get() = prefs.getBoolean("drive_dirty", false)
-        private set(value) {
-            prefs.edit().putBoolean("drive_dirty", value).apply()
-        }
-
     fun isAutoBackupReady(): Boolean = autoBackupEnabled && getSignedInAccount() != null
 
     fun markDriveDirty() {
         if (isAutoBackupReady()) {
-            driveDirty = true
+            dirtyTracker.markDirty()
+            persistDirtyTracker()
         }
     }
 
     fun clearDriveDirty() {
-        driveDirty = false
+        dirtyTracker.clearAll()
+        persistDirtyTracker()
     }
 
-    fun hasPendingDriveBackup(): Boolean = isAutoBackupReady() && driveDirty
+    fun captureDirtyGeneration(): Long = dirtyTracker.captureGeneration()
+
+    fun hasPendingDriveBackup(): Boolean = isAutoBackupReady() && dirtyTracker.isDirty()
 
     fun shouldRunAutoBackup(): Boolean {
         if (!isAutoBackupReady()) return false
-        if (driveDirty) return true
+        if (dirtyTracker.isDirty()) return true
         val elapsed = System.currentTimeMillis() - lastDriveBackupMs
         return elapsed >= AUTO_BACKUP_INTERVAL_MS
     }
@@ -240,98 +364,86 @@ class GoogleDriveBackupManager(context: Context) {
         return JSONObject(createResp).getString("id")
     }
 
-    private fun findFileByNameInFolder(token: String, folderId: String, fileName: String): String? {
-        val safeName = fileName.replace("'", "\\'")
-        val query = "'$folderId' in parents and name='$safeName' and trashed=false"
-        val encodedQ = URLEncoder.encode(query, "UTF-8")
-        val url = "$DRIVE_FILES_API?q=$encodedQ&fields=files(id,name)&spaces=drive"
-        val resp = httpRequest("GET", url, token)
-        val files = JSONObject(resp).optJSONArray("files") ?: return null
-        if (files.length() == 0) return null
-        return files.getJSONObject(0).optString("id", "").takeIf { it.isNotBlank() }
-    }
-
     suspend fun uploadBackup(
         jsonContent: String,
         username: String = "",
-        updateTodayIfExists: Boolean = false
+        isAutoBackup: Boolean = false,
+        recordCount: Int = -1,
+        uploadedGeneration: Long = dirtyTracker.captureGeneration()
     ): Result<DriveBackupFile> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val nowMs = System.currentTimeMillis()
+                val byteSize = jsonContent.toByteArray(Charsets.UTF_8).size.toLong()
+                if (isAutoBackup && recordCount >= 0) {
+                    val allowed = shouldAllowAutoBackup(
+                        candidateRecordCount = recordCount,
+                        candidateSizeBytes = byteSize,
+                        candidateTimestampMs = nowMs,
+                        lastGoodRecordCount = lastGoodRecordCount,
+                        lastGoodSizeBytes = lastGoodSizeBytes,
+                        lastGoodTimestampMs = lastGoodTimestampMs
+                    )
+                    if (!allowed) {
+                        throw IllegalStateException("Auto-backup skipped to protect newer/larger backup on Drive.")
+                    }
+                }
+
                 val uploaded = withValidToken { token ->
                     val folderId = findOrCreateBackupFolder(token)
-                    val safeUser = username.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
-                    val todayStamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
                     val fullStamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
-                    val fileName = if (updateTodayIfExists) {
-                        if (safeUser.isNotEmpty()) "Hisaab-$safeUser-$todayStamp.json"
-                        else "Hisaab-Backup-$todayStamp.json"
-                    } else {
-                        if (safeUser.isNotEmpty()) "Hisaab-$safeUser-$fullStamp.json"
-                        else "Hisaab-Backup-$fullStamp.json"
-                    }
+                    // Always create a versioned copy per device (never overwrite an existing good file)
+                    val fileName = buildVersionedBackupFileName(username, deviceId, fullStamp)
 
-                    val existingId = if (updateTodayIfExists) {
-                        findFileByNameInFolder(token, folderId, fileName)
-                    } else null
+                    val boundary = "hisaab_drive_boundary_${System.currentTimeMillis()}"
+                    val metaJson = JSONObject().apply {
+                        put("name", fileName)
+                        put("mimeType", "application/json")
+                        put("parents", JSONArray().put(folderId))
+                    }.toString()
 
-                    val resp = if (existingId != null) {
-                        // Update today's auto-backup file in-place so Drive stays clean and always holds latest data
-                        httpRequest(
-                            method = "POST",
-                            urlStr = "$DRIVE_UPLOAD_API/$existingId?uploadType=media&fields=id,name,modifiedTime,size",
-                            token = token,
-                            contentType = "application/json; charset=UTF-8",
-                            body = jsonContent.toByteArray(Charsets.UTF_8),
-                            extraHeaders = mapOf("X-HTTP-Method-Override" to "PATCH")
-                        )
-                    } else {
-                        val boundary = "hisaab_drive_boundary_${System.currentTimeMillis()}"
-                        val metaJson = JSONObject().apply {
-                            put("name", fileName)
-                            put("mimeType", "application/json")
-                            put("parents", JSONArray().put(folderId))
-                        }.toString()
+                    val multipartBody = buildString {
+                        append("--$boundary\r\n")
+                        append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                        append(metaJson)
+                        append("\r\n--$boundary\r\n")
+                        append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                        append(jsonContent)
+                        append("\r\n--$boundary--\r\n")
+                    }.toByteArray(Charsets.UTF_8)
 
-                        val multipartBody = buildString {
-                            append("--$boundary\r\n")
-                            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-                            append(metaJson)
-                            append("\r\n--$boundary\r\n")
-                            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-                            append(jsonContent)
-                            append("\r\n--$boundary--\r\n")
-                        }.toByteArray(Charsets.UTF_8)
-
-                        httpRequest(
-                            method = "POST",
-                            urlStr = "$DRIVE_UPLOAD_API?uploadType=multipart&fields=id,name,modifiedTime,size",
-                            token = token,
-                            contentType = "multipart/related; boundary=$boundary",
-                            body = multipartBody
-                        )
-                    }
+                    val resp = httpRequest(
+                        method = "POST",
+                        urlStr = "$DRIVE_UPLOAD_API?uploadType=multipart&fields=id,name,modifiedTime,size",
+                        token = token,
+                        contentType = "multipart/related; boundary=$boundary",
+                        body = multipartBody
+                    )
                     val obj = JSONObject(resp)
                     val file = DriveBackupFile(
                         id = obj.getString("id"),
                         name = obj.optString("name", fileName),
                         modifiedTime = obj.optString("modifiedTime", Instant.now().toString()),
-                        sizeBytes = obj.optString("size", jsonContent.toByteArray().size.toString()).toLongOrNull()
-                            ?: jsonContent.toByteArray().size.toLong()
+                        sizeBytes = obj.optString("size", byteSize.toString()).toLongOrNull() ?: byteSize
                     )
 
-                    // Prune old backups beyond MAX_BACKUPS_TO_KEEP (best effort)
-                    if (existingId == null) {
-                        runCatching { pruneOldBackups(token, folderId) }
-                    }
+                    // Prune only oldest copies beyond MAX_BACKUPS_TO_KEEP
+                    runCatching { pruneOldBackups(token, folderId) }
 
                     file
                 }
 
                 val nowText = LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy hh:mm a"))
                 lastDriveBackupAt = nowText
-                lastDriveBackupMs = System.currentTimeMillis()
-                driveDirty = false
+                lastDriveBackupMs = nowMs
+                if (recordCount >= 0) {
+                    lastGoodRecordCount = maxOf(lastGoodRecordCount, recordCount)
+                }
+                lastGoodSizeBytes = maxOf(lastGoodSizeBytes, byteSize)
+                lastGoodTimestampMs = maxOf(lastGoodTimestampMs, nowMs)
+                // Only clears dirty if no edit occurred during the upload; otherwise stays dirty for retry!
+                dirtyTracker.markUploaded(uploadedGeneration)
+                persistDirtyTracker()
                 uploaded
             }
         }

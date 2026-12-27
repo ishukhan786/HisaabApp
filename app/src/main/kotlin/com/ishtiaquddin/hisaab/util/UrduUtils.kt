@@ -42,11 +42,11 @@ object UrduUtils {
 
     /**
      * Global number comma system:
-     * false (default) = American / International (1,000,000 / 173,498,640)
-     * true            = Pakistani / South Asian (10,00,000 / 17,34,98,640)
+     * true  (default) = Pakistani / South Asian (10,00,000 / 17,34,98,640)
+     * false           = American / International (1,000,000 / 173,498,640)
      */
     @Volatile
-    var usePakistaniCommas: Boolean = false
+    var usePakistaniCommas: Boolean = true
 
     fun normalizeDigits(input: String): String {
         if (input.isEmpty()) return ""

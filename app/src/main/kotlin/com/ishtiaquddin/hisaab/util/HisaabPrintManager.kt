@@ -536,6 +536,54 @@ object HisaabPrintManager {
         webView.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", null)
     }
 
+    private const val MAX_JPG_BITMAP_BYTES = 16L * 1024L * 1024L // 16 MB max per ARGB_8888 bitmap
+
+    internal data class JpgPageSlice(
+        val srcTopPx: Int,
+        val srcHeightPx: Int,
+        val bmpWidth: Int,
+        val bmpHeight: Int,
+        val scale: Float
+    ) {
+        val estimatedBytes: Long get() = bmpWidth.toLong() * bmpHeight.toLong() * 4L
+    }
+
+    /**
+     * Plans memory-safe JPG page slices so no single ARGB_8888 bitmap ever exceeds [maxBitmapBytes].
+     * Short reports produce 1 slice; tall reports automatically split into crisp multi-page JPGs.
+     */
+    internal fun planJpgPages(
+        viewWidthPx: Int,
+        fullContentHeightPx: Int,
+        targetBitmapWidth: Int,
+        maxBitmapBytes: Long = MAX_JPG_BITMAP_BYTES
+    ): List<JpgPageSlice> {
+        val safeViewW = viewWidthPx.coerceAtLeast(1)
+        val safeContentH = fullContentHeightPx.coerceAtLeast(1)
+        val bmpW = targetBitmapWidth.coerceAtLeast(720)
+        val scale = bmpW.toFloat() / safeViewW.toFloat()
+        val maxBmpH = (maxBitmapBytes / (bmpW.toLong() * 4L)).toInt().coerceAtLeast(400)
+        val maxSrcSliceH = (maxBmpH / scale).toInt().coerceAtLeast(1)
+
+        val pages = mutableListOf<JpgPageSlice>()
+        var y = 0
+        while (y < safeContentH) {
+            val sliceSrcH = minOf(maxSrcSliceH, safeContentH - y).coerceAtLeast(1)
+            val sliceBmpH = (sliceSrcH * scale).toInt().coerceIn(1, maxBmpH)
+            pages.add(
+                JpgPageSlice(
+                    srcTopPx = y,
+                    srcHeightPx = sliceSrcH,
+                    bmpWidth = bmpW,
+                    bmpHeight = sliceBmpH,
+                    scale = scale
+                )
+            )
+            y += sliceSrcH
+        }
+        return pages
+    }
+
     private fun shareHtmlAsJpg(
         context: Context,
         fileName: String,
@@ -601,33 +649,51 @@ object HisaabPrintManager {
                         view.layout(0, 0, viewWidthPx, fullContentH)
 
                         mainHandler.postDelayed({
-                            var bitmap: Bitmap? = null
                             try {
-                                val maxBmpH = 20000
-                                var scale = targetBitmapWidth.toFloat() / viewWidthPx.toFloat()
-                                if (fullContentH * scale > maxBmpH) {
-                                    scale = maxBmpH.toFloat() / fullContentH.toFloat()
-                                }
-                                val bmpW = (viewWidthPx * scale).toInt().coerceAtLeast(1080)
-                                val bmpH = (fullContentH * scale).toInt().coerceIn(400, maxBmpH)
-                                bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-                                val canvas = Canvas(bitmap)
-                                canvas.drawColor(Color.WHITE)
-                                canvas.scale(scale, scale)
-                                view.draw(canvas)
-
+                                val pages = planJpgPages(
+                                    viewWidthPx = viewWidthPx,
+                                    fullContentHeightPx = fullContentH,
+                                    targetBitmapWidth = targetBitmapWidth,
+                                    maxBitmapBytes = MAX_JPG_BITMAP_BYTES
+                                )
                                 val outDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
-                                val outFile = File(outDir, "$fileName.jpg")
-                                FileOutputStream(outFile).use { fos ->
-                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 98, fos)
+                                val uris = ArrayList<android.net.Uri>(pages.size)
+
+                                pages.forEachIndexed { idx, slice ->
+                                    var bitmap: Bitmap? = null
+                                    try {
+                                        bitmap = Bitmap.createBitmap(slice.bmpWidth, slice.bmpHeight, Bitmap.Config.ARGB_8888)
+                                        val canvas = Canvas(bitmap)
+                                        canvas.drawColor(Color.WHITE)
+                                        canvas.scale(slice.scale, slice.scale)
+                                        canvas.translate(0f, -slice.srcTopPx.toFloat())
+                                        view.draw(canvas)
+
+                                        val outName = if (pages.size == 1) "$fileName.jpg" else "$fileName-p${idx + 1}.jpg"
+                                        val outFile = File(outDir, outName)
+                                        FileOutputStream(outFile).use { fos ->
+                                            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, fos)
+                                        }
+                                        uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile))
+                                    } finally {
+                                        bitmap?.recycle()
+                                    }
                                 }
 
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "image/jpeg"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    putExtra(Intent.EXTRA_SUBJECT, fileName)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                val shareIntent = if (uris.size == 1) {
+                                    Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/jpeg"
+                                        putExtra(Intent.EXTRA_STREAM, uris.first())
+                                        putExtra(Intent.EXTRA_SUBJECT, fileName)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                } else {
+                                    Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                        type = "image/jpeg"
+                                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                        putExtra(Intent.EXTRA_SUBJECT, fileName)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
                                 }
                                 val chooser = Intent.createChooser(shareIntent, "JPG شیئر کریں").apply {
                                     if (context !is android.app.Activity) {
@@ -636,7 +702,6 @@ object HisaabPrintManager {
                                 }
                                 runCatching { context.startActivity(chooser) }
                             } finally {
-                                bitmap?.recycle()
                                 activeWebView = null
                                 view.destroy()
                             }

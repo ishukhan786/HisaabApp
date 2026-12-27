@@ -111,10 +111,13 @@ fun SettingsScreen(
     val driveBusy by viewModel.driveBusy.collectAsState()
     val driveBackups by viewModel.driveBackups.collectAsState()
     val driveConsentIntent by viewModel.driveConsentIntent.collectAsState()
+    val isLoggingOut by viewModel.isLoggingOut.collectAsState()
     var titleInput by remember(state.settings.title) { mutableStateOf(state.settings.title) }
     var showPartyManager by remember { mutableStateOf(false) }
     var showChangeAccount by remember { mutableStateOf(false) }
     var showDriveBackupsSheet by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    var logoutError by remember { mutableStateOf<String?>(null) }
     var activeAdminMode by remember { mutableStateOf<AdminSectionMode?>(null) }
 
     if (isAdmin && activeAdminMode != null) {
@@ -229,7 +232,10 @@ fun SettingsScreen(
                         }
                     }
                     Surface(
-                        onClick = { viewModel.logout() },
+                        onClick = {
+                            logoutError = null
+                            showLogoutConfirm = true
+                        },
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.errorContainer
                     ) {
@@ -890,6 +896,82 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!isLoggingOut) showLogoutConfirm = false },
+            shape = RoundedCornerShape(20.dp),
+            icon = {
+                Icon(
+                    Icons.AutoMirrored.Filled.Logout,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = {
+                Text(
+                    tr("لاگ آؤٹ کی تصدیق", "Confirm Logout"),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        tr(
+                            "لاگ آؤٹ کرنے سے پہلے آپ کا تمام ڈیٹا کلاؤڈ پر سنک اور گوگل ڈرائیو پر بیک اَپ کیا جائے گا۔ اگر سنک یا بیک اَپ ناکام ہوا تو آپ کا مقامی ڈیٹا حذف نہیں ہوگا۔",
+                            "Before signing out, your data will be synced to Cloud and backed up to Google Drive. If either fails, your local data will NOT be wiped."
+                        ),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (isLoggingOut) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                tr("ڈیٹا سنک اور بیک اَپ ہو رہا ہے...", "Syncing & backing up data..."),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    if (!logoutError.isNullOrBlank()) {
+                        Text(
+                            text = logoutError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        logoutError = null
+                        viewModel.logout(
+                            onSuccess = { showLogoutConfirm = false },
+                            onError = { logoutError = it }
+                        )
+                    },
+                    enabled = !isLoggingOut,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(tr("سنک کر کے لاگ آؤٹ کریں", "Sync & Logout"), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showLogoutConfirm = false },
+                    enabled = !isLoggingOut
+                ) {
+                    Text(tr("منسوخ", "Cancel"))
+                }
+            }
+        )
     }
 
     if (showPartyManager) {

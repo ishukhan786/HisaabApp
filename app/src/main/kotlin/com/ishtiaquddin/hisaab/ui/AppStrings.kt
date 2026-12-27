@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 
 val LocalIsEnglish = staticCompositionLocalOf { false }
-val LocalUsePakistaniCommas = staticCompositionLocalOf { false }
+val LocalUsePakistaniCommas = staticCompositionLocalOf { true }
 
 @Composable
 fun tr(ur: String, en: String): String = if (LocalIsEnglish.current) en else ur

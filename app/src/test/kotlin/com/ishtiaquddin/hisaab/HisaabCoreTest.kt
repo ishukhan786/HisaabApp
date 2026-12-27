@@ -4,14 +4,26 @@ import com.ishtiaquddin.hisaab.data.AppSettings
 import com.ishtiaquddin.hisaab.data.BackupManager
 import com.ishtiaquddin.hisaab.data.CashBalanceTimeline
 import com.ishtiaquddin.hisaab.data.CloudSyncManager
+import com.ishtiaquddin.hisaab.data.DriveDirtyTracker
+import com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager
+import com.ishtiaquddin.hisaab.data.HisaabRepository
 import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.data.JournalEntry
 import com.ishtiaquddin.hisaab.data.KhataAccount
 import com.ishtiaquddin.hisaab.data.KhataEntry
 import com.ishtiaquddin.hisaab.data.Party
 import com.ishtiaquddin.hisaab.data.RegisterEntry
+import com.ishtiaquddin.hisaab.data.RepoSnapshot
+import com.ishtiaquddin.hisaab.ui.LogoutCoordinator
+import com.ishtiaquddin.hisaab.ui.PerDateDebouncer
+import com.ishtiaquddin.hisaab.util.HisaabPrintManager
 import com.ishtiaquddin.hisaab.util.UrduUtils
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -250,5 +262,284 @@ class HisaabCoreTest {
         )
 
         assertEquals("80000", merged.cashCounts["2026-12-25"])
+    }
+
+    // --- Fix #1: Safe Logout (never wipe unsynced data if sync or Drive backup fails) ---
+
+    @Test
+    fun fix01_logoutNeverWipesLocalDataWhenSyncOrDriveBackupFails() = runTest {
+        var wiped = false
+        val syncFailRes = LogoutCoordinator.executeSafeLogout(
+            shouldSyncCloud = true,
+            shouldBackupDrive = true,
+            flushPendingInputs = {},
+            syncCloud = { Result.failure(IllegalStateException("offline")) },
+            backupDrive = { Result.success(Unit) },
+            clearLocalAndSignOut = { wiped = true }
+        )
+        assertTrue(syncFailRes.isFailure)
+        assertFalse("Local data must NOT be wiped when cloud sync fails", wiped)
+
+        val driveFailRes = LogoutCoordinator.executeSafeLogout(
+            shouldSyncCloud = true,
+            shouldBackupDrive = true,
+            flushPendingInputs = {},
+            syncCloud = { Result.success(Unit) },
+            backupDrive = { Result.failure(IllegalStateException("drive quota")) },
+            clearLocalAndSignOut = { wiped = true }
+        )
+        assertTrue(driveFailRes.isFailure)
+        assertFalse("Local data must NOT be wiped when Drive backup fails", wiped)
+
+        val okRes = LogoutCoordinator.executeSafeLogout(
+            shouldSyncCloud = true,
+            shouldBackupDrive = true,
+            flushPendingInputs = {},
+            syncCloud = { Result.success(Unit) },
+            backupDrive = { Result.success(Unit) },
+            clearLocalAndSignOut = { wiped = true }
+        )
+        assertTrue(okRes.isSuccess)
+        assertTrue("Local data should wipe only after BOTH sync and Drive backup succeed", wiped)
+    }
+
+    // --- Fix #2: Full 3-way value merge for all records, settings, and lockedDates ---
+
+    @Test
+    fun fix02_threeWayMergePreservesServerUpdatesForRecordsSettingsAndLockedDates() {
+        val baseState = HisaabState(
+            settings = AppSettings(
+                title = "Old Branch",
+                auditRate = "75",
+                auditFee = "10",
+                lockedDates = setOf("2026-12-20", "2026-12-21")
+            ),
+            parties = listOf(Party(name = "Alpha", currency = "pkr")),
+            registerEntries = listOf(RegisterEntry(id = "r1", sender = "Old Sender", pkr = "1000")),
+            journalEntries = listOf(JournalEntry(id = "j1", detail = "Old Journal", credit = "500")),
+            khataAccounts = listOf(KhataAccount(id = "k1", code = "2026-001", name = "Old Customer")),
+            khataEntries = listOf(KhataEntry(id = "ke1", khataId = "k1", detail = "Old Detail", debit = "200"))
+        )
+        // Server edited records/settings and unlocked 2026-12-21
+        val server = baseState.copy(
+            settings = baseState.settings.copy(
+                title = "Server Renamed Branch",
+                auditRate = "78.5",
+                lockedDates = setOf("2026-12-20")
+            ),
+            parties = listOf(Party(name = "Alpha", currency = "afn")),
+            registerEntries = listOf(RegisterEntry(id = "r1", sender = "Server Updated Sender", pkr = "2000")),
+            journalEntries = listOf(JournalEntry(id = "j1", detail = "Server Updated Journal", credit = "900")),
+            khataAccounts = listOf(KhataAccount(id = "k1", code = "2026-001", name = "Server Updated Customer")),
+            khataEntries = listOf(KhataEntry(id = "ke1", khataId = "k1", detail = "Server Updated Detail", debit = "450"))
+        )
+        // Local kept stale base values, only locked a new date 2026-12-25
+        val local = baseState.copy(
+            settings = baseState.settings.copy(
+                lockedDates = setOf("2026-12-20", "2026-12-21", "2026-12-25")
+            )
+        )
+
+        val merged = CloudSyncManager.mergeStates(
+            server = server,
+            local = local,
+            base = CloudSyncManager.idsOf(baseState),
+            baseState = baseState
+        )
+
+        assertEquals("Server Renamed Branch", merged.settings.title)
+        assertEquals("78.5", merged.settings.auditRate)
+        assertEquals(setOf("2026-12-20", "2026-12-25"), merged.settings.lockedDates)
+        assertEquals("afn", merged.parties.first().currency)
+        assertEquals("Server Updated Sender", merged.registerEntries.first().sender)
+        assertEquals("Server Updated Journal", merged.journalEntries.first().detail)
+        assertEquals("Server Updated Customer", merged.khataAccounts.first().name)
+        assertEquals("Server Updated Detail", merged.khataEntries.first().detail)
+    }
+
+    // --- Fix #3: syncPass never saves server revision unless merged and applied ---
+
+    @Test
+    fun fix03_syncPassNeverAdvancesRevisionWithoutMergedAndAppliedState() {
+        assertEquals(
+            5L,
+            CloudSyncManager.resolveRevisionAfterConflict(
+                currentRevision = 5L,
+                serverRevision = 9L,
+                serverStateMergedAndApplied = false
+            )
+        )
+        assertEquals(
+            9L,
+            CloudSyncManager.resolveRevisionAfterConflict(
+                currentRevision = 5L,
+                serverRevision = 9L,
+                serverStateMergedAndApplied = true
+            )
+        )
+    }
+
+    // --- Fix #4: Drive dirty flag cleared ONLY if no edit happened during upload ---
+
+    @Test
+    fun fix04_driveDirtyStaysDirtyWhenEditOccursDuringUpload() {
+        val tracker = DriveDirtyTracker()
+        tracker.markDirty()
+        val genBeforeUpload = tracker.captureGeneration()
+
+        // User makes a new edit while the upload is in flight!
+        tracker.markDirty()
+
+        // Upload of older generation finishes -> must NOT clear dirty!
+        val cleared = tracker.markUploaded(genBeforeUpload)
+        assertFalse("Dirty flag must stay set so retry runs", cleared)
+        assertTrue(tracker.isDirty())
+
+        // Retry uploads the newer generation -> now dirty clears cleanly
+        val retryGen = tracker.captureGeneration()
+        val clearedAfterRetry = tracker.markUploaded(retryGen)
+        assertTrue(clearedAfterRetry)
+        assertFalse(tracker.isDirty())
+    }
+
+    // --- Fix #5: markBackupCompleted must not bump repository version ---
+
+    @Test
+    fun fix05_markBackupCompletedDoesNotIncrementRepositoryVersion() {
+        val before = RepoSnapshot(state = HisaabState(), version = 42L)
+        val after = HisaabRepository.applyBackupTimestampWithoutBumpingVersion(before, "27/12/2026 12:50")
+        assertEquals("Repository version must remain unchanged", 42L, after.version)
+        assertEquals("27/12/2026 12:50", after.state.settings.lastBackupAt)
+    }
+
+    // --- Fix #6: Auto backup rejects older/smaller data & keeps versioned per-device copies ---
+
+    @Test
+    fun fix06_autoBackupGuardsAgainstSmallerOrOlderDataAndVersionsPerDevice() {
+        // Empty or shrunk auto-backup must be rejected
+        assertFalse(
+            GoogleDriveBackupManager.shouldAllowAutoBackup(
+                candidateRecordCount = 0,
+                candidateSizeBytes = 200L,
+                candidateTimestampMs = 2000L,
+                lastGoodRecordCount = 50,
+                lastGoodSizeBytes = 12000L,
+                lastGoodTimestampMs = 1000L
+            )
+        )
+        assertFalse(
+            GoogleDriveBackupManager.shouldAllowAutoBackup(
+                candidateRecordCount = 40,
+                candidateSizeBytes = 9000L,
+                candidateTimestampMs = 2000L,
+                lastGoodRecordCount = 50,
+                lastGoodSizeBytes = 12000L,
+                lastGoodTimestampMs = 1000L
+            )
+        )
+        // Older timestamp must be rejected
+        assertFalse(
+            GoogleDriveBackupManager.shouldAllowAutoBackup(
+                candidateRecordCount = 55,
+                candidateSizeBytes = 13000L,
+                candidateTimestampMs = 900L,
+                lastGoodRecordCount = 50,
+                lastGoodSizeBytes = 12000L,
+                lastGoodTimestampMs = 1000L
+            )
+        )
+        // Newer + equal/larger record count is allowed
+        assertTrue(
+            GoogleDriveBackupManager.shouldAllowAutoBackup(
+                candidateRecordCount = 51,
+                candidateSizeBytes = 12500L,
+                candidateTimestampMs = 2000L,
+                lastGoodRecordCount = 50,
+                lastGoodSizeBytes = 12000L,
+                lastGoodTimestampMs = 1000L
+            )
+        )
+        // Per-device versioned filenames are distinct across devices & timestamps
+        val f1 = GoogleDriveBackupManager.buildVersionedBackupFileName("admin", "devA12", "2026-12-27_12-00-00")
+        val f2 = GoogleDriveBackupManager.buildVersionedBackupFileName("admin", "devB99", "2026-12-27_12-00-00")
+        val f3 = GoogleDriveBackupManager.buildVersionedBackupFileName("admin", "devA12", "2026-12-27_12-05-00")
+        assertNotEquals(f1, f2)
+        assertNotEquals(f1, f3)
+        assertTrue(f1.contains("devA12"))
+    }
+
+    // --- Fix #7: setCashCount debounces independently per date ---
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun fix07_setCashCountDebouncesPerDateWithoutCancellingOtherDates() = runTest {
+        val saved = LinkedHashMap<String, String>()
+        val debouncer = PerDateDebouncer(this, delayMs = 450L)
+
+        debouncer.schedule("2026-12-26") { saved["2026-12-26"] = "5000" }
+        advanceTimeBy(100L)
+        debouncer.schedule("2026-12-26") { saved["2026-12-26"] = "5500" } // overrides same date
+        debouncer.schedule("2026-12-27") { saved["2026-12-27"] = "8000" } // different date must NOT cancel 12-26!
+
+        advanceTimeBy(500L)
+        runCurrent()
+
+        assertEquals("5500", saved["2026-12-26"])
+        assertEquals("8000", saved["2026-12-27"])
+    }
+
+    // --- Fix #8: JPG export limits bitmap memory and splits tall documents into pages ---
+
+    @Test
+    fun fix08_jpgExportCapsBitmapMemoryAndSplitsTallDocumentsIntoPages() {
+        val maxBytes = 16L * 1024L * 1024L // 16 MB
+        val pages = HisaabPrintManager.planJpgPages(
+            viewWidthPx = 1080,
+            fullContentHeightPx = 15000,
+            targetBitmapWidth = 2160,
+            maxBitmapBytes = maxBytes
+        )
+        assertTrue("Tall report must split into multiple pages", pages.size > 1)
+        pages.forEach { slice ->
+            assertTrue("Each page bitmap must stay <= 16 MB", slice.estimatedBytes <= maxBytes)
+        }
+        assertEquals(15000, pages.sumOf { it.srcHeightPx })
+    }
+
+    // --- Fix #9: Per-user expiring Bearer token & server-only admin role ---
+
+    @Test
+    fun fix09_authSessionUsesServerAdminRoleAndExpiringToken() {
+        val now = 1_700_000_000_000L
+        // Even if username is "admin", isAdmin MUST be false if server says isAdmin=false!
+        val fakeAdminJson = """{"username":"admin","isAdmin":false,"token":"tok_user_123","expiresIn":3600}"""
+        val nonAdminSession = CloudSyncManager.parseAuthSession(fakeAdminJson, "admin", nowMs = now)
+        assertFalse("Admin role must come strictly from server, never from username", nonAdminSession.isAdmin)
+        assertEquals("tok_user_123", nonAdminSession.token)
+        assertFalse(nonAdminSession.isExpired(now + 1000L))
+        assertTrue(nonAdminSession.isExpired(now + 3_600_001L))
+
+        // Server explicitly grants isAdmin=true
+        val realAdminJson = """{"username":"owner","isAdmin":true,"token":"tok_admin_999","expiresIn":60}"""
+        val adminSession = CloudSyncManager.parseAuthSession(realAdminJson, "owner", nowMs = now)
+        assertTrue(adminSession.isAdmin)
+        assertEquals("tok_admin_999", adminSession.token)
+    }
+
+    // --- Fix #10: Default number format is Pakistani ---
+
+    @Test
+    fun fix10_defaultNumberFormatIsPakistani() {
+        val previous = UrduUtils.usePakistaniCommas
+        try {
+            assertTrue("Default number format must be Pakistani", UrduUtils.usePakistaniCommas)
+            assertEquals("10,00,000", UrduUtils.formatAmount(1_000_000.0))
+            assertEquals("17,34,98,640", UrduUtils.formatAmount(173_498_640.0))
+            // Switching to American also works cleanly
+            UrduUtils.usePakistaniCommas = false
+            assertEquals("1,000,000", UrduUtils.formatAmount(1_000_000.0))
+        } finally {
+            UrduUtils.usePakistaniCommas = previous
+        }
     }
 }
