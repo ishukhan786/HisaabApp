@@ -53,7 +53,7 @@ class CloudSyncManager(context: Context) {
     private val serverUrl: String = BuildConfig.HISAAB_SERVER_URL.trim().trimEnd('/')
 
     private val authToken: String
-        get() = authPrefs.getString("auth_token", "").orEmpty()
+        get() = SecureCredentialStore.getSecret(authPrefs, "auth_token")
 
     private val authTokenExpiresAtMs: Long
         get() = authPrefs.getLong("auth_token_expires_at_ms", 0L)
@@ -95,8 +95,8 @@ class CloudSyncManager(context: Context) {
     }
 
     private fun handleHttpUnauthorized() {
+        SecureCredentialStore.removeSecret(authPrefs, "auth_token")
         authPrefs.edit()
-            .remove("auth_token")
             .putLong("auth_token_expires_at_ms", 0L)
             .apply()
         onTokenExpired?.invoke()
@@ -144,9 +144,9 @@ class CloudSyncManager(context: Context) {
                 .putBoolean("is_logged_in", true)
                 .putString("username", session.username)
                 .putBoolean("is_admin", session.isAdmin)
-                .putString("auth_token", session.token)
                 .putLong("auth_token_expires_at_ms", session.expiresAtMs)
                 .apply()
+            SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token)
             // Same user re-authenticating after token expiry MUST keep sync base & dirty flag intact!
             if (shouldReset) {
                 resetSyncPosition()
@@ -156,11 +156,11 @@ class CloudSyncManager(context: Context) {
     }
 
     fun logout() {
+        SecureCredentialStore.removeSecret(authPrefs, "auth_token")
         authPrefs.edit()
             .putBoolean("is_logged_in", false)
             .putBoolean("is_admin", false)
             .remove("username")
-            .remove("auth_token")
             .remove("auth_token_expires_at_ms")
             .apply()
         resetSyncPosition()
@@ -224,11 +224,13 @@ class CloudSyncManager(context: Context) {
             authPrefs.edit().apply {
                 putString("username", confirmedUser)
                 if (refreshedToken != null) {
-                    putString("auth_token", refreshedToken)
                     val exp = parseExpiryMs(root, System.currentTimeMillis())
                     if (exp > 0L) putLong("auth_token_expires_at_ms", exp)
                 }
             }.apply()
+            if (refreshedToken != null) {
+                SecureCredentialStore.putSecret(authPrefs, "auth_token", refreshedToken)
+            }
             confirmedUser
         }
     }
@@ -430,9 +432,9 @@ class CloudSyncManager(context: Context) {
                 .putBoolean("is_logged_in", true)
                 .putString("username", session.username)
                 .putBoolean("is_admin", session.isAdmin)
-                .putString("auth_token", session.token)
                 .putLong("auth_token_expires_at_ms", session.expiresAtMs)
                 .apply()
+            SecureCredentialStore.putSecret(authPrefs, "auth_token", session.token)
             // Same user re-authenticating after token expiry MUST keep sync base & dirty flag intact!
             if (shouldReset) {
                 resetSyncPosition()
@@ -836,8 +838,7 @@ class CloudSyncManager(context: Context) {
         data class Error(val message: String) : PushOutcome()
     }
 
-    private fun normalizeBaseUrl(raw: String): String =
-        if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+    private fun normalizeBaseUrl(raw: String): String = validateAndNormalizeBaseUrl(raw)
 
     private fun executePull(currentSettings: AppSettings): PullOutcome {
         return runCatching {
@@ -1260,6 +1261,25 @@ class CloudSyncManager(context: Context) {
                 if (resolved != null) result.add(resolved)
             }
             return result
+        }
+
+        /**
+         * Enforces HTTPS for all remote servers while still allowing local loopback/emulator URLs
+         * during development. Prevents accidental cleartext transmission of credentials or ledgers.
+         */
+        internal fun validateAndNormalizeBaseUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            require(trimmed.isNotEmpty()) { "Server URL is not configured." }
+            val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) trimmed else "https://$trimmed"
+            val parsed = URL(withScheme)
+            if (parsed.protocol.equals("http", ignoreCase = true)) {
+                val host = parsed.host.lowercase()
+                val isLocal = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host == "::1"
+                require(isLocal) { "Insecure HTTP server URL is not allowed for remote sync. Use HTTPS." }
+            }
+            return withScheme
         }
     }
 }
