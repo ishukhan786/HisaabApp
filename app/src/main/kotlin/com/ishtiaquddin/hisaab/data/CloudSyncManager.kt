@@ -10,11 +10,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
+import java.util.zip.GZIPOutputStream
 
 data class AdminUserSummary(
     val username: String,
@@ -31,10 +33,13 @@ data class ParsedAuthSession(
     val username: String,
     val isAdmin: Boolean,
     val token: String,
-    val expiresAtMs: Long
+    val expiresAtMs: Long,
+    val maxExpiresAtMs: Long = 0L
 ) {
     fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
-        token.isBlank() || (expiresAtMs > 0L && nowMs >= expiresAtMs)
+        token.isBlank() ||
+            (expiresAtMs > 0L && nowMs >= expiresAtMs) ||
+            (maxExpiresAtMs > 0L && nowMs >= maxExpiresAtMs)
 }
 
 /**
@@ -58,10 +63,15 @@ class CloudSyncManager(context: Context) {
     private val authTokenExpiresAtMs: Long
         get() = authPrefs.getLong("auth_token_expires_at_ms", 0L)
 
+    private val authTokenMaxExpiresAtMs: Long
+        get() = authPrefs.getLong("auth_token_max_expires_at_ms", 0L)
+
     fun hasValidToken(nowMs: Long = System.currentTimeMillis()): Boolean {
         val t = authToken
         if (t.isBlank()) return false
         val exp = authTokenExpiresAtMs
+        val maxExp = authTokenMaxExpiresAtMs
+        if (maxExp > 0L && nowMs >= maxExp) return false
         return exp == 0L || nowMs < exp
     }
 
@@ -98,8 +108,52 @@ class CloudSyncManager(context: Context) {
         SecureCredentialStore.removeSecret(authPrefs, "auth_token")
         authPrefs.edit()
             .putLong("auth_token_expires_at_ms", 0L)
+            .putLong("auth_token_max_expires_at_ms", 0L)
             .apply()
         onTokenExpired?.invoke()
+    }
+
+    /**
+     * Proactively refreshes the sliding Bearer token via POST /api/auth/refresh when nearing
+     * its 24h expiry, while respecting the server's hard maximum session lifetime.
+     */
+    private fun refreshTokenIfNeeded(nowMs: Long = System.currentTimeMillis()) {
+        if (!isEnabled) return
+        if (!shouldRefreshToken(nowMs, authTokenExpiresAtMs, authTokenMaxExpiresAtMs)) return
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val conn = (URL("$base/api/auth/refresh").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                applyAuthHeader(this)
+            }
+            conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            if (code == 401) {
+                handleHttpUnauthorized()
+                return
+            }
+            if (code !in 200..299) return
+            val refreshed = parseAuthSession(body, fallbackUsername = loggedInUsername, nowMs = nowMs)
+            if (refreshed.token.isBlank()) return
+            persistSessionAtomically(
+                storeToken = { SecureCredentialStore.putSecret(authPrefs, "auth_token", refreshed.token) },
+                commitMetadata = {
+                    authPrefs.edit()
+                        .putLong("auth_token_expires_at_ms", refreshed.expiresAtMs)
+                        .apply {
+                            if (refreshed.maxExpiresAtMs > 0L) {
+                                putLong("auth_token_max_expires_at_ms", refreshed.maxExpiresAtMs)
+                            }
+                        }
+                        .commit()
+                }
+            )
+        }
     }
 
     suspend fun loginWithCredentials(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
@@ -150,6 +204,7 @@ class CloudSyncManager(context: Context) {
                         .putString("username", session.username)
                         .putBoolean("is_admin", session.isAdmin)
                         .putLong("auth_token_expires_at_ms", session.expiresAtMs)
+                        .putLong("auth_token_max_expires_at_ms", session.maxExpiresAtMs)
                         .commit()
                 }
             ).getOrElse { err ->
@@ -170,6 +225,7 @@ class CloudSyncManager(context: Context) {
             .putBoolean("is_admin", false)
             .remove("username")
             .remove("auth_token_expires_at_ms")
+            .remove("auth_token_max_expires_at_ms")
             .apply()
         resetSyncPosition()
     }
@@ -448,6 +504,7 @@ class CloudSyncManager(context: Context) {
                         .putString("username", session.username)
                         .putBoolean("is_admin", session.isAdmin)
                         .putLong("auth_token_expires_at_ms", session.expiresAtMs)
+                        .putLong("auth_token_max_expires_at_ms", session.maxExpiresAtMs)
                         .commit()
                 }
             ).getOrElse { err ->
@@ -568,6 +625,7 @@ class CloudSyncManager(context: Context) {
      * was actually merged and applied via `repository.applyRemote(...)` (or saved cleanly via `executePush`).
      */
     private suspend fun syncPass(repository: HisaabRepository, failOnError: Boolean, session: Long): PassResult {
+        refreshTokenIfNeeded()
         val snap = repository.snapshot()
         val currentLocal = snap.state
         val dirty = isDirty || (syncedVersion >= 0 && snap.version != syncedVersion)
@@ -897,12 +955,19 @@ class CloudSyncManager(context: Context) {
                 applyAuthHeader(this)
             }
             val stateJson = JSONObject(BackupManager.exportToDesktopV4Json(state, UrduUtils.todayIso()))
-            val payload = JSONObject().apply {
+            val payloadBytes = JSONObject().apply {
                 put("revision", expectedRevision)
                 put("force", false)
                 put("state", stateJson)
-            }.toString()
-            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            }.toString().toByteArray(Charsets.UTF_8)
+            val useGzip = payloadBytes.size >= GZIP_THRESHOLD_BYTES
+            val wireBytes = if (useGzip) {
+                conn.setRequestProperty("Content-Encoding", "gzip")
+                gzipPayload(payloadBytes)
+            } else {
+                payloadBytes
+            }
+            conn.outputStream.use { it.write(wireBytes) }
 
             val code = conn.responseCode
             val body = readResponseBody(conn)
@@ -999,12 +1064,46 @@ class CloudSyncManager(context: Context) {
                 ?: root?.optString("accessToken")?.takeIf { it.isNotBlank() }
                 ?: ""
             val expiresAtMs = parseExpiryMs(root, nowMs)
+            val maxExpiresAtMs = parseMaxExpiryMs(root)
             return ParsedAuthSession(
                 username = confirmedUser,
                 isAdmin = serverAdmin,
                 token = token,
-                expiresAtMs = expiresAtMs
+                expiresAtMs = expiresAtMs,
+                maxExpiresAtMs = maxExpiresAtMs
             )
+        }
+
+        private fun parseMaxExpiryMs(root: JSONObject?): Long {
+            if (root == null) return 0L
+            val raw = root.optLong("maxExpiresAt", 0L)
+            if (raw > 0L) return if (raw < 10_000_000_000L) raw * 1000L else raw
+            return 0L
+        }
+
+        internal const val TOKEN_REFRESH_WINDOW_MS = 4L * 60L * 60L * 1000L // refresh within 4h of expiry
+        internal const val GZIP_THRESHOLD_BYTES = 8 * 1024 // compress /api/save payloads >= 8 KB
+
+        /** True when token is nearing sliding expiry but still within hard max lifetime. */
+        internal fun shouldRefreshToken(
+            nowMs: Long,
+            expiresAtMs: Long,
+            maxExpiresAtMs: Long,
+            refreshWindowMs: Long = TOKEN_REFRESH_WINDOW_MS
+        ): Boolean {
+            if (expiresAtMs <= 0L) return false
+            if (nowMs >= expiresAtMs) return false
+            if (maxExpiresAtMs > 0L && nowMs >= maxExpiresAtMs) return false
+            val remainingMs = expiresAtMs - nowMs
+            // Avoid refreshing if sliding expiry is already capped at maxExpiresAtMs
+            if (maxExpiresAtMs > 0L && expiresAtMs >= maxExpiresAtMs) return false
+            return remainingMs <= refreshWindowMs
+        }
+
+        internal fun gzipPayload(rawBytes: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream(rawBytes.size / 2)
+            GZIPOutputStream(out).use { it.write(rawBytes) }
+            return out.toByteArray()
         }
 
         private fun parseExpiryMs(root: JSONObject?, nowMs: Long): Long {

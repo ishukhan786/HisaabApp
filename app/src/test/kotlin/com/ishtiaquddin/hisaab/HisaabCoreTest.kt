@@ -1137,4 +1137,55 @@ class HisaabCoreTest {
         val (restoredLegacy, _) = BackupManager.parseDesktopV4Json(legacyRoot.toString())
         assertEquals("Early v2.4.2", restoredLegacy.settings.title)
     }
+
+    @Test
+    fun v244_fix04_slidingTokenRefreshWindowAndMaxLifetime() {
+        val now = 1_700_000_000_000L
+        val maxExp = now + 7L * 24L * 60L * 60L * 1000L
+
+        // Fresh token (20h left) -> no refresh needed yet
+        assertFalse(
+            CloudSyncManager.shouldRefreshToken(
+                nowMs = now,
+                expiresAtMs = now + 20L * 60L * 60L * 1000L,
+                maxExpiresAtMs = maxExp
+            )
+        )
+        // Within 4h refresh window (2h left) and under maxExp -> refresh!
+        assertTrue(
+            CloudSyncManager.shouldRefreshToken(
+                nowMs = now,
+                expiresAtMs = now + 2L * 60L * 60L * 1000L,
+                maxExpiresAtMs = maxExp
+            )
+        )
+        // Already capped at maxExp -> do not spin refresh calls
+        assertFalse(
+            CloudSyncManager.shouldRefreshToken(
+                nowMs = now,
+                expiresAtMs = maxExp,
+                maxExpiresAtMs = maxExp
+            )
+        )
+        // Parse maxExpiresAt from server login/refresh response
+        val session = CloudSyncManager.parseAuthSession(
+            """{"username":"admin","isAdmin":true,"token":"tok.sig","expiresAt":${now + 3600_000L},"maxExpiresAt":$maxExp}""",
+            fallbackUsername = "admin",
+            nowMs = now
+        )
+        assertEquals(maxExp, session.maxExpiresAtMs)
+        assertFalse(session.isExpired(now))
+        assertTrue(session.isExpired(maxExp + 1))
+    }
+
+    @Test
+    fun v244_fix05_gzipSyncPayloadCompressionRoundTrip() {
+        val raw = """{"revision":5,"state":{"version":4,"rows":[${(1..200).joinToString(",") { "{\"id\":\"$it\",\"sender\":\"Ali\"}" }}]}}"""
+        val rawBytes = raw.toByteArray(Charsets.UTF_8)
+        val compressed = CloudSyncManager.gzipPayload(rawBytes)
+        assertTrue("Gzip should significantly shrink repetitive JSON payloads", compressed.size < rawBytes.size / 3)
+
+        val decompressed = java.util.zip.GZIPInputStream(compressed.inputStream()).use { it.readBytes() }.toString(Charsets.UTF_8)
+        assertEquals(raw, decompressed)
+    }
 }
