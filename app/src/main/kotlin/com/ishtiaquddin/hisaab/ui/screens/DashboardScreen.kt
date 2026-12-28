@@ -245,8 +245,20 @@ fun DashboardScreen(
         else khataSummaries.filter { abs(it.netBalance) > 0.005 }.sortedByDescending { abs(it.netBalance) }.take(5)
     }
 
+    val isDark = state.settings.darkTheme
+    val emeraldPrimary = if (isDark) Color(0xFF34D399) else Color(0xFF08745D)
+    val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFE1F3EB)
+    val successGreen = if (isDark) Color(0xFF34D399) else Color(0xFF16834E)
+    val successSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFECFDF5)
+    val dangerRed = if (isDark) Color(0xFFF87171) else Color(0xFFC43B42)
+    val dangerSoftBg = if (isDark) Color(0xFF7F1D1D).copy(alpha = 0.38f) else Color(0xFFFEF2F2)
+    val warningAmber = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val warningSoftBg = if (isDark) Color(0xFF78350F).copy(alpha = 0.38f) else Color(0xFFFEF3C7)
+    val slateAccent = if (isDark) Color(0xFF94A3B8) else Color(0xFF334155)
+    val slateSoftBg = if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)
+
     // 6. Recent Activity (last 6 across Khata, Journal, Register)
-    val recentActivity = remember(state.khataEntries, state.khataAccounts, state.journalEntries, state.registerEntries, isEnglish, usePakistaniCommas) {
+    val recentActivity = remember(state.khataEntries, state.khataAccounts, state.journalEntries, state.registerEntries, isEnglish, usePakistaniCommas, isDark) {
         val accMap = state.khataAccounts.associateBy { it.id }
         val items = mutableListOf<DashActivityItem>()
 
@@ -263,12 +275,12 @@ fun DashboardScreen(
             items += DashActivityItem(
                 id = "k_${e.id}",
                 category = if (isEnglish) "Khata" else "کھاتہ",
-                categoryColor = Color(0xFF047857),
-                categoryBg = Color(0xFFD1FAE5),
+                categoryColor = emeraldPrimary,
+                categoryBg = emeraldSoftBg,
                 title = acc?.name ?: e.detail.ifBlank { if (isEnglish) "Khata Entry" else "کھاتہ اندراج" },
                 subtitle = listOf(e.detail, UrduUtils.formatDisplayDateTime(e.date, e.time)).filter { it.isNotBlank() }.joinToString(" · "),
                 amountText = "${if (isDebit) "−" else "+"}${UrduUtils.formatAmount(amt)}",
-                amountColor = if (isDebit) HisaabDebitRed else HisaabCreditGreen,
+                amountColor = if (isDebit) dangerRed else successGreen,
                 sortKey = "${e.date}_${e.time.ifBlank { "00:00" }}_${e.position.toString().padStart(6, '0')}",
                 onClick = {
                     if (acc != null) {
@@ -292,12 +304,12 @@ fun DashboardScreen(
             items += DashActivityItem(
                 id = "j_${j.id}",
                 category = if (isEnglish) "Journal" else "روزنامچہ",
-                categoryColor = Color(0xFFB45309),
-                categoryBg = Color(0xFFFEF3C7),
+                categoryColor = warningAmber,
+                categoryBg = warningSoftBg,
                 title = j.detail.ifBlank { if (isEnglish) "Journal Entry" else "روزنامچہ اندراج" },
                 subtitle = UrduUtils.formatDisplayDate(j.date),
                 amountText = "${if (isDebit) "−" else "+"}${UrduUtils.formatAmount(amt)}",
-                amountColor = if (isDebit) HisaabDebitRed else HisaabCreditGreen,
+                amountColor = if (isDebit) dangerRed else successGreen,
                 sortKey = "${j.date}_12:00_${j.position.toString().padStart(6, '0')}",
                 onClick = {
                     viewModel.setJournalDate(j.date)
@@ -322,12 +334,12 @@ fun DashboardScreen(
             items += DashActivityItem(
                 id = "r_${r.id}",
                 category = if (isEnglish) "Register" else "رجسٹر",
-                categoryColor = Color(0xFF1D4ED8),
-                categoryBg = Color(0xFFDBEAFE),
+                categoryColor = slateAccent,
+                categoryBg = slateSoftBg,
                 title = titleText,
                 subtitle = listOf(r.branch, UrduUtils.formatDisplayDate(r.entryDate)).filter { it.isNotBlank() }.joinToString(" · "),
                 amountText = amtDisplay,
-                amountColor = Color(0xFF1D4ED8),
+                amountColor = emeraldPrimary,
                 sortKey = "${r.entryDate}_11:00_${r.position.toString().padStart(6, '0')}",
                 onClick = {
                     viewModel.setRegisterDate(r.entryDate)
@@ -341,95 +353,93 @@ fun DashboardScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. MASTER FINANCIAL HERO CARD
+        // 1. MASTER FINANCIAL HERO CARD (Restored Emerald Gradient Hero)
         item {
+            val isBanam = singleCurrencyNet > 0.005
+            val isJama = singleCurrencyNet < -0.005
+            val posLabel = when {
+                isBanam -> tr("بنام (لینا ہے)", "Banam (Receivable)")
+                isJama -> tr("جمع (دینا ہے)", "Jama (Payable)")
+                else -> tr("برابر", "Settled")
+            }
+            val posAmountColor = when {
+                isJama -> Color(0xFF86EFAC)   // Crisp light emerald green on hero (Jama, no minus sign)
+                isBanam -> Color(0xFFFCA5A5)  // Crisp light red on hero (Banam)
+                else -> Color.White
+            }
+
             HeroGradientCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.16f)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color.White.copy(alpha = 0.16f)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.CalendarToday,
-                                    contentDescription = null,
-                                    tint = HisaabGold,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                LtrText(
-                                    text = todayDisplay,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Big Net Position Headline
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = tr("خالص کھاتہ بیلنس", "Net Khata Position"),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.82f)
-                        )
-                        val posLabel = when {
-                            singleCurrencyNet > 0.005 -> tr("لینا ہے", "Receivable")
-                            singleCurrencyNet < -0.005 -> tr("دینا ہے", "Payable")
-                            else -> tr("برابر", "Settled")
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color.White.copy(alpha = 0.18f)
-                        ) {
-                            Text(
-                                text = posLabel,
+                            Icon(
+                                Icons.Default.CalendarToday,
+                                contentDescription = null,
+                                tint = HisaabGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            LtrText(
+                                text = todayDisplay,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = HisaabGold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                color = Color.White
                             )
                         }
                     }
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = posLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = posAmountColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                // Primary Financial Hierarchy: Net Khata Position (No '-' sign; Green for Jama, Red for Banam)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = tr("خالص کھاتہ بیلنس", "Net Khata Position"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.85f)
+                    )
                     AutoSizeLtrText(
                         text = netKhataText,
-                        maxFontSize = 26.sp,
-                        minFontSize = 15.sp,
+                        maxFontSize = 28.sp,
+                        minFontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
+                        color = posAmountColor
                     )
                 }
 
                 // 3 Glass Metric Tiles
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HeroMetricTile(
-                        label = tr("لینا ہے", "Receivable"),
+                        label = tr("قابلِ وصول", "Receivable"),
                         value = totalReceivableText,
                         modifier = Modifier.weight(1f),
                         valueColor = Color(0xFFFCA5A5)
                     )
                     HeroMetricTile(
-                        label = tr("دینا ہے", "Payable"),
+                        label = tr("واجب الادا", "Payable"),
                         value = totalPayableText,
                         modifier = Modifier.weight(1f),
                         valueColor = Color(0xFF86EFAC)
@@ -444,7 +454,7 @@ fun DashboardScreen(
             }
         }
 
-        // 2. QUICK ACTIONS ROW (4 Tactile 1-Tap Buttons)
+        // 2. ENHANCED QUICK ACTIONS ROW (4 Premium Tactile Fintech Cards)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -453,8 +463,9 @@ fun DashboardScreen(
                 QuickActionTile(
                     icon = Icons.Default.People,
                     label = tr("کھاتہ", "Khata"),
-                    accentTop = Color(0xFF10B981),
-                    accentBottom = Color(0xFF047857),
+                    gradTop = Color(0xFF10B981),
+                    gradBottom = Color(0xFF047857),
+                    isDark = isDark,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         viewModel.openKhata(null)
@@ -465,8 +476,9 @@ fun DashboardScreen(
                 QuickActionTile(
                     icon = Icons.Default.AccountBalanceWallet,
                     label = tr("روزنامچہ", "Journal"),
-                    accentTop = Color(0xFFF59E0B),
-                    accentBottom = Color(0xFFD97706),
+                    gradTop = Color(0xFF0D9488),
+                    gradBottom = Color(0xFF0F766E),
+                    isDark = isDark,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         viewModel.setJournalDate(today)
@@ -476,8 +488,9 @@ fun DashboardScreen(
                 QuickActionTile(
                     icon = Icons.Default.Book,
                     label = tr("رجسٹر", "Register"),
-                    accentTop = Color(0xFF3B82F6),
-                    accentBottom = Color(0xFF1D4ED8),
+                    gradTop = Color(0xFF059669),
+                    gradBottom = Color(0xFF065F46),
+                    isDark = isDark,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         viewModel.setRegisterDate(today)
@@ -488,8 +501,9 @@ fun DashboardScreen(
                     icon = Icons.Default.Schedule,
                     label = tr("30+ دن", "Overdue"),
                     badgeCount = overdueAccounts.size,
-                    accentTop = Color(0xFFEF4444),
-                    accentBottom = Color(0xFFB91C1C),
+                    gradTop = if (overdueAccounts.isNotEmpty()) Color(0xFFEF4444) else Color(0xFF10B981),
+                    gradBottom = if (overdueAccounts.isNotEmpty()) Color(0xFFB91C1C) else Color(0xFF047857),
+                    isDark = isDark,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         viewModel.openKhata(null)
@@ -500,7 +514,7 @@ fun DashboardScreen(
             }
         }
 
-        // 3. TODAY'S BUSINESS SNAPSHOT (2x2 Bento Grid)
+        // 3. TODAY'S BUSINESS SNAPSHOT (2x2 Unified Fintech Grid)
         item {
             SectionHeader(title = tr("آج کا کاروباری خلاصہ", "Today's Snapshot"))
         }
@@ -513,8 +527,8 @@ fun DashboardScreen(
                     // Card A: Today's Register
                     BentoSnapshotCard(
                         icon = Icons.Default.Book,
-                        iconTint = Color(0xFF2563EB),
-                        iconBg = Color(0xFFDBEAFE),
+                        iconTint = emeraldPrimary,
+                        iconBg = emeraldSoftBg,
                         title = tr("آج کا رجسٹر", "Today's Register"),
                         primaryValue = "${todayRegisterEntries.size} ${tr("آرڈرز", "Orders")}",
                         subtitle1 = "AED: ${UrduUtils.formatAmount(todayRegAed)}",
@@ -523,6 +537,7 @@ fun DashboardScreen(
                         } else {
                             "PKR: ${UrduUtils.formatAmount(todayRegPkr)}"
                         },
+                        isDark = isDark,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             viewModel.setRegisterDate(today)
@@ -537,17 +552,18 @@ fun DashboardScreen(
                     }
                     BentoSnapshotCard(
                         icon = Icons.Default.AccountBalanceWallet,
-                        iconTint = Color(0xFFD97706),
-                        iconBg = Color(0xFFFEF3C7),
+                        iconTint = emeraldPrimary,
+                        iconBg = emeraldSoftBg,
                         title = tr("آج کا روزنامچہ", "Today's Journal"),
                         primaryValue = "${todayJournalEntries.size} ${tr("اندراجات", "Entries")}",
-                        subtitle1 = "${tr("جمع:", "Cr:")} ${UrduUtils.formatAmount(todayJournalCredit)}",
+                        subtitle1 = "${tr("جمع:", "Credit:")} ${UrduUtils.formatAmount(todayJournalCredit)}",
                         subtitle2 = journalStatus,
                         subtitle2Color = when {
-                            todayCashDiff != null && abs(todayCashDiff) < 0.01 -> HisaabCreditGreen
-                            todayCashDiff != null -> HisaabDebitRed
+                            todayCashDiff != null && abs(todayCashDiff) < 0.01 -> successGreen
+                            todayCashDiff != null -> dangerRed
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
+                        isDark = isDark,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             viewModel.setJournalDate(today)
@@ -563,12 +579,13 @@ fun DashboardScreen(
                     // Card C: Customer Accounts
                     BentoSnapshotCard(
                         icon = Icons.Default.People,
-                        iconTint = Color(0xFF059669),
-                        iconBg = Color(0xFFD1FAE5),
+                        iconTint = emeraldPrimary,
+                        iconBg = emeraldSoftBg,
                         title = tr("کسٹمر کھاتے", "Customer Accounts"),
                         primaryValue = "${state.khataAccounts.size} ${tr("کھاتے", "Total")}",
-                        subtitle1 = "${tr("لینا:", "Recv:")} $receivableCount  ·  ${tr("دینا:", "Pay:")} $payableCount",
+                        subtitle1 = "${tr("وصول:", "Recv:")} $receivableCount · ${tr("ادا:", "Pay:")} $payableCount",
                         subtitle2 = "${state.khataEntries.size} ${tr("کل اندراجات", "total entries")}",
+                        isDark = isDark,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             viewModel.openKhata(null)
@@ -580,14 +597,15 @@ fun DashboardScreen(
                     val hasOverdue = overdueAccounts.isNotEmpty()
                     BentoSnapshotCard(
                         icon = if (hasOverdue) Icons.Default.Warning else Icons.Default.CheckCircle,
-                        iconTint = if (hasOverdue) HisaabDebitRed else HisaabCreditGreen,
-                        iconBg = if (hasOverdue) HisaabDebitRedBg else HisaabCreditGreenBg,
+                        iconTint = if (hasOverdue) dangerRed else successGreen,
+                        iconBg = if (hasOverdue) dangerSoftBg else successSoftBg,
                         title = tr("30+ دن بقایا", "30+ Days Overdue"),
                         primaryValue = if (hasOverdue) "${overdueAccounts.size} ${tr("کھاتے", "Accounts")}" else tr("سب کلیئر", "All Clear"),
-                        primaryColor = if (hasOverdue) HisaabDebitRed else HisaabCreditGreen,
+                        primaryColor = if (hasOverdue) dangerRed else successGreen,
                         subtitle1 = if (hasOverdue) overdueTotalText else tr("کوئی پرانا بقایا نہیں", "No overdue balances"),
-                        subtitle2 = if (hasOverdue) tr("دیکھنے کے لیے کلک کریں", "Tap to review") else tr("بہترین ریکارڈ", "Healthy ledger"),
-                        borderColor = if (hasOverdue) HisaabDebitRed.copy(alpha = 0.35f) else null,
+                        subtitle2 = if (hasOverdue) tr("جائزہ لیں →", "Tap to review →") else tr("بہترین ریکارڈ", "Healthy ledger"),
+                        borderColor = if (hasOverdue) dangerRed.copy(alpha = 0.30f) else null,
+                        isDark = isDark,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             viewModel.openKhata(null)
@@ -606,8 +624,8 @@ fun DashboardScreen(
                 trailing = {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                     ) {
                         Row(modifier = Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             listOf("journal" to tr("روزنامچہ", "Journal"), "khata" to tr("کھاتہ", "Khata")).forEach { (key, lbl) ->
@@ -615,14 +633,14 @@ fun DashboardScreen(
                                 Surface(
                                     onClick = { chartSource = key },
                                     shape = RoundedCornerShape(8.dp),
-                                    color = if (sel) MaterialTheme.colorScheme.primary else Color.Transparent
+                                    color = if (sel) Color(0xFF08745D) else Color.Transparent
                                 ) {
                                     Text(
                                         text = lbl,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                                         color = if (sel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
                                 }
                             }
@@ -632,10 +650,17 @@ fun DashboardScreen(
             )
         }
         item {
-            SevenDayCashflowCard(days = chartData)
+            SevenDayCashflowCard(
+                days = chartData,
+                isDark = isDark,
+                jamaColor = successGreen,
+                banamColor = dangerRed,
+                emeraldSoftBg = emeraldSoftBg,
+                emeraldPrimary = emeraldPrimary
+            )
         }
 
-        // 5. TOP RECEIVABLES / ATTENTION NEEDED
+        // 5. TOP CUSTOMERS PRIORITY LIST
         if (topCustomers.isNotEmpty()) {
             item {
                 SectionHeader(
@@ -646,7 +671,7 @@ fun DashboardScreen(
                             text = tr("سب دیکھیں", "View All"),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = emeraldPrimary,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
@@ -663,15 +688,15 @@ fun DashboardScreen(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         topCustomers.forEachIndexed { idx, summary ->
                             val isRecv = summary.netBalance > 0.005
-                            val fg = if (isRecv) HisaabDebitRed else HisaabCreditGreen
-                            val bg = if (isRecv) HisaabDebitRedBg else HisaabCreditGreenBg
+                            val fg = if (isRecv) successGreen else dangerRed
+                            val bg = if (isRecv) successSoftBg else dangerSoftBg
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Row(
                                     modifier = Modifier
@@ -680,32 +705,40 @@ fun DashboardScreen(
                                             viewModel.openKhata(summary.account.id)
                                             viewModel.selectTab(MainTab.KHATA)
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Text(
                                             text = summary.account.name,
                                             style = MaterialTheme.typography.titleSmall.copy(
+                                                fontSize = 15.sp,
                                                 textDirection = TextDirection.Content
                                             ),
                                             textAlign = TextAlign.Left,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth()
                                         )
                                         if (summary.isOverdue30Days) {
-                                            Text(
-                                                text = tr("30+ دن سے بقایا", "Overdue 30+ days"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = HisaabDebitRed
-                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = dangerSoftBg
+                                            ) {
+                                                Text(
+                                                    text = tr("30+ دن بقایا", "Overdue 30+d"),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = dangerRed,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
                                         }
                                     }
                                     Spacer(Modifier.width(10.dp))
@@ -719,7 +752,7 @@ fun DashboardScreen(
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = fg,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                             )
                                         }
                                         Icon(
@@ -733,7 +766,7 @@ fun DashboardScreen(
                             }
                             if (idx < topCustomers.lastIndex) {
                                 HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f),
                                     modifier = Modifier.padding(horizontal = 14.dp)
                                 )
                             }
@@ -743,7 +776,7 @@ fun DashboardScreen(
             }
         }
 
-        // 6. RECENT ACTIVITY FEED
+        // 6. RECENT ACTIVITY TIMELINE
         if (recentActivity.isNotEmpty()) {
             item {
                 SectionHeader(
@@ -755,7 +788,7 @@ fun DashboardScreen(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                 ) {
@@ -784,7 +817,7 @@ fun DashboardScreen(
                                             ) {
                                                 Text(
                                                     text = act.category,
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                                     fontWeight = FontWeight.Bold,
                                                     color = act.categoryColor,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
@@ -795,7 +828,7 @@ fun DashboardScreen(
                                                 style = MaterialTheme.typography.bodyMedium.copy(
                                                     textDirection = TextDirection.Content
                                                 ),
-                                                textAlign = TextAlign.Left,
+                                                textAlign = TextAlign.Start,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
@@ -822,7 +855,7 @@ fun DashboardScreen(
                             }
                             if (idx < recentActivity.lastIndex) {
                                 HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f),
                                     modifier = Modifier.padding(horizontal = 14.dp)
                                 )
                             }
@@ -835,25 +868,67 @@ fun DashboardScreen(
 }
 
 @Composable
+private fun DashOverviewMetricTile(
+    label: String,
+    value: String,
+    valueColor: Color,
+    containerColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, valueColor.copy(alpha = 0.18f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 9.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            AutoSizeLtrText(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                fontWeight = FontWeight.ExtraBold,
+                color = valueColor,
+                minFontSize = 10.sp
+            )
+        }
+    }
+}
+
+@Composable
 private fun QuickActionTile(
     icon: ImageVector,
     label: String,
-    accentTop: Color,
-    accentBottom: Color,
+    gradTop: Color,
+    gradBottom: Color,
+    isDark: Boolean,
     modifier: Modifier = Modifier,
     badgeCount: Int = 0,
     onClick: () -> Unit
 ) {
-    val grad = remember(accentTop, accentBottom) {
-        Brush.linearGradient(listOf(accentTop, accentBottom))
+    val iconBrush = remember(gradTop, gradBottom) {
+        Brush.linearGradient(listOf(gradTop, gradBottom))
     }
+    val medallionShape = remember { RoundedCornerShape(13.dp) }
     Surface(
         onClick = onClick,
         modifier = modifier,
-        shape = RoundedCornerShape(15.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
-        shadowElevation = 1.dp
+        border = BorderStroke(1.dp, gradBottom.copy(alpha = if (isDark) 0.35f else 0.22f)),
+        shadowElevation = if (isDark) 0.dp else 2.dp
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(
@@ -861,21 +936,28 @@ private fun QuickActionTile(
                     .fillMaxWidth()
                     .padding(vertical = 11.dp, horizontal = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(grad),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    shape = medallionShape,
+                    color = Color.Transparent,
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                    modifier = Modifier.size(42.dp)
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(iconBrush),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
                 Text(
                     text = label,
@@ -889,7 +971,8 @@ private fun QuickActionTile(
             if (badgeCount > 0) {
                 Surface(
                     shape = CircleShape,
-                    color = HisaabDebitRed,
+                    color = Color(0xFFDC2626),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 5.dp, end = 6.dp)
@@ -916,6 +999,7 @@ private fun BentoSnapshotCard(
     primaryValue: String,
     subtitle1: String,
     subtitle2: String,
+    isDark: Boolean,
     modifier: Modifier = Modifier,
     primaryColor: Color? = null,
     subtitle2Color: Color? = null,
@@ -926,7 +1010,7 @@ private fun BentoSnapshotCard(
         onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, borderColor ?: MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
     ) {
@@ -951,7 +1035,7 @@ private fun BentoSnapshotCard(
                         imageVector = icon,
                         contentDescription = null,
                         tint = iconTint,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
                 Text(
@@ -972,7 +1056,7 @@ private fun BentoSnapshotCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = subtitle1,
                     style = MaterialTheme.typography.labelSmall,
@@ -994,27 +1078,77 @@ private fun BentoSnapshotCard(
 }
 
 @Composable
-private fun SevenDayCashflowCard(days: List<DashChartDay>) {
+private fun SevenDayCashflowCard(
+    days: List<DashChartDay>,
+    isDark: Boolean,
+    jamaColor: Color,
+    banamColor: Color,
+    emeraldSoftBg: Color,
+    emeraldPrimary: Color
+) {
+    val totalCredit = remember(days) { days.sumOf { it.credit } }
+    val totalDebit = remember(days) { days.sumOf { it.debit } }
+    val hasAnyData = totalCredit > 0.005 || totalDebit > 0.005
     val maxVal = remember(days) {
         max(1.0, days.maxOfOrNull { max(it.debit, it.credit) } ?: 1.0)
     }
-    val totalCredit = remember(days) { days.sumOf { it.credit } }
-    val totalDebit = remember(days) { days.sumOf { it.debit } }
+    var selectedDayIso by remember(days) { mutableStateOf<String?>(null) }
+    val selectedDay = remember(days, selectedDayIso) { days.find { it.iso == selectedDayIso } }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
     ) {
+        if (!hasAnyData) {
+            // Compact, elegant empty state (never shows a large blank chart box)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(emeraldSoftBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.TrendingUp,
+                        contentDescription = null,
+                        tint = emeraldPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = tr("پچھلے 7 دنوں میں کوئی لین دین نہیں", "No cashflow activity in the last 7 days"),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = tr("اندراج شامل کرنے پر یہاں 7 دن کا گراف نظر آئے گا", "Transactions will appear here automatically"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            return@Card
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Legend + 7-day totals
+            // Legend + 7-day totals (or selected day breakdown)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1030,15 +1164,15 @@ private fun SevenDayCashflowCard(days: List<DashChartDay>) {
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
-                                .background(HisaabCreditGreen)
+                                .background(jamaColor)
                         )
                         Text(
-                            text = "${tr("جمع:", "Jama:")} ${UrduUtils.formatAmount(totalCredit)}",
+                            text = "${tr("جمع:", "Jama:")} ${UrduUtils.formatAmount(selectedDay?.credit ?: totalCredit)}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = HisaabCreditGreen
+                            color = jamaColor
                         )
                     }
                     Row(
@@ -1047,79 +1181,115 @@ private fun SevenDayCashflowCard(days: List<DashChartDay>) {
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
-                                .background(HisaabDebitRed)
+                                .background(banamColor)
                         )
                         Text(
-                            text = "${tr("بنام:", "Banam:")} ${UrduUtils.formatAmount(totalDebit)}",
+                            text = "${tr("بنام:", "Banam:")} ${UrduUtils.formatAmount(selectedDay?.debit ?: totalDebit)}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = HisaabDebitRed
+                            color = banamColor
                         )
                     }
                 }
-                Icon(
-                    Icons.AutoMirrored.Filled.TrendingUp,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
+                if (selectedDay != null) {
+                    Surface(
+                        onClick = { selectedDayIso = null },
+                        shape = RoundedCornerShape(8.dp),
+                        color = emeraldSoftBg
+                    ) {
+                        LtrText(
+                            text = UrduUtils.formatDisplayDate(selectedDay.iso),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = emeraldPrimary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                } else {
+                    LtrText(
+                        text = "Max: ${UrduUtils.formatAmount(maxVal)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
-            // Bars
+            // Scaled Bars with Subtle Baseline & Tap-to-Inspect
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(110.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    days.forEach { day ->
-                        val creditFrac = (day.credit / maxVal).toFloat().coerceIn(0f, 1f)
-                        val debitFrac = (day.debit / maxVal).toFloat().coerceIn(0f, 1f)
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Bottom
-                        ) {
-                            Row(
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(126.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        days.forEach { day ->
+                            val isSelected = selectedDayIso == day.iso
+                            val creditFrac = (day.credit / maxVal).toFloat().coerceIn(0f, 1f)
+                            val debitFrac = (day.debit / maxVal).toFloat().coerceIn(0f, 1f)
+                            Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                verticalAlignment = Alignment.Bottom
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSelected) emeraldSoftBg.copy(alpha = 0.6f) else Color.Transparent)
+                                    .clickable {
+                                        selectedDayIso = if (isSelected) null else day.iso
+                                    }
+                                    .padding(vertical = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Bottom
                             ) {
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .width(9.dp)
-                                        .fillMaxHeight(if (creditFrac > 0f) max(0.07f, creditFrac) else 0.04f)
-                                        .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                        .background(
-                                            if (day.credit > 0.0) HisaabCreditGreen
-                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-                                        )
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(9.dp)
-                                        .fillMaxHeight(if (debitFrac > 0f) max(0.07f, debitFrac) else 0.04f)
-                                        .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                        .background(
-                                            if (day.debit > 0.0) HisaabDebitRed
-                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-                                        )
+                                        .height(100.dp)
+                                        .padding(horizontal = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(9.dp)
+                                            .fillMaxHeight(if (day.credit > 0.005) max(0.06f, creditFrac) else 0.02f)
+                                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                            .background(
+                                                if (day.credit > 0.005) jamaColor
+                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
+                                            )
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(9.dp)
+                                            .fillMaxHeight(if (day.debit > 0.005) max(0.06f, debitFrac) else 0.02f)
+                                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                            .background(
+                                                if (day.debit > 0.005) banamColor
+                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
+                                            )
+                                    )
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    text = day.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) emeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = day.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
                         }
                     }
                 }

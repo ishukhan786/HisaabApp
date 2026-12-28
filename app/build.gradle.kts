@@ -20,8 +20,8 @@ android {
     applicationId = "com.ishtiaquddin.hisaab.mobile"
     minSdk = 26
     targetSdk = 36
-    versionCode = 123
-    versionName = "2.5.7"
+    versionCode = 132
+    versionName = "2.5.16"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "HISAAB_SERVER_URL", "\"${hisaabProp("hisaab.serverUrl")}\"")
   }

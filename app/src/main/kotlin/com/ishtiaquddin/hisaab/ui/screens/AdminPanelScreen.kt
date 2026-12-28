@@ -73,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -599,104 +600,130 @@ private fun UserInspectionDirectoryView(
         val q = userSearch.trim().lowercase()
         if (q.isEmpty()) users else users.filter { it.username.lowercase().contains(q) }
     }
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val emeraldPrimary = if (isDark) Color(0xFF34D399) else Color(0xFF08745D)
+    val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Inspection Hero Header (Read-only, no password/user management)
+        // 1. Unified Fintech Inspection Header Dashboard
         item {
-            HeroGradientCard(compact = true) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(emeraldSoftBg)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (onBack != null) {
-                            IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = tr("واپس", "Back"),
-                                    tint = Color.White
-                                )
-                            }
-                        }
-                        Icon(
-                            Icons.Default.Visibility,
-                            contentDescription = null,
-                            tint = HisaabGold,
-                            modifier = Modifier.size(23.dp)
-                        )
-                        Column {
-                            Text(
-                                tr("یوزر معائنہ اور رپورٹس", "User Inspection & Reports"),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
-                            )
-                            Text(
-                                tr("کھاتے، روزنامچہ اور رجسٹر دیکھیں اور رپورٹ پرنٹ کریں", "View Khata, Journal & Register and print reports"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.85f)
-                            )
-                        }
-                    }
-                    Surface(
-                        onClick = onRefresh,
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.White.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(8.dp),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            if (isLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White
+                            if (onBack != null) {
+                                Surface(
+                                    onClick = onBack,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = tr("واپس", "Back"),
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Icon(
+                                Icons.Default.Visibility,
+                                contentDescription = null,
+                                tint = emeraldPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    tr("یوزر معائنہ اور رپورٹس", "User Inspection & Reports"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                            } else {
-                                Icon(
-                                    Icons.Default.Refresh,
-                                    contentDescription = tr("تازہ کریں", "Refresh"),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
+                                Text(
+                                    tr("کھاتے، روزنامچہ اور رجسٹر دیکھیں اور رپورٹ پرنٹ کریں", "View Khata, Journal & Register and print reports"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            onClick = onRefresh,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.30f)),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (isLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(17.dp),
+                                        strokeWidth = 2.dp,
+                                        color = emeraldPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = tr("تازہ کریں", "Refresh"),
+                                        tint = emeraldPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HeroMetricTile(tr("کل یوزرز", "Users"), users.size.toString(), Modifier.weight(1f), HisaabGold)
-                    HeroMetricTile(
-                        tr("کل کھاتے", "Khatas"),
-                        users.sumOf { it.khataCount }.toString(),
-                        Modifier.weight(1f)
-                    )
-                    HeroMetricTile(
-                        tr("کل رجسٹر", "Register"),
-                        users.sumOf { it.registerCount }.toString(),
-                        Modifier.weight(1f)
-                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        InspectionStatTile(tr("کل یوزرز", "Users"), users.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
+                        InspectionStatTile(tr("کل کھاتے", "Khatas"), users.sumOf { it.khataCount }.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
+                        InspectionStatTile(tr("کل رجسٹر", "Register"), users.sumOf { it.registerCount }.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
+                    }
                 }
             }
         }
 
-        // 2. Search Users Bar
-        if (users.size > 2) {
+        // 2. Modern Compact Search Field (User ID / Username)
+        if (users.isNotEmpty()) {
             item {
                 HisaabSearchBar(
                     value = userSearch,
                     onValueChange = { userSearch = it },
-                    placeholder = tr("یوزر تلاش کریں...", "Search user ID...")
+                    placeholder = tr("یوزر آئی ڈی یا نام تلاش کریں...", "Search by user ID or username..."),
+                    compact = true
                 )
             }
         }
@@ -709,7 +736,7 @@ private fun UserInspectionDirectoryView(
             )
         }
 
-        // 4. Inspection-Only User Cards
+        // 4. Compact Professional User Account Cards
         if (filteredUsers.isEmpty() && !isLoading) {
             item {
                 EmptyStateCard(
@@ -722,6 +749,7 @@ private fun UserInspectionDirectoryView(
             items(filteredUsers, key = { it.username }) { user ->
                 AdminInspectUserCard(
                     user = user,
+                    isDark = isDark,
                     onInspect = { onInspectUser(user.username) }
                 )
             }
@@ -730,22 +758,67 @@ private fun UserInspectionDirectoryView(
 }
 
 @Composable
+private fun InspectionStatTile(
+    label: String,
+    value: String,
+    valueColor: Color,
+    containerColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, valueColor.copy(alpha = 0.18f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 9.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            LtrText(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = valueColor
+            )
+        }
+    }
+}
+
+@Composable
 private fun AdminInspectUserCard(
     user: AdminUserSummary,
+    isDark: Boolean,
     onInspect: () -> Unit
 ) {
     val initial = user.username.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+    val emeraldPrimary = if (isDark) Color(0xFF34D399) else Color(0xFF08745D)
+    val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
+    val amberFg = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val amberBg = if (isDark) Color(0xFF78350F).copy(alpha = 0.40f) else Color(0xFFFEF3C7)
+
     Card(
         onClick = onInspect,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -754,65 +827,93 @@ private fun AdminInspectUserCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(if (user.isAdmin) HisaabGold else MaterialTheme.colorScheme.primaryContainer),
+                        .background(if (user.isAdmin) amberBg else emeraldSoftBg),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = initial,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (user.isAdmin) HisaabInk else MaterialTheme.colorScheme.onPrimaryContainer
+                        color = if (user.isAdmin) amberFg else emeraldPrimary
                     )
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         LtrText(
                             text = user.username,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = if (user.isAdmin) HisaabGold.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant
+                            color = if (user.isAdmin) amberBg else emeraldSoftBg,
+                            border = BorderStroke(1.dp, (if (user.isAdmin) amberFg else emeraldPrimary).copy(alpha = 0.25f))
                         ) {
                             Text(
                                 text = if (user.isAdmin) tr("ایڈمن", "Admin") else tr("یوزر", "User"),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 fontWeight = FontWeight.Bold,
-                                color = if (user.isAdmin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (user.isAdmin) amberFg else emeraldPrimary,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                             )
                         }
                     }
                     Text(
-                        text = tr("کھاتہ، روزنامچہ اور رجسٹر دیکھیں", "View Khata, Journal & Register entries"),
+                        text = tr("کھاتہ، روزنامچہ اور رجسٹر دیکھیں", "Khata, Journal & Register records"),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MetricChip(tr("کھاتے", "Khatas"), user.khataCount.toString(), Modifier.weight(1f))
-                MetricChip(tr("رجسٹر", "Register"), user.registerCount.toString(), Modifier.weight(1f))
-                MetricChip(tr("روزنامچہ", "Journal"), user.journalCount.toString(), Modifier.weight(1f))
+            // Compact unified 3-metric bar
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(tr("کھاتے", "Khatas"), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LtrText(user.khataCount.toString(), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Box(modifier = Modifier.width(1.dp).height(22.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)))
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(tr("رجسٹر", "Register"), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LtrText(user.registerCount.toString(), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Box(modifier = Modifier.width(1.dp).height(22.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)))
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(tr("روزنامچہ", "Journal"), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LtrText(user.journalCount.toString(), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
             }
 
             Surface(
                 onClick = onInspect,
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-                modifier = Modifier.fillMaxWidth()
+                color = emeraldSoftBg,
+                border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -820,14 +921,14 @@ private fun AdminInspectUserCard(
                         Icons.Default.Visibility,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = emeraldPrimary
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         tr("اندراجات دیکھیں اور رپورٹ پرنٹ کریں", "Inspect Entries & Print Reports"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = emeraldPrimary
                     )
                 }
             }

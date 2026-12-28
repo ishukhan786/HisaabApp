@@ -157,7 +157,8 @@ private data class KhataSummary(
     val totalDebit: Double,
     val totalCredit: Double,
     val netBalance: Double, // positive = قابلِ وصول (لینا ہے), negative = واجب الادا (دینا ہے)
-    val isOverdue30Days: Boolean
+    val isOverdue30Days: Boolean,
+    val lastTxDate: String? = null
 )
 
 @Composable
@@ -184,6 +185,7 @@ fun KhataScreen(
             account = selectedAccount,
             entries = accountEntries,
             trashItems = accountTrash,
+            isDark = state.settings.darkTheme,
             onBack = { viewModel.openKhata(null) },
             viewModel = viewModel
         )
@@ -215,7 +217,7 @@ private fun KhataDirectoryView(
             val net = d - c
             val lastDate = rows.maxOfOrNull { it.date }
             val overdue = net > 0.005 && lastDate != null && UrduUtils.daysBetween(lastDate, today) >= 30
-            KhataSummary(acc, d, c, net, overdue)
+            KhataSummary(acc, d, c, net, overdue, lastDate)
         }
     }
 
@@ -233,6 +235,16 @@ private fun KhataDirectoryView(
     val totalReceivablesText = UrduUtils.formatAmount(totalReceivables)
     val totalPayablesText = UrduUtils.formatAmount(totalPayables)
     val netAllText = UrduUtils.formatAmount(netAll)
+
+    val isDark = state.settings.darkTheme
+    val emeraldAccent = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+    val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.45f) else Color(0xFFECFDF5)
+    val payableOrange = if (isDark) Color(0xFFFB923C) else Color(0xFFEA580C)
+    val payableOrangeBg = if (isDark) Color(0xFF7C2D12).copy(alpha = 0.40f) else Color(0xFFFFF7ED)
+    val negativeRed = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+    val negativeRedBg = if (isDark) Color(0xFF7F1D1D).copy(alpha = 0.40f) else Color(0xFFFEF2F2)
+    val netColor = if (netAll < BigDecimal.ZERO) negativeRed else emeraldAccent
+    val netBg = if (netAll < BigDecimal.ZERO) negativeRedBg else emeraldSoftBg
 
     val filtered = remember(summaries, filters.khataSearch, filters.khataFilterTab) {
         val q = filters.khataSearch.trim().lowercase()
@@ -257,14 +269,21 @@ private fun KhataDirectoryView(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
+        containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
             if (!isReadOnly) {
                 FloatingActionButton(
                     onClick = { showAccountDialog = true },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = Color(0xFF047857),
+                    contentColor = Color.White,
+                    modifier = Modifier.size(56.dp)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "نیا کسٹمر کھاتہ")
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = tr("نیا کسٹمر کھاتہ", "Add Customer"),
+                        modifier = Modifier.size(26.dp)
+                    )
                 }
             }
         }
@@ -273,10 +292,10 @@ private fun KhataDirectoryView(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Search + Deleted Accounts Recycle Bin
+            // 1. Prominent Search Field + Recycle Bin Button
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -287,28 +306,28 @@ private fun KhataDirectoryView(
                         HisaabSearchBar(
                             value = filters.khataSearch,
                             onValueChange = { viewModel.setKhataSearch(it) },
-                            placeholder = tr("کھاتے دار تلاش کریں (نام، کوڈ، موبائیل)...", "Search customer (name, code, mobile)...")
+                            placeholder = tr("کسٹمر تلاش کریں (نام، کوڈ، موبائیل)...", "Search customer (name, code, mobile)...")
                         )
                     }
                     Surface(
                         onClick = { showAllTrashSheet = true },
                         shape = RoundedCornerShape(14.dp),
-                        color = if (state.khataAccountTrash.isNotEmpty()) HisaabDebitRedBg else MaterialTheme.colorScheme.surface,
+                        color = if (state.khataAccountTrash.isNotEmpty()) negativeRedBg else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             1.dp,
-                            if (state.khataAccountTrash.isNotEmpty()) HisaabDebitRed.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+                            if (state.khataAccountTrash.isNotEmpty()) negativeRed.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
                         ),
-                        modifier = Modifier.height(54.dp)
+                        modifier = Modifier.height(52.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 13.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 Icons.Default.RestoreFromTrash,
                                 contentDescription = tr("حذف شدہ کھاتے", "Deleted Accounts"),
-                                tint = if (state.khataAccountTrash.isNotEmpty()) HisaabDebitRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (state.khataAccountTrash.isNotEmpty()) negativeRed else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(21.dp)
                             )
                             if (state.khataAccountTrash.isNotEmpty()) {
@@ -316,7 +335,7 @@ private fun KhataDirectoryView(
                                     text = state.khataAccountTrash.size.toString(),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = HisaabDebitRed
+                                    color = negativeRed
                                 )
                             }
                         }
@@ -324,7 +343,7 @@ private fun KhataDirectoryView(
                 }
             }
 
-            // 2. Compact Khata Summary Hero Card
+            // 2. Khata Overview Hero Card (Restored Emerald Gradient Background)
             item {
                 HeroGradientCard(compact = true) {
                     Row(
@@ -374,50 +393,71 @@ private fun KhataDirectoryView(
                         )
                         HeroMetricTile(
                             label = tr("خالص بقایا", "Net Balance"),
-                            value = netAllText,
+                            value = UrduUtils.formatAmount(netAll.abs()),
                             modifier = Modifier.weight(1f),
-                            valueColor = HisaabGold
+                            valueColor = when {
+                                netAll < BigDecimal.ZERO -> Color(0xFFBBF7D0)
+                                netAll > BigDecimal.ZERO -> Color(0xFFFECACA)
+                                else -> HisaabGold
+                            }
                         )
                     }
                 }
             }
 
-            // 3. Compact Filter Pills (no wasted touch-target gap)
+            // 3. Modern Customer Filter Chips with Category Counts
             item {
                 val recCount = summaries.count { it.netBalance > 0.005 }
                 val payCount = summaries.count { it.netBalance < -0.005 }
                 val overCount = summaries.count { it.isOverdue30Days }
                 val filterSpecs = listOf(
-                    KhataFilterTab.ALL to tr("تمام (${summaries.size})", "All (${summaries.size})"),
-                    KhataFilterTab.RECEIVABLES to tr("قابلِ وصول ($recCount)", "Receivable ($recCount)"),
-                    KhataFilterTab.PAYABLES to tr("واجب الادا ($payCount)", "Payable ($payCount)"),
-                    KhataFilterTab.OVERDUE to tr("30+ دن ($overCount)", "30+ Days ($overCount)")
+                    Triple(KhataFilterTab.ALL, tr("تمام کسٹمرز", "All Customers"), summaries.size),
+                    Triple(KhataFilterTab.RECEIVABLES, tr("قابلِ وصول", "Receivable"), recCount),
+                    Triple(KhataFilterTab.PAYABLES, tr("واجب الادا", "Payable"), payCount),
+                    Triple(KhataFilterTab.OVERDUE, tr("30+ دن", "30+ Days"), overCount)
                 )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    filterSpecs.forEach { (tab, label) ->
+                    filterSpecs.forEach { (tab, label, count) ->
                         val selected = filters.khataFilterTab == tab
                         Surface(
                             onClick = { viewModel.setKhataFilterTab(tab) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(22.dp),
+                            color = if (selected) Color(0xFF047857) else MaterialTheme.colorScheme.surface,
                             border = BorderStroke(
                                 1.dp,
-                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                                if (selected) Color(0xFF047857) else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
                             )
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    LtrText(
+                                        text = count.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -432,25 +472,25 @@ private fun KhataDirectoryView(
                         Surface(
                             onClick = { showAllKhataReport = true },
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+                            color = emeraldSoftBg,
+                            border = BorderStroke(1.dp, emeraldAccent.copy(alpha = 0.30f))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Description,
                                     contentDescription = tr("فہرست رپورٹ", "List Report"),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
+                                    tint = emeraldAccent,
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = tr("فہرست رپورٹ", "List Report"),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = emeraldAccent
                                 )
                             }
                         }
@@ -469,56 +509,112 @@ private fun KhataDirectoryView(
             } else {
                 items(filtered, key = { it.account.id }) { item ->
                     val (badgeBg, badgeFg, statusLabel) = when {
-                        item.netBalance > 0.005 -> Triple(HisaabDebitRedBg, HisaabDebitRed, tr("لینا ہے", "Receivable"))
-                        item.netBalance < -0.005 -> Triple(HisaabCreditGreenBg, HisaabCreditGreen, tr("دینا ہے", "Payable"))
+                        item.netBalance > 0.005 -> Triple(emeraldSoftBg, emeraldAccent, tr("قابلِ وصول", "Receivable"))
+                        item.netBalance < -0.005 -> Triple(payableOrangeBg, payableOrange, tr("واجب الادا", "Payable"))
                         else -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, tr("برابر", "Settled"))
                     }
+                    val formattedLastDate = item.lastTxDate?.let { UrduUtils.formatDisplayDate(it) }
                     Card(
                         onClick = { viewModel.openKhata(item.account.id) },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (item.isOverdue30Days) negativeRed.copy(alpha = 0.28f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                        )
                     ) {
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = item.account.name,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        textDirection = TextDirection.Content
-                                    ),
-                                    textAlign = TextAlign.Left,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                // Left: Customer Name + Last Transaction Date & Subtle Overdue Indicator
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = item.account.name,
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 15.sp,
+                                            textDirection = TextDirection.Content
+                                        ),
+                                        textAlign = TextAlign.Left,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AccessTime,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = formattedLastDate ?: tr("کوئی اندراج نہیں", "No entries yet"),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                        if (item.isOverdue30Days) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = negativeRedBg
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(5.dp)
+                                                            .background(negativeRed, RoundedCornerShape(3.dp))
+                                                    )
+                                                    Text(
+                                                        text = tr("30+ دن", "30+d"),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = negativeRed
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Spacer(Modifier.width(12.dp))
+
+                                // Right: Outstanding Balance + Status Pill
                                 Column(
                                     horizontalAlignment = Alignment.End,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     LtrText(
                                         text = UrduUtils.formatAmount(abs(item.netBalance)),
-                                        style = MaterialTheme.typography.titleSmall,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                                         fontWeight = FontWeight.ExtraBold,
                                         color = badgeFg
                                     )
-                                    Surface(shape = RoundedCornerShape(6.dp), color = badgeBg) {
+                                    Surface(shape = RoundedCornerShape(8.dp), color = badgeBg) {
                                         Text(
                                             text = statusLabel,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                             fontWeight = FontWeight.SemiBold,
                                             color = badgeFg,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                         )
                                     }
                                 }
@@ -589,10 +685,51 @@ private fun KhataDirectoryView(
 }
 
 @Composable
+private fun KhataOverviewMetricTile(
+    label: String,
+    value: String,
+    valueColor: Color,
+    containerColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, valueColor.copy(alpha = 0.18f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            AutoSizeLtrText(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                fontWeight = FontWeight.ExtraBold,
+                color = valueColor,
+                minFontSize = 11.sp
+            )
+        }
+    }
+}
+
+@Composable
 private fun KhataDetailView(
     account: KhataAccount,
     entries: List<KhataEntry>,
     trashItems: List<KhataTrashItem>,
+    isDark: Boolean = false,
     onBack: () -> Unit,
     viewModel: HisaabViewModel
 ) {
@@ -614,6 +751,27 @@ private fun KhataDetailView(
     val entriesNewestFirst = remember(entries, runningBalances) {
         entries.zip(runningBalances).asReversed()
     }
+    var txSearch by remember(account.id) { mutableStateOf("") }
+    val visibleEntries = remember(entriesNewestFirst, txSearch) {
+        val q = txSearch.trim().lowercase()
+        if (q.isEmpty()) entriesNewestFirst
+        else entriesNewestFirst.filter { (e, _) ->
+            e.detail.lowercase().contains(q) ||
+                e.date.contains(q) ||
+                UrduUtils.formatDisplayDate(e.date).lowercase().contains(q) ||
+                e.debit.contains(q) ||
+                e.credit.contains(q)
+        }
+    }
+
+    val emeraldAccent = if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+    val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFECFDF5)
+    val debitRed = if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+    val debitSoftBg = if (isDark) Color(0xFF7F1D1D).copy(alpha = 0.36f) else Color(0xFFFEF2F2)
+    val payableOrange = if (isDark) Color(0xFFFB923C) else Color(0xFFEA580C)
+    val payableSoftBg = if (isDark) Color(0xFF7C2D12).copy(alpha = 0.38f) else Color(0xFFFFF7ED)
+    val netColor = if (netBalance < -0.005) payableOrange else emeraldAccent
+    val netSoftBg = if (netBalance < -0.005) payableSoftBg else emeraldSoftBg
 
     var showEditAccount by remember { mutableStateOf(false) }
     var showCustomerDetails by remember { mutableStateOf(false) }
@@ -624,9 +782,11 @@ private fun KhataDetailView(
     var entryDialogDefaultDebit by remember { mutableStateOf(true) }
     var showEntryDialog by remember { mutableStateOf(false) }
     var showPrintDialog by remember { mutableStateOf(false) }
+    val isReadOnlyDetail = LocalIsReadOnly.current
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
         Box(
@@ -634,192 +794,300 @@ private fun KhataDetailView(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 80.dp),
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            // Compact Header Card: Customer Name + Code + Details trigger + Compact 3-Metric Row
+            // 1. Unified Customer Profile Header + Financial Summary Card
             item {
-                HeroGradientCard(compact = true) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Profile Header Strip
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .clickable { showCustomerDetails = true }
-                        ) {
-                            IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = tr("واپس", "Back"),
-                                    tint = Color.White
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    account.name,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontSize = 21.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                LtrText(
-                                    text = tr("کوڈ: ${account.code}", "Code: ${account.code}"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = HisaabGold
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = { showCustomerDetails = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color.White.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                                .fillMaxWidth()
+                                .background(emeraldSoftBg)
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { showCustomerDetails = true }
                             ) {
-                                Icon(
-                                    Icons.Default.Info,
-                                    contentDescription = tr("تفصیلات", "Details"),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = tr("تفصیلات", "Details"),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White
-                                )
+                                Surface(
+                                    onClick = onBack,
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = tr("واپس", "Back"),
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = account.name,
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 18.sp,
+                                            textDirection = TextDirection.Content
+                                        ),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    LtrText(
+                                        text = tr("کوڈ: ${account.code}", "Code: ${account.code}"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = emeraldAccent
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { showCustomerDetails = true },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, emeraldAccent.copy(alpha = 0.35f)),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Info,
+                                        contentDescription = tr("تفصیلات", "Details"),
+                                        tint = emeraldAccent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = tr("تفصیلات", "Details"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = emeraldAccent
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CompactKhataMetricTile(
-                            label = tr("کل بنام", "Total Debit"),
-                            value = UrduUtils.formatAmount(totalDebit),
-                            modifier = Modifier.weight(1f)
-                        )
-                        CompactKhataMetricTile(
-                            label = tr("کل جمع", "Total Credit"),
-                            value = UrduUtils.formatAmount(totalCredit),
-                            modifier = Modifier.weight(1f)
-                        )
-                        CompactKhataMetricTile(
-                            label = if (netBalance >= 0) {
-                                tr("لینا ہے", "Receivable")
-                            } else {
-                                tr("دینا ہے", "Payable")
-                            },
-                            value = UrduUtils.formatAmount(abs(netBalance)),
-                            modifier = Modifier.weight(1f),
-                            valueColor = HisaabGold
-                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+                        // 3-Metric Financial Summary Dashboard
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            KhataOverviewMetricTile(
+                                label = tr("کل بنام", "Total Debit"),
+                                value = UrduUtils.formatAmount(totalDebit),
+                                valueColor = debitRed,
+                                containerColor = debitSoftBg,
+                                modifier = Modifier.weight(1f)
+                            )
+                            KhataOverviewMetricTile(
+                                label = tr("کل جمع", "Total Credit"),
+                                value = UrduUtils.formatAmount(totalCredit),
+                                valueColor = emeraldAccent,
+                                containerColor = emeraldSoftBg,
+                                modifier = Modifier.weight(1f)
+                            )
+                            KhataOverviewMetricTile(
+                                label = if (netBalance >= 0) {
+                                    tr("قابلِ وصول", "Receivable")
+                                } else {
+                                    tr("واجب الادا", "Payable")
+                                },
+                                value = UrduUtils.formatAmount(abs(netBalance)),
+                                valueColor = netColor,
+                                containerColor = netSoftBg,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(8.dp))
             }
 
-            // Dedicated Action Buttons Bar below Customer Details
+            // 2. Compact Labeled Action Toolbar
             item {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    Surface(
                         onClick = { showPrintDialog = true },
-                        modifier = Modifier.size(36.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        color = emeraldSoftBg,
+                        border = BorderStroke(1.dp, emeraldAccent.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
                     ) {
-                        Icon(
-                            Icons.Default.Description,
-                            contentDescription = tr("رپورٹ", "Report"),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Description,
+                                contentDescription = tr("رپورٹ", "Report"),
+                                tint = emeraldAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = tr("رپورٹ", "Report"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = emeraldAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Box(contentAlignment = Alignment.Center) {
-                        IconButton(
-                            onClick = { showTrashSheet = true },
-                            modifier = Modifier.size(36.dp)
+                    Surface(
+                        onClick = { showTrashSheet = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (trashItems.isNotEmpty()) payableSoftBg else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (trashItems.isNotEmpty()) payableOrange.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 Icons.Default.RestoreFromTrash,
-                                contentDescription = tr("ری سائیکل بن", "Recycle Bin"),
-                                tint = if (trashItems.isNotEmpty()) HisaabAmber else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                                contentDescription = tr("ری سائیکل بن", "Trash"),
+                                tint = if (trashItems.isNotEmpty()) payableOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (trashItems.isNotEmpty()) {
+                                    "${tr("بن", "Trash")} (${trashItems.size})"
+                                } else {
+                                    tr("ری سائیکل بن", "Trash")
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (trashItems.isNotEmpty()) payableOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (trashItems.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = HisaabAmber,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 2.dp, end = 2.dp)
-                            ) {
-                                LtrText(
-                                    text = trashItems.size.toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                            }
+                    }
+                    Surface(
+                        onClick = { if (!isReadOnlyDetail) showDeleteAccountConfirm = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isReadOnlyDetail) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f) else debitSoftBg,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isReadOnlyDetail) MaterialTheme.colorScheme.outline.copy(alpha = 0.4f) else debitRed.copy(alpha = 0.28f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = tr("کھاتہ حذف", "Delete"),
+                                tint = if (isReadOnlyDetail) debitRed.copy(alpha = 0.35f) else debitRed,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = tr("حذف", "Delete"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isReadOnlyDetail) debitRed.copy(alpha = 0.35f) else debitRed,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
-                    val isReadOnlyDetail = LocalIsReadOnly.current
-                    IconButton(
-                        onClick = { showDeleteAccountConfirm = true },
-                        enabled = !isReadOnlyDetail,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = tr("حذف", "Delete"),
-                            tint = if (isReadOnlyDetail) HisaabDebitRed.copy(alpha = 0.35f) else HisaabDebitRed,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(8.dp))
+            }
+
+            // 3. Compact Transaction Search (when entries exist — fast local filtering without altering running balances)
+            if (entries.isNotEmpty()) {
+                item {
+                    HisaabSearchBar(
+                        value = txSearch,
+                        onValueChange = { txSearch = it },
+                        placeholder = tr("اندراج تلاش کریں (تفصیل، تاریخ، رقم)...", "Search entries (details, date, amount)..."),
+                        compact = true
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
             }
 
             if (entries.isEmpty()) {
                 item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(tr("اس کھاتے میں ابھی کوئی اندراج نہیں۔", "No entries in this account yet."), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    EmptyStateCard(
+                        icon = Icons.Default.Description,
+                        title = tr("ابھی کوئی اندراج نہیں", "No Transactions Yet"),
+                        subtitle = tr("نیا بنام یا جمع اندراج شامل کرنے کے لیے نیچے بٹن دبائیں", "Tap Banam or Jama Entry below to record a transaction")
+                    )
+                }
+            } else if (visibleEntries.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Default.Search,
+                        title = tr("کوئی اندراج نہیں ملا", "No Matching Entries"),
+                        subtitle = tr("تلاش کے الفاظ تبدیل کر کے دوبارہ کوشش کریں", "Try a different search term")
+                    )
                 }
             } else {
-                // 3-Column Khatabook-Style Table Header (Right -> Left: تفصیل | بنام | جمع)
+                // 4. Refined 3-Column Transaction Ledger Table Header (RTL: تفصیل | بنام | جمع)
                 item {
-                    val banamBg = HisaabDebitRed.copy(alpha = 0.08f)
-                    val jamaBg = HisaabCreditGreen.copy(alpha = 0.08f)
+                    val banamHeaderBg = debitRed.copy(alpha = if (isDark) 0.14f else 0.07f)
+                    val jamaHeaderBg = emeraldAccent.copy(alpha = if (isDark) 0.14f else 0.07f)
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                         ) {
                             Row(
                                 modifier = Modifier
@@ -830,12 +1098,12 @@ private fun KhataDetailView(
                                 Box(
                                     modifier = Modifier
                                         .weight(0.46f)
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
                                     Text(
                                         text = tr("تفصیل", "Details"),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -844,30 +1112,30 @@ private fun KhataDetailView(
                                     modifier = Modifier
                                         .weight(0.27f)
                                         .fillMaxHeight()
-                                        .background(banamBg)
-                                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                                        .background(banamHeaderBg)
+                                        .padding(horizontal = 4.dp, vertical = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = tr("بنام", "Banam"),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = HisaabDebitRed
+                                        color = debitRed
                                     )
                                 }
                                 Box(
                                     modifier = Modifier
                                         .weight(0.27f)
                                         .fillMaxHeight()
-                                        .background(jamaBg)
-                                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                                        .background(jamaHeaderBg)
+                                        .padding(horizontal = 4.dp, vertical = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = tr("جمع", "Jama"),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = HisaabCreditGreen
+                                        color = emeraldAccent
                                     )
                                 }
                             }
@@ -875,27 +1143,25 @@ private fun KhataDetailView(
                     }
                 }
 
-                // Entry Rows (Right: تفصیل + Date + Balance Pill | Middle: بنام light-red | Left: جمع light-green)
-                val rowBanamBg = HisaabDebitRed.copy(alpha = 0.08f)
-                val rowJamaBg = HisaabCreditGreen.copy(alpha = 0.08f)
-                val rowBalRedBg = HisaabDebitRed.copy(alpha = 0.11f)
-                val rowBalGreenBg = HisaabCreditGreen.copy(alpha = 0.11f)
+                // Transaction Ledger Rows
+                val rowBanamBg = debitRed.copy(alpha = if (isDark) 0.10f else 0.055f)
+                val rowJamaBg = emeraldAccent.copy(alpha = if (isDark) 0.10f else 0.055f)
+                val rowBalRedBg = debitRed.copy(alpha = if (isDark) 0.18f else 0.10f)
+                val rowBalGreenBg = emeraldAccent.copy(alpha = if (isDark) 0.18f else 0.10f)
                 itemsIndexed(
-                    items = entriesNewestFirst,
+                    items = visibleEntries,
                     key = { _, (e, _) -> e.id },
                     contentType = { _, _ -> "khata_entry" }
                 ) { idx, (entry, runBal) ->
-                    val banamBg = rowBanamBg
-                    val jamaBg = rowJamaBg
-                    val isLast = idx == entriesNewestFirst.lastIndex
+                    val isLast = idx == visibleEntries.lastIndex
                     val balBg = when {
                         runBal > 0.005 -> rowBalRedBg
                         runBal < -0.005 -> rowBalGreenBg
                         else -> MaterialTheme.colorScheme.surfaceVariant
                     }
                     val balColor = when {
-                        runBal > 0.005 -> HisaabDebitRed
-                        runBal < -0.005 -> HisaabCreditGreen
+                        runBal > 0.005 -> debitRed
+                        runBal < -0.005 -> emeraldAccent
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     val balPrefix = tr("بقایا:", "Bal.")
@@ -910,7 +1176,7 @@ private fun KhataDetailView(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { actionTargetEntry = entry },
-                            shape = if (isLast) RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp) else RoundedCornerShape(0.dp),
+                            shape = if (isLast) RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp) else RoundedCornerShape(0.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
                         ) {
@@ -920,12 +1186,12 @@ private fun KhataDetailView(
                                     .height(IntrinsicSize.Min),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // 1. Right Column: تفصیل (Date + Time + Description + Running Balance Pill)
+                                // 1. Details Column: Date/Time + Description + Running Balance Pill
                                 Column(
                                     modifier = Modifier
                                         .weight(0.46f)
-                                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     AutoSizeLtrText(
                                         text = UrduUtils.formatDisplayDateTime(entry.date, entry.time),
@@ -938,8 +1204,8 @@ private fun KhataDetailView(
                                         Text(
                                             text = entry.detail,
                                             style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontSize = 13.5.sp,
-                                                lineHeight = 18.sp,
+                                                fontSize = 14.sp,
+                                                lineHeight = 19.sp,
                                                 textDirection = TextDirection.Content
                                             ),
                                             fontWeight = FontWeight.SemiBold,
@@ -947,7 +1213,7 @@ private fun KhataDetailView(
                                         )
                                     }
                                     Surface(
-                                        shape = RoundedCornerShape(6.dp),
+                                        shape = RoundedCornerShape(7.dp),
                                         color = balBg
                                     ) {
                                         AutoSizeLtrText(
@@ -961,49 +1227,49 @@ private fun KhataDetailView(
                                             minFontSize = 8.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = balColor,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
                                 }
 
-                                // 2. Middle Column: بنام (Light Red Background)
+                                // 2. Banam Column (Soft Red Wash)
                                 Box(
                                     modifier = Modifier
                                         .weight(0.27f)
                                         .fillMaxHeight()
-                                        .background(banamBg)
-                                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                                        .background(rowBanamBg)
+                                        .padding(horizontal = 4.dp, vertical = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (entry.debit.isNotBlank()) {
                                         AutoSizeLtrText(
                                             text = UrduUtils.formatAmountString(entry.debit),
                                             style = MaterialTheme.typography.bodyMedium,
-                                            maxFontSize = 13.5.sp,
-                                            minFontSize = 8.5.sp,
+                                            maxFontSize = 14.sp,
+                                            minFontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = HisaabDebitRed
+                                            color = debitRed
                                         )
                                     }
                                 }
 
-                                // 3. Left Column: جمع (Light Green Background)
+                                // 3. Jama Column (Soft Emerald Wash)
                                 Box(
                                     modifier = Modifier
                                         .weight(0.27f)
                                         .fillMaxHeight()
-                                        .background(jamaBg)
-                                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                                        .background(rowJamaBg)
+                                        .padding(horizontal = 4.dp, vertical = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (entry.credit.isNotBlank()) {
                                         AutoSizeLtrText(
                                             text = UrduUtils.formatAmountString(entry.credit),
                                             style = MaterialTheme.typography.bodyMedium,
-                                            maxFontSize = 13.5.sp,
-                                            minFontSize = 8.5.sp,
+                                            maxFontSize = 14.sp,
+                                            minFontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = HisaabCreditGreen
+                                            color = emeraldAccent
                                         )
                                     }
                                 }
@@ -1014,33 +1280,35 @@ private fun KhataDetailView(
             }
         }
 
-            // Floating compact Banam / Jama buttons on fully transparent background
+            // Floating Banam & Jama buttons over transparent background
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val isReadOnlyActions = LocalIsReadOnly.current
                 Button(
                     onClick = {
                         editingEntry = null
                         entryDialogDefaultDebit = true
                         showEntryDialog = true
                     },
-                    enabled = !isReadOnlyActions,
+                    enabled = !isReadOnlyDetail,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = HisaabDebitRed,
+                        containerColor = Color(0xFFDC2626),
                         contentColor = Color.White
                     ),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    modifier = Modifier.height(44.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         text = tr("بنام اندراج", "Banam Entry"),
                         style = MaterialTheme.typography.labelLarge,
@@ -1054,18 +1322,20 @@ private fun KhataDetailView(
                         entryDialogDefaultDebit = false
                         showEntryDialog = true
                     },
-                    enabled = !isReadOnlyActions,
+                    enabled = !isReadOnlyDetail,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = HisaabCreditGreen,
+                        containerColor = Color(0xFF047857),
                         contentColor = Color.White
                     ),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    modifier = Modifier.height(44.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         text = tr("جمع اندراج", "Jama Entry"),
                         style = MaterialTheme.typography.labelLarge,

@@ -239,7 +239,9 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    val userTag = if (loggedInUsername.isNotBlank()) " · $loggedInUsername" else ""
+                                    val userTag = if (loggedInUsername.isNotBlank()) {
+                                        " · " + loggedInUsername.replaceFirstChar { it.uppercase() }
+                                    } else ""
                                     Text(
                                         text = when (filters.activeTab) {
                                             MainTab.DASHBOARD -> tr("کاروباری ڈیش بورڈ", "Business Dashboard") + userTag
@@ -259,10 +261,13 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                                 onClick = { viewModel.syncToMongoNow() },
                                 shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.padding(end = 4.dp)
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .height(36.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
@@ -283,7 +288,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                                             imageVector = Icons.Default.CloudUpload,
                                             contentDescription = tr("MongoDB سنک", "Sync to Cloud"),
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(17.dp)
+                                            modifier = Modifier.size(16.dp)
                                         )
                                         Text(
                                             text = tr("سنک", "Sync"),
@@ -297,29 +302,39 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                             Surface(
                                 onClick = { viewModel.toggleLanguage() },
                                 shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.padding(end = 4.dp)
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .height(36.dp)
                             ) {
-                                Text(
-                                    text = if (isEnglish) "اردو" else "EN",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 11.dp)
+                                ) {
+                                    Text(
+                                        text = if (isEnglish) "اردو" else "EN",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                             Surface(
                                 onClick = { viewModel.toggleDarkTheme() },
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.padding(end = 8.dp).size(36.dp)
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .size(36.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = if (state.settings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                                         contentDescription = tr("تھیم تبدیل کریں", "Toggle Theme"),
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(19.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -396,11 +411,11 @@ private fun Hisaab3DBottomBar(
 ) {
     val tabs = remember {
         listOf(
-            NavTabSpec(MainTab.DASHBOARD, "ڈیش بورڈ", "Home", Icons.Default.Dashboard, Color(0xFF6366F1), Color(0xFF4338CA)),
-            NavTabSpec(MainTab.REGISTER, "رجسٹر", "Register", Icons.Default.Book, Color(0xFF3B82F6), Color(0xFF1D4ED8)),
-            NavTabSpec(MainTab.JOURNAL, "روزنامچہ", "Journal", Icons.Default.AccountBalanceWallet, Color(0xFFF59E0B), Color(0xFFD97706)),
-            NavTabSpec(MainTab.KHATA, "کھاتے", "Khata", Icons.Default.People, Color(0xFF10B981), Color(0xFF047857)),
-            NavTabSpec(MainTab.SETTINGS, "مزید", "Settings", Icons.Default.Settings, Color(0xFF06B6D4), Color(0xFF0E7490))
+            NavTabSpec(MainTab.DASHBOARD, "ڈیش بورڈ", "Home", Icons.Default.Dashboard, Color(0xFF0A876D), Color(0xFF065F46)),
+            NavTabSpec(MainTab.REGISTER, "رجسٹر", "Register", Icons.Default.Book, Color(0xFF0A876D), Color(0xFF065F46)),
+            NavTabSpec(MainTab.JOURNAL, "روزنامچہ", "Journal", Icons.Default.AccountBalanceWallet, Color(0xFF0A876D), Color(0xFF065F46)),
+            NavTabSpec(MainTab.KHATA, "کھاتے", "Khata", Icons.Default.People, Color(0xFF0A876D), Color(0xFF065F46)),
+            NavTabSpec(MainTab.SETTINGS, "مزید", "Settings", Icons.Default.Settings, Color(0xFF0A876D), Color(0xFF065F46))
         )
     }
 
@@ -410,12 +425,12 @@ private fun Hisaab3DBottomBar(
         shadowElevation = 10.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -444,8 +459,8 @@ private fun NavTab3DItem(
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.88f
-            selected -> 1.12f
+            isPressed -> 0.90f
+            selected -> 1.04f
             else -> 1.0f
         },
         animationSpec = spring(
@@ -455,60 +470,28 @@ private fun NavTab3DItem(
         label = "tab_scale"
     )
     val liftY by animateDpAsState(
-        targetValue = if (selected) (-4).dp else 0.dp,
+        targetValue = if (selected) (-2).dp else 0.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "tab_lift"
     )
-    val tiltX by animateFloatAsState(
-        targetValue = when {
-            isPressed -> 18f
-            selected -> -8f
-            else -> 0f
-        },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "tab_tilt"
-    )
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
     val labelColor by animateColorAsState(
-        targetValue = if (selected) spec.bottomColor else MaterialTheme.colorScheme.onSurfaceVariant,
+        targetValue = if (selected) activeColor else inactiveColor,
         animationSpec = tween(180),
         label = "tab_label_color"
     )
-    val badgeShape = remember { RoundedCornerShape(14.dp) }
-    val baseSurface = MaterialTheme.colorScheme.surface
-    val selectedBrush = remember(spec.topColor, spec.bottomColor) {
+    val activeBrush = remember(spec.topColor, spec.bottomColor) {
         Brush.linearGradient(listOf(spec.topColor, spec.bottomColor))
     }
-    val unselectedBrush = remember(baseSurface, spec.topColor, spec.bottomColor) {
-        Brush.linearGradient(
-            listOf(
-                lerp(baseSurface, spec.topColor, 0.18f),
-                lerp(baseSurface, spec.bottomColor, 0.28f)
-            )
-        )
-    }
-    val selectedSheen = remember {
-        Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = 0.24f),
-            0.55f to Color.Transparent,
-            1.0f to Color.Black.copy(alpha = 0.16f)
-        )
-    }
-    val unselectedSheen = remember {
-        Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = 0.30f),
-            0.55f to Color.Transparent,
-            1.0f to Color.Black.copy(alpha = 0.06f)
-        )
-    }
+    val pillShape = remember { RoundedCornerShape(14.dp) }
 
     Column(
         modifier = modifier
+            .scale(scale)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -516,75 +499,36 @@ private fun NavTab3DItem(
             )
             .padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // Clean Opaque 3D Squircle Icon Badge with 3D Embossed Symbol & Interactive Tilt
-        Surface(
+        Box(
             modifier = Modifier
                 .offset(y = liftY)
-                .scale(scale)
-                .graphicsLayer {
-                    rotationX = tiltX
-                    cameraDistance = 10f * density
-                }
-                .size(40.dp)
                 .shadow(
-                    elevation = if (selected) 8.dp else 2.dp,
-                    shape = badgeShape,
+                    elevation = if (selected) 6.dp else 0.dp,
+                    shape = pillShape,
                     ambientColor = spec.bottomColor,
                     spotColor = spec.bottomColor
-                ),
-            shape = badgeShape,
-            color = Color.Transparent,
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (selected) Color.White.copy(alpha = 0.35f) else spec.topColor.copy(alpha = 0.30f)
-            )
+                )
+                .clip(pillShape)
+                .then(
+                    if (selected) Modifier.background(activeBrush)
+                    else Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                )
+                .padding(horizontal = 15.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(if (selected) selectedBrush else unselectedBrush),
-                contentAlignment = Alignment.Center
-            ) {
-                // Smooth full-height subtle 3D sheen (no abrupt cutoff line)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(if (selected) selectedSheen else unselectedSheen)
-                )
-                // 3D Symbol Drop-Shadow Layer (gives floating 3D extrusion depth)
-                Icon(
-                    imageVector = spec.icon,
-                    contentDescription = null,
-                    tint = if (selected) Color.Black.copy(alpha = 0.32f) else spec.bottomColor.copy(alpha = 0.24f),
-                    modifier = Modifier
-                        .offset(x = 0.8.dp, y = 2.dp)
-                        .size(22.dp)
-                )
-                // 3D Symbol Top-Left Highlight Rim (bevel shine)
-                Icon(
-                    imageVector = spec.icon,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = if (selected) 0.45f else 0.55f),
-                    modifier = Modifier
-                        .offset(x = (-0.6).dp, y = (-0.8).dp)
-                        .size(22.dp)
-                )
-                // Crisp Foreground Symbol
-                Icon(
-                    imageVector = spec.icon,
-                    contentDescription = tr(spec.labelUr, spec.labelEn),
-                    tint = if (selected) Color.White else spec.bottomColor,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+            Icon(
+                imageVector = spec.icon,
+                contentDescription = tr(spec.labelUr, spec.labelEn),
+                tint = if (selected) Color.White else inactiveColor,
+                modifier = Modifier.size(21.dp)
+            )
         }
-
         Text(
             text = tr(spec.labelUr, spec.labelEn),
             fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
             color = labelColor,
             maxLines = 1
         )

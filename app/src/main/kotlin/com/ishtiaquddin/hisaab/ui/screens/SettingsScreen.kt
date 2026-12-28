@@ -177,135 +177,156 @@ fun SettingsScreen(
         }
     }
 
+    val isDark = state.settings.darkTheme
+    val emeraldPrimary = if (isDark) androidx.compose.ui.graphics.Color(0xFF34D399) else androidx.compose.ui.graphics.Color(0xFF08745D)
+    val emeraldSoftBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF064E3B).copy(alpha = 0.42f) else androidx.compose.ui.graphics.Color(0xFFDDF3EA)
+    val amberFg = if (isDark) androidx.compose.ui.graphics.Color(0xFFFBBF24) else androidx.compose.ui.graphics.Color(0xFFB45309)
+    val amberBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF78350F).copy(alpha = 0.40f) else androidx.compose.ui.graphics.Color(0xFFFEF3C7)
+    val dangerRed = if (isDark) androidx.compose.ui.graphics.Color(0xFFF87171) else androidx.compose.ui.graphics.Color(0xFFDC2626)
+    val dangerSoftBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF7F1D1D).copy(alpha = 0.36f) else androidx.compose.ui.graphics.Color(0xFFFEF2F2)
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Section 1: Account & Access
         item {
             SectionHeader(title = tr("اکاؤنٹ اور رسائی", "Account & Access"))
         }
-        // 1. Account & Profile Card
+        // 1. Redesigned Admin / User Account Card
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.Person,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                LtrText(
-                                    text = loggedInUsername.ifBlank { "User" },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isAdmin) HisaabGold else MaterialTheme.colorScheme.primaryContainer
-                                ) {
-                                    LtrText(
-                                        text = if (isAdmin) "Admin" else "User",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isAdmin) HisaabInk else MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            LtrText(
-                                text = if (isAdmin) "Full Admin Access · Cloud Sync" else "Personal Database · Cloud Sync",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Surface(
-                        onClick = {
-                            logoutError = null
-                            logoutSecondWarning = null
-                            showLogoutConfirm = true
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.errorContainer
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = tr("لاگ آؤٹ", "Logout"),
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = tr("لاگ آؤٹ", "Logout"),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isAdmin) amberBg else emeraldSoftBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Person,
+                                    contentDescription = null,
+                                    tint = if (isAdmin) amberFg else emeraldPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    LtrText(
+                                        text = loggedInUsername.ifBlank { "User" },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isAdmin) amberBg else emeraldSoftBg,
+                                        border = BorderStroke(1.dp, (if (isAdmin) amberFg else emeraldPrimary).copy(alpha = 0.28f))
+                                    ) {
+                                        LtrText(
+                                            text = if (isAdmin) tr("ایڈمن", "Admin") else tr("یوزر", "User"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isAdmin) amberFg else emeraldPrimary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                LtrText(
+                                    text = if (isAdmin) "Full Admin Access · Cloud Sync" else "Personal Database · Cloud Sync",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            onClick = {
+                                logoutError = null
+                                logoutSecondWarning = null
+                                showLogoutConfirm = true
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = dangerSoftBg,
+                            border = BorderStroke(1.dp, dangerRed.copy(alpha = 0.30f)),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = tr("لاگ آؤٹ", "Logout"),
+                                    tint = dangerRed,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = tr("لاگ آؤٹ", "Logout"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = dangerRed
+                                )
+                            }
                         }
                     }
-                }
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                )
-                OutlinedButton(
-                    onClick = { showChangeAccount = true },
-                    enabled = !isReadOnly,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Icon(
-                        Icons.Default.ManageAccounts,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (isAdmin) tr("یوزر نیم اور پاس ورڈ تبدیل کریں", "Change Username & Password")
-                        else tr("پاس ورڈ تبدیل کریں", "Change Password")
-                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    OutlinedButton(
+                        onClick = { showChangeAccount = true },
+                        enabled = !isReadOnly,
+                        border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.ManageAccounts,
+                            contentDescription = null,
+                            tint = emeraldPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isAdmin) tr("یوزر نیم اور پاس ورڈ تبدیل کریں", "Change Username & Password")
+                            else tr("پاس ورڈ تبدیل کریں", "Change Password"),
+                            color = emeraldPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
 
-        // 1.5 Admin Sections (visible only to Admin ID): Separate User Inspection & User Management
+        // 1.5 Admin Controls (Unified Emerald Design System)
         if (isAdmin) {
             item {
                 SectionHeader(title = tr("ایڈمن کنٹرولز", "Admin Controls"))
@@ -315,13 +336,14 @@ fun SettingsScreen(
                     onClick = { activeAdminMode = AdminSectionMode.INSPECTION },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -333,21 +355,21 @@ fun SettingsScreen(
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(emeraldSoftBg),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Default.Visibility,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(23.dp)
+                                    tint = emeraldPrimary,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = tr("یوزر معائنہ اور رپورٹس", "User Inspection & Reports"),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -361,8 +383,8 @@ fun SettingsScreen(
                         Icon(
                             Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
+                            tint = emeraldPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
@@ -372,13 +394,14 @@ fun SettingsScreen(
                     onClick = { activeAdminMode = AdminSectionMode.MANAGEMENT },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.2.dp, androidx.compose.ui.graphics.Color(0xFF7C3AED).copy(alpha = 0.4f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -390,21 +413,21 @@ fun SettingsScreen(
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(androidx.compose.ui.graphics.Color(0xFF7C3AED).copy(alpha = 0.14f)),
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(emeraldSoftBg),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Default.ManageAccounts,
                                     contentDescription = null,
-                                    tint = androidx.compose.ui.graphics.Color(0xFF6D28D9),
-                                    modifier = Modifier.size(24.dp)
+                                    tint = emeraldPrimary,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = tr("یوزر منیجمنٹ", "User Management"),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -418,67 +441,113 @@ fun SettingsScreen(
                         Icon(
                             Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = androidx.compose.ui.graphics.Color(0xFF6D28D9),
-                            modifier = Modifier.size(24.dp)
+                            tint = emeraldPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
             }
         }
 
-        // Section 2: Database Summary
+        // Section 2: Database Summary (Unified Emerald-and-White Overview Card)
         item {
             SectionHeader(title = tr("ڈیٹا بیس کا خلاصہ", "Database Summary"))
         }
-        // 2. Database Overview Hero
         item {
-            HeroGradientCard(compact = true) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        tr("ڈیٹا کا خلاصہ", "Database Overview"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = androidx.compose.ui.graphics.Color.White
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f)
-                    ) {
-                        LtrText(
-                            text = "Offline SQLite",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = androidx.compose.ui.graphics.Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HeroMetricTile(tr("پارٹیاں", "Parties"), state.parties.size.toString(), Modifier.weight(1f))
-                    HeroMetricTile(tr("رجسٹر", "Register"), state.registerEntries.size.toString(), Modifier.weight(1f), HisaabGold)
-                    HeroMetricTile(tr("روزنامچہ", "Journal"), state.journalEntries.size.toString(), Modifier.weight(1f))
-                    HeroMetricTile(tr("کھاتے", "Ledgers"), state.khataAccounts.size.toString(), Modifier.weight(1f))
-                }
-                if (state.settings.lastBackupAt.isNotBlank()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(emeraldSoftBg)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            tr("آخری بیک اَپ:", "Last Backup:"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f)
-                        )
-                        LtrText(
-                            text = state.settings.lastBackupAt,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = androidx.compose.ui.graphics.Color.White
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Storage,
+                                contentDescription = null,
+                                tint = emeraldPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = tr("ڈیٹا کا خلاصہ", "Database Overview"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.28f))
+                        ) {
+                            LtrText(
+                                text = "Offline SQLite",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = emeraldPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SettingsStatTile(tr("پارٹیاں", "Parties"), state.parties.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
+                        SettingsStatTile(tr("رجسٹر", "Register"), state.registerEntries.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
+                        SettingsStatTile(tr("روزنامچہ", "Journal"), state.journalEntries.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
+                        SettingsStatTile(tr("کھاتے", "Ledgers"), state.khataAccounts.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
+                    }
+
+                    val lastBackupDisplay = state.settings.lastBackupAt.ifBlank { driveLastBackupAt }
+                    if (lastBackupDisplay.isNotBlank()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.History,
+                                    contentDescription = null,
+                                    tint = emeraldPrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    tr("آخری بیک اَپ:", "Last Backup:"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            LtrText(
+                                text = lastBackupDisplay,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
@@ -1701,6 +1770,44 @@ private fun DriveBackupsBottomSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SettingsStatTile(
+    label: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color,
+    containerColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, valueColor.copy(alpha = 0.18f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 9.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            LtrText(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = valueColor
+            )
         }
     }
 }
