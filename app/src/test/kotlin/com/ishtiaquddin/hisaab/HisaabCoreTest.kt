@@ -1413,4 +1413,40 @@ class HisaabCoreTest {
         // At root Dashboard with empty history, popBack returns null (triggers double-back exit)
         assertEquals(null, stack.popBack())
     }
+
+    @Test
+    fun v257_khataCalculatorPercentOperatorWorksForAllOperations() {
+        // 50000 × 2% = 1000 (previously rounded 0.02 -> 0!)
+        val mulPct = com.ishtiaquddin.hisaab.ui.screens.applyCalcPercent("50000×2")
+        assertEquals("50000×0.02", mulPct)
+        assertEquals("1000", com.ishtiaquddin.hisaab.ui.screens.evaluateAmountExpression(mulPct!!))
+
+        // 100000 × 2.5% = 2500
+        val decMulPct = com.ishtiaquddin.hisaab.ui.screens.applyCalcPercent("100000×2.5")
+        assertEquals("100000×0.025", decMulPct)
+        assertEquals("2500", com.ishtiaquddin.hisaab.ui.screens.evaluateAmountExpression(decMulPct!!))
+
+        // 10000 + 5% = 10500
+        val addPct = com.ishtiaquddin.hisaab.ui.screens.applyCalcPercent("10000+5")
+        assertEquals("10000+500", addPct)
+        assertEquals("10500", com.ishtiaquddin.hisaab.ui.screens.evaluateAmountExpression(addPct!!))
+
+        // 10000 - 10% = 9000
+        val subPct = com.ishtiaquddin.hisaab.ui.screens.applyCalcPercent("10000-10")
+        assertEquals("10000-1000", subPct)
+        assertEquals("9000", com.ishtiaquddin.hisaab.ui.screens.evaluateAmountExpression(subPct!!))
+
+        // 1000 ÷ 10% = 10000
+        val divPct = com.ishtiaquddin.hisaab.ui.screens.applyCalcPercent("1000÷10")
+        assertEquals("1000÷0.1", divPct)
+        assertEquals("10000", com.ishtiaquddin.hisaab.ui.screens.evaluateAmountExpression(divPct!!))
+
+        // Standalone 50% = 0.5 (not rounded to 1)
+        assertEquals("0.5", com.ishtiaquddin.hisaab.ui.screens.applyCalcPercent("50"))
+
+        // Fractional final evaluation rounds cleanly to integer so integer-only Save succeeds
+        val fracPct = com.ishtiaquddin.hisaab.ui.screens.applyCalcPercent("150+5")
+        assertEquals("150+7.5", fracPct)
+        assertEquals("158", com.ishtiaquddin.hisaab.ui.screens.evaluateAmountExpression(fracPct!!))
+    }
 }

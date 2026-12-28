@@ -83,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -2196,27 +2197,9 @@ private fun KhataEntryDialog(
 
     fun applyPercent() {
         errorMsg = null
-        val trimmed = amount.trimEnd()
-        if (trimmed.isEmpty()) return
-        // Find last operator to support "1000 + 10%" -> "1000 + 100"
-        val ops = charArrayOf('+', '-', '×', '*', '÷', '/')
-        val lastOpIdx = trimmed.lastIndexOfAny(ops)
-        if (lastOpIdx > 0 && lastOpIdx < trimmed.lastIndex) {
-            val opChar = trimmed[lastOpIdx]
-            val baseStr = trimmed.substring(0, lastOpIdx)
-            val pctStr = trimmed.substring(lastOpIdx + 1)
-            val baseVal = evaluateAmountExpression(baseStr)?.toDoubleOrNull() ?: return
-            val pctVal = pctStr.toDoubleOrNull() ?: return
-            val computed = if (opChar == '+' || opChar == '-') {
-                baseVal * (pctVal / 100.0)
-            } else {
-                pctVal / 100.0
-            }
-            val formatted = formatCalcNumber(computed)
-            amount = "$baseStr$opChar$formatted"
-        } else {
-            val v = trimmed.toDoubleOrNull() ?: return
-            amount = formatCalcNumber(v / 100.0)
+        val updated = applyCalcPercent(amount)
+        if (updated != null) {
+            amount = updated
         }
     }
 
@@ -2323,27 +2306,46 @@ private fun KhataEntryDialog(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val displayAmount = if (amount.isEmpty()) "0" else UrduUtils.formatPakistaniExpression(amount)
+                        val amountScrollState = rememberScrollState()
+                        LaunchedEffect(displayAmount) {
+                            amountScrollState.scrollTo(amountScrollState.maxValue)
+                        }
+                        val amountFontSize = when {
+                            displayAmount.length <= 14 -> 24.sp
+                            displayAmount.length <= 19 -> 20.sp
+                            displayAmount.length <= 25 -> 17.sp
+                            else -> 15.sp
+                        }
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = if (amount.isEmpty()) "0" else UrduUtils.formatPakistaniExpression(amount),
-                                    style = MaterialTheme.typography.headlineSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        textDirection = TextDirection.Ltr
-                                    ),
-                                    color = if (amount.isEmpty()) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(amountScrollState),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text(
+                                        text = displayAmount,
+                                        style = MaterialTheme.typography.headlineSmall.copy(
+                                            fontSize = amountFontSize,
+                                            lineHeight = (amountFontSize.value + 6f).sp,
+                                            fontWeight = FontWeight.Bold,
+                                            textDirection = TextDirection.Ltr
+                                        ),
+                                        color = if (amount.isEmpty()) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                                 IconButton(
                                     onClick = {
                                         errorMsg = null
@@ -2366,18 +2368,31 @@ private fun KhataEntryDialog(
                         if ((hasOperator && liveEval != null) || calcMemory != 0.0) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (hasOperator && liveEval != null) {
-                                    LtrText(
-                                        text = "= ${UrduUtils.formatPakistaniNumber(liveEval)}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = accentColor
-                                    )
+                                    val liveEvalScroll = rememberScrollState()
+                                    val liveEvalText = "= ${UrduUtils.formatPakistaniNumber(liveEval)}"
+                                    LaunchedEffect(liveEvalText) {
+                                        liveEvalScroll.scrollTo(liveEvalScroll.maxValue)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(liveEvalScroll),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        LtrText(
+                                            text = liveEvalText,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accentColor,
+                                            maxLines = 1
+                                        )
+                                    }
                                 } else {
-                                    Spacer(Modifier.width(1.dp))
+                                    Spacer(Modifier.weight(1f))
                                 }
                                 if (calcMemory != 0.0) {
                                     Surface(
@@ -2785,7 +2800,50 @@ private fun formatCalcNumber(value: Double): String {
     return kotlin.math.round(value).toLong().toString()
 }
 
-private fun evaluateAmountExpression(raw: String): String? {
+/**
+ * Formats an intermediate calculator number (such as percentage results like 0.02 or 7.5)
+ * without prematurely rounding small decimals to 0.
+ */
+internal fun formatCalcDecimal(value: Double): String {
+    if (!value.isFinite()) return "0"
+    val bd = java.math.BigDecimal.valueOf(value)
+        .setScale(6, java.math.RoundingMode.HALF_UP)
+        .stripTrailingZeros()
+    return if (bd.compareTo(java.math.BigDecimal.ZERO) == 0) "0" else bd.toPlainString()
+}
+
+/**
+ * Applies the `%` key like a standard accounting calculator:
+ * - `10000 + 5` -> `10000+500` (= 10,500)
+ * - `10000 - 10` -> `10000-1000` (= 9,000)
+ * - `50000 × 2.5` -> `50000×0.025` (= 1,250)
+ * - `1000 ÷ 10` -> `1000÷0.1` (= 10,000)
+ * - `50` -> `0.5`
+ */
+internal fun applyCalcPercent(raw: String): String? {
+    val trimmed = UrduUtils.normalizeDigits(raw).replace(",", "").trim()
+    if (trimmed.isEmpty()) return null
+    val ops = charArrayOf('+', '-', '×', '*', '÷', '/')
+    val lastOpIdx = trimmed.lastIndexOfAny(ops)
+    return if (lastOpIdx > 0 && lastOpIdx < trimmed.lastIndex) {
+        val opChar = trimmed[lastOpIdx]
+        val baseStr = trimmed.substring(0, lastOpIdx)
+        val pctStr = trimmed.substring(lastOpIdx + 1)
+        val baseVal = evaluateAmountExpressionRaw(baseStr) ?: return null
+        val pctVal = pctStr.toDoubleOrNull() ?: return null
+        val computed = if (opChar == '+' || opChar == '-') {
+            baseVal * (pctVal / 100.0)
+        } else {
+            pctVal / 100.0
+        }
+        "$baseStr$opChar${formatCalcDecimal(computed)}"
+    } else {
+        val v = trimmed.toDoubleOrNull() ?: return null
+        formatCalcDecimal(v / 100.0)
+    }
+}
+
+internal fun evaluateAmountExpressionRaw(raw: String): Double? {
     val cleaned = UrduUtils.normalizeDigits(raw)
         .replace(",", "")
         .replace(" ", "")
@@ -2835,13 +2893,14 @@ private fun evaluateAmountExpression(raw: String): String? {
             result = if (op == "+") result + right else if (op == "-") result - right else return null
             k += 2
         }
-        if (result < 0) return null
-        if (result == result.toLong().toDouble()) {
-            result.toLong().toString()
-        } else {
-            String.format(java.util.Locale.US, "%.2f", result).trimEnd('0').trimEnd('.')
-        }
+        if (!result.isFinite() || result < 0) return null
+        result
     }.getOrNull()
+}
+
+internal fun evaluateAmountExpression(raw: String): String? {
+    val result = evaluateAmountExpressionRaw(raw) ?: return null
+    return kotlin.math.round(result).toLong().toString()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
