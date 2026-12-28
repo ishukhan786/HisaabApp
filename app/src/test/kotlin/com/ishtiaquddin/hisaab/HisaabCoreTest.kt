@@ -1079,7 +1079,7 @@ class HisaabCoreTest {
 
     @Test
     fun audit_07_dbVersionNonDestructiveUpgrade() {
-        assertEquals(6, HisaabDbHelper.DB_VERSION)
+        assertEquals(7, HisaabDbHelper.DB_VERSION)
     }
 
     @Test
@@ -1448,5 +1448,48 @@ class HisaabCoreTest {
         val fracPct = com.ishtiaquddin.hisaab.ui.screens.applyCalcPercent("150+5")
         assertEquals("150+7.5", fracPct)
         assertEquals("158", com.ishtiaquddin.hisaab.ui.screens.evaluateAmountExpression(fracPct!!))
+    }
+
+    @Test
+    fun v258_profilePhotoPersistsInBackupAndSyncsAcrossDevices() {
+        val samplePhoto = "FAKE_BASE64_AVATAR_DATA_123"
+        val original = HisaabState(
+            settings = AppSettings(title = "Hisaab Pro", profilePhotoBase64 = samplePhoto)
+        )
+        val json = BackupManager.exportToDesktopV4Json(original, "2026-12-28")
+        val (parsed, _) = BackupManager.parseDesktopV4Json(json)
+        assertEquals(samplePhoto, parsed.settings.profilePhotoBase64)
+
+        // 3-way sync: device A uploaded photo, device B has blank base -> merged keeps uploaded photo
+        val base = HisaabState(settings = AppSettings(profilePhotoBase64 = ""))
+        val server = HisaabState(settings = AppSettings(profilePhotoBase64 = samplePhoto))
+        val local = HisaabState(settings = AppSettings(profilePhotoBase64 = ""))
+        val report = CloudSyncManager.mergeStatesWithReport(
+            server = server,
+            local = local,
+            base = emptyMap(),
+            baseState = base
+        )
+        assertEquals(samplePhoto, report.mergedState.settings.profilePhotoBase64)
+    }
+
+    @Test
+    fun v2522_perUserGoogleDriveBindingIsIsolatedAcrossUsers() {
+        val store = mutableMapOf<String, String>()
+        GoogleDriveBackupManager.bindAccountToMap(store, "userA", "usera@gmail.com", "User A")
+        assertEquals("usera@gmail.com", GoogleDriveBackupManager.getAccountFromMap(store, "userA")?.email)
+
+        // Switching to User B on the same phone MUST NOT expose User A's Gmail
+        assertEquals(null, GoogleDriveBackupManager.getAccountFromMap(store, "userB"))
+
+        // User B connects their own Gmail
+        GoogleDriveBackupManager.bindAccountToMap(store, "userB", "userb@gmail.com", "User B")
+        assertEquals("userb@gmail.com", GoogleDriveBackupManager.getAccountFromMap(store, "userB")?.email)
+
+        // Switching back to User A still has User A's own Gmail
+        assertEquals("usera@gmail.com", GoogleDriveBackupManager.getAccountFromMap(store, "userA")?.email)
+
+        // Logged-out blank user MUST NOT expose any Gmail
+        assertEquals(null, GoogleDriveBackupManager.getAccountFromMap(store, ""))
     }
 }

@@ -400,14 +400,22 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // --- Google Drive Backup State ---
-    private val _driveAccount = MutableStateFlow(driveBackup.getSignedInAccount())
+    private val _driveAccount = MutableStateFlow<DriveAccountInfo?>(null)
     val driveAccount: StateFlow<DriveAccountInfo?> = _driveAccount.asStateFlow()
 
-    private val _driveAutoBackup = MutableStateFlow(driveBackup.autoBackupEnabled)
+    private val _driveAutoBackup = MutableStateFlow(true)
     val driveAutoBackup: StateFlow<Boolean> = _driveAutoBackup.asStateFlow()
 
-    private val _driveLastBackupAt = MutableStateFlow(driveBackup.lastDriveBackupAt)
+    private val _driveLastBackupAt = MutableStateFlow("")
     val driveLastBackupAt: StateFlow<String> = _driveLastBackupAt.asStateFlow()
+
+    private fun syncDriveUserState(username: String) {
+        driveBackup.setActiveHisaabUser(username)
+        _driveAccount.value = driveBackup.getSignedInAccount()
+        _driveAutoBackup.value = driveBackup.autoBackupEnabled
+        _driveLastBackupAt.value = driveBackup.lastDriveBackupAt
+        _driveBackups.value = emptyList()
+    }
 
     private val _driveBusy = MutableStateFlow(false)
     val driveBusy: StateFlow<Boolean> = _driveBusy.asStateFlow()
@@ -435,6 +443,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val driveRetryBackoff = DriveRetryBackoff()
 
     init {
+        syncDriveUserState(_loggedInUsername.value)
         cloudSync.onTokenExpired = {
             if (_isLoggedIn.value) {
                 _needsReLogin.value = true
@@ -518,6 +527,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _isAdmin.value = cloudSync.isAdmin
                         _loggedInUsername.value = confirmedUser
                         _loginError.value = null
+                        syncDriveUserState(confirmedUser)
                         if (wasReLogin && sameUser) {
                             showMessage(msg("سیشن بحال ہو گیا — مقامی ڈیٹا محفوظ ہے", "Session restored — local data preserved"))
                         }
@@ -551,6 +561,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _isAdmin.value = false
                         _loggedInUsername.value = createdUser
                         _loginError.value = null
+                        syncDriveUserState(createdUser)
                         if (cloudSync.isEnabled) {
                             startBackgroundSyncLoop()
                         }
@@ -567,7 +578,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     /** An empty ledger that keeps the settings belonging to this device rather than to the account. */
     private fun emptyLedger(keep: AppSettings) =
-        HisaabState(settings = keep.copy(title = AppSettings().title, lockedDates = emptySet(), lastBackupAt = ""))
+        HisaabState(settings = keep.copy(title = AppSettings().title, lockedDates = emptySet(), lastBackupAt = "", profilePhotoBase64 = ""))
 
     /**
      * Safe logout: flushes pending cash counts, syncs to Cloud, and backs up to Google Drive first.
@@ -622,6 +633,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _isLoggedIn.value = false
                         _isAdmin.value = false
                         _loggedInUsername.value = ""
+                        syncDriveUserState("")
                         _adminUsers.value = emptyList()
                         _inspectedUser.value = null
                         _loginError.value = null
@@ -1324,6 +1336,59 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         launchSafely { repository.toggleDarkTheme() }
     }
 
+    fun setProfilePhoto(uri: Uri) {
+        if (!guardWritable()) return
+        launchSafely {
+            val encoded = withContext(Dispatchers.IO) {
+                encodeProfilePhotoBase64(uri)
+            }
+            if (encoded.isNullOrBlank()) {
+                showMessage(msg("فوٹو لوڈ نہیں ہو سکا", "Could not load photo"))
+                return@launchSafely
+            }
+            repository.updateProfilePhoto(encoded)
+            scheduleAutoPush()
+            showMessage(msg("پروفائل فوٹو محفوظ اور سنک ہو گیا", "Profile photo saved & synced"))
+        }
+    }
+
+    fun clearProfilePhoto() {
+        if (!guardWritable()) return
+        launchSafely {
+            repository.updateProfilePhoto("")
+            scheduleAutoPush()
+            showMessage(msg("پروفائل فوٹو ہٹا دیا گیا", "Profile photo removed"))
+        }
+    }
+
+    private fun encodeProfilePhotoBase64(uri: Uri): String? = runCatching {
+        val resolver = getApplication<Application>().contentResolver
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (maxDim / sample > 512) sample *= 2
+
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        val rawBmp = resolver.openInputStream(uri)?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+
+        val size = minOf(rawBmp.width, rawBmp.height)
+        val x = (rawBmp.width - size) / 2
+        val y = (rawBmp.height - size) / 2
+        val square = android.graphics.Bitmap.createBitmap(rawBmp, x, y, size, size)
+        if (square != rawBmp) rawBmp.recycle()
+
+        val scaled = android.graphics.Bitmap.createScaledBitmap(square, 192, 192, true)
+        if (scaled != square) square.recycle()
+
+        val out = java.io.ByteArrayOutputStream()
+        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+        scaled.recycle()
+        android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+    }.getOrNull()
+
     fun updateAuditParams(rate: String, fee: String) {
         if (!guardWritable()) return
         launchSafely {
@@ -1449,6 +1514,13 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     // --- Google Drive Backup & Restore ---
 
     fun getGoogleDriveSignInIntent(): Intent = driveBackup.getSignInIntent()
+
+    fun launchGoogleDriveSignIn(onReady: (Intent) -> Unit) {
+        launchSafely {
+            val intent = driveBackup.prepareSignInIntent()
+            onReady(intent)
+        }
+    }
 
     fun onGoogleDriveSignInResult(data: Intent?) {
         driveBackup.handleSignInResult(data).fold(

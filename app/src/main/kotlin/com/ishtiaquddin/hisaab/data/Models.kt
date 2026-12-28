@@ -73,7 +73,8 @@ data class AppSettings(
     val lockedDates: Set<String> = emptySet(),
     val auditRate: String = "",
     val auditFee: String = "10",
-    val lastBackupAt: String = ""
+    val lastBackupAt: String = "",
+    val profilePhotoBase64: String = ""
 )
 
 data class KhataTrashItem(

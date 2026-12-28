@@ -29,7 +29,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 locked_dates TEXT NOT NULL DEFAULT '[]',
                 audit_rate TEXT NOT NULL DEFAULT '',
                 audit_fee TEXT NOT NULL DEFAULT '10',
-                last_backup_at TEXT NOT NULL DEFAULT ''
+                last_backup_at TEXT NOT NULL DEFAULT '',
+                profile_photo TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -134,6 +135,9 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
         if (oldVersion < 5) createKhataAccountTrashTable(db)
         if (oldVersion < 6) createPerformanceIndexes(db)
+        if (oldVersion < 7) {
+            runCatching { db.execSQL("ALTER TABLE app_settings ADD COLUMN profile_photo TEXT NOT NULL DEFAULT ''") }
+        }
     }
 
     /**
@@ -740,12 +744,13 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("audit_rate", settings.auditRate)
             put("audit_fee", settings.auditFee)
             put("last_backup_at", settings.lastBackupAt)
+            put("profile_photo", settings.profilePhotoBase64)
         }
         db.update("app_settings", cv, "id = 1", null)
     }
 
     private fun readSettings(db: SQLiteDatabase): AppSettings {
-        db.rawQuery("SELECT title, dark_theme, locked_dates, audit_rate, audit_fee, last_backup_at FROM app_settings WHERE id = 1", null).use { c ->
+        db.rawQuery("SELECT title, dark_theme, locked_dates, audit_rate, audit_fee, last_backup_at, profile_photo FROM app_settings WHERE id = 1", null).use { c ->
             if (!c.moveToFirst()) return AppSettings()
             val lockedSet = mutableSetOf<String>()
             runCatching {
@@ -758,7 +763,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 lockedDates = lockedSet,
                 auditRate = c.getString(3),
                 auditFee = c.getString(4),
-                lastBackupAt = c.getString(5)
+                lastBackupAt = c.getString(5),
+                profilePhotoBase64 = c.getString(6) ?: ""
             )
         }
     }
@@ -952,6 +958,6 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         private const val DB_NAME = "hisaab_mobile.db"
-        const val DB_VERSION = 6
+        const val DB_VERSION = 7
     }
 }

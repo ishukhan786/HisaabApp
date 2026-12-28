@@ -145,6 +145,7 @@ import com.ishtiaquddin.hisaab.ui.theme.HisaabCreditGreenBg
 import com.ishtiaquddin.hisaab.ui.theme.HisaabDebitRed
 import com.ishtiaquddin.hisaab.ui.theme.HisaabDebitRedBg
 import com.ishtiaquddin.hisaab.ui.theme.HisaabGold
+import com.ishtiaquddin.hisaab.ui.theme.HisaabHeroGradient
 import com.ishtiaquddin.hisaab.util.HisaabPrintManager
 import com.ishtiaquddin.hisaab.util.MonetaryAmount
 import com.ishtiaquddin.hisaab.util.UrduUtils
@@ -642,31 +643,34 @@ private fun KhataDirectoryView(
             accounts = state.khataAccounts,
             entries = state.khataEntries,
             onDismiss = { showAllKhataReport = false },
-            onShareJpg = { filteredAccounts, filterLabel ->
+            onShareJpg = { filteredAccounts, filterLabel, fontSizePx ->
                 HisaabPrintManager.shareAllKhataListJpg(
                     context = context,
                     title = state.settings.title,
                     accounts = filteredAccounts,
                     entries = state.khataEntries,
-                    filterLabel = filterLabel
+                    filterLabel = filterLabel,
+                    fontSizePx = fontSizePx
                 )
             },
-            onSharePdf = { filteredAccounts, filterLabel ->
+            onSharePdf = { filteredAccounts, filterLabel, fontSizePx ->
                 HisaabPrintManager.shareAllKhataListPdf(
                     context = context,
                     title = state.settings.title,
                     accounts = filteredAccounts,
                     entries = state.khataEntries,
-                    filterLabel = filterLabel
+                    filterLabel = filterLabel,
+                    fontSizePx = fontSizePx
                 )
             },
-            onPrint = { filteredAccounts, filterLabel ->
+            onPrint = { filteredAccounts, filterLabel, fontSizePx ->
                 HisaabPrintManager.printAllKhataList(
                     context = context,
                     title = state.settings.title,
                     accounts = filteredAccounts,
                     entries = state.khataEntries,
-                    filterLabel = filterLabel
+                    filterLabel = filterLabel,
+                    fontSizePx = fontSizePx
                 )
             }
         )
@@ -782,6 +786,9 @@ private fun KhataDetailView(
     var entryDialogDefaultDebit by remember { mutableStateOf(true) }
     var showEntryDialog by remember { mutableStateOf(false) }
     var showPrintDialog by remember { mutableStateOf(false) }
+    val uiPrefs = remember { context.getSharedPreferences("hisaab_ui_prefs", android.content.Context.MODE_PRIVATE) }
+    var ledgerFontSp by remember { mutableIntStateOf(uiPrefs.getInt("khata_ledger_font_sp", 14).coerceIn(10, 22)) }
+    var showTextSizeBar by remember { mutableStateOf(false) }
     val isReadOnlyDetail = LocalIsReadOnly.current
 
     Scaffold(
@@ -809,11 +816,11 @@ private fun KhataDetailView(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        // Profile Header Strip
+                        // Profile Header Strip (Restored Emerald Gradient Background)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(emeraldSoftBg)
+                                .background(HisaabHeroGradient)
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -828,15 +835,15 @@ private fun KhataDetailView(
                                 Surface(
                                     onClick = onBack,
                                     shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                                     modifier = Modifier.size(40.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             Icons.AutoMirrored.Filled.ArrowBack,
                                             contentDescription = tr("واپس", "Back"),
-                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            tint = Color.White,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -854,7 +861,7 @@ private fun KhataDetailView(
                                             textDirection = TextDirection.Content
                                         ),
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = Color.White,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -862,15 +869,15 @@ private fun KhataDetailView(
                                         text = tr("کوڈ: ${account.code}", "Code: ${account.code}"),
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = emeraldAccent
+                                        color = HisaabGold
                                     )
                                 }
                             }
                             Surface(
                                 onClick = { showCustomerDetails = true },
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, emeraldAccent.copy(alpha = 0.35f)),
+                                color = Color.White.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                                 modifier = Modifier.height(36.dp)
                             ) {
                                 Row(
@@ -881,14 +888,14 @@ private fun KhataDetailView(
                                     Icon(
                                         Icons.Default.Info,
                                         contentDescription = tr("تفصیلات", "Details"),
-                                        tint = emeraldAccent,
+                                        tint = Color.White,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Text(
                                         text = tr("تفصیلات", "Details"),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = emeraldAccent
+                                        color = Color.White
                                     )
                                 }
                             }
@@ -1011,6 +1018,25 @@ private fun KhataDetailView(
                         }
                     }
                     Surface(
+                        onClick = { showTextSizeBar = !showTextSizeBar },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (showTextSizeBar) emeraldSoftBg else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (showTextSizeBar) emeraldAccent.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier.size(width = 44.dp, height = 36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.FormatSize,
+                                contentDescription = tr("ٹیکسٹ سائز", "Text Size"),
+                                tint = if (showTextSizeBar) emeraldAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    Surface(
                         onClick = { if (!isReadOnlyDetail) showDeleteAccountConfirm = true },
                         shape = RoundedCornerShape(10.dp),
                         color = if (isReadOnlyDetail) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f) else debitSoftBg,
@@ -1046,6 +1072,77 @@ private fun KhataDetailView(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+            }
+
+            // 2.5 Collapsible Ledger Text Size Control (- / Slider / +)
+            if (showTextSizeBar) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, emeraldAccent.copy(alpha = 0.30f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.FormatSize,
+                                contentDescription = null,
+                                tint = emeraldAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = tr("سائز", "Size"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            IconButton(
+                                onClick = {
+                                    val next = (ledgerFontSp - 1).coerceIn(10, 22)
+                                    ledgerFontSp = next
+                                    uiPrefs.edit().putInt("khata_ledger_font_sp", next).apply()
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.Remove, contentDescription = "Decrease", modifier = Modifier.size(16.dp))
+                            }
+                            Slider(
+                                value = ledgerFontSp.toFloat(),
+                                onValueChange = { v ->
+                                    val next = v.toInt().coerceIn(10, 22)
+                                    ledgerFontSp = next
+                                    uiPrefs.edit().putInt("khata_ledger_font_sp", next).apply()
+                                },
+                                valueRange = 10f..22f,
+                                steps = 11,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    val next = (ledgerFontSp + 1).coerceIn(10, 22)
+                                    ledgerFontSp = next
+                                    uiPrefs.edit().putInt("khata_ledger_font_sp", next).apply()
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Increase", modifier = Modifier.size(16.dp))
+                            }
+                            LtrText(
+                                text = "${ledgerFontSp}sp",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = emeraldAccent
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
             }
 
             // 3. Compact Transaction Search (when entries exist — fast local filtering without altering running balances)
@@ -1187,6 +1284,7 @@ private fun KhataDetailView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 // 1. Details Column: Date/Time + Description + Running Balance Pill
+                                val subFont = (ledgerFontSp - 3).coerceAtLeast(8).sp
                                 Column(
                                     modifier = Modifier
                                         .weight(0.46f)
@@ -1196,16 +1294,16 @@ private fun KhataDetailView(
                                     AutoSizeLtrText(
                                         text = UrduUtils.formatDisplayDateTime(entry.date, entry.time),
                                         style = MaterialTheme.typography.labelSmall,
-                                        maxFontSize = 11.sp,
-                                        minFontSize = 8.5.sp,
+                                        maxFontSize = subFont,
+                                        minFontSize = 8.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     if (entry.detail.isNotBlank()) {
                                         Text(
                                             text = entry.detail,
                                             style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontSize = 14.sp,
-                                                lineHeight = 19.sp,
+                                                fontSize = ledgerFontSp.sp,
+                                                lineHeight = (ledgerFontSp + 5).sp,
                                                 textDirection = TextDirection.Content
                                             ),
                                             fontWeight = FontWeight.SemiBold,
@@ -1223,7 +1321,7 @@ private fun KhataDetailView(
                                                 "$balPrefix 0"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
-                                            maxFontSize = 11.sp,
+                                            maxFontSize = subFont,
                                             minFontSize = 8.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = balColor,
@@ -1245,8 +1343,8 @@ private fun KhataDetailView(
                                         AutoSizeLtrText(
                                             text = UrduUtils.formatAmountString(entry.debit),
                                             style = MaterialTheme.typography.bodyMedium,
-                                            maxFontSize = 14.sp,
-                                            minFontSize = 9.sp,
+                                            maxFontSize = ledgerFontSp.sp,
+                                            minFontSize = 8.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = debitRed
                                         )
@@ -1266,8 +1364,8 @@ private fun KhataDetailView(
                                         AutoSizeLtrText(
                                             text = UrduUtils.formatAmountString(entry.credit),
                                             style = MaterialTheme.typography.bodyMedium,
-                                            maxFontSize = 14.sp,
-                                            minFontSize = 9.sp,
+                                            maxFontSize = ledgerFontSp.sp,
+                                            minFontSize = 8.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = emeraldAccent
                                         )
@@ -1807,11 +1905,13 @@ private fun AllKhataListReportDialog(
     accounts: List<KhataAccount>,
     entries: List<KhataEntry>,
     onDismiss: () -> Unit,
-    onShareJpg: (List<KhataAccount>, String) -> Unit,
-    onSharePdf: (List<KhataAccount>, String) -> Unit,
-    onPrint: (List<KhataAccount>, String) -> Unit
+    onShareJpg: (List<KhataAccount>, String, Int) -> Unit,
+    onSharePdf: (List<KhataAccount>, String, Int) -> Unit,
+    onPrint: (List<KhataAccount>, String, Int) -> Unit
 ) {
+    val context = LocalContext.current
     var filterMode by remember { mutableStateOf(AllKhataReportFilter.ALL) }
+    var fontSizePx by remember { mutableIntStateOf(HisaabPrintManager.getSavedAllKhataFontSize(context)) }
 
     val balancesByAccount = remember(accounts, entries) {
         val grouped = entries.groupBy { it.khataId }
@@ -1839,12 +1939,13 @@ private fun AllKhataListReportDialog(
         AllKhataReportFilter.PAYABLE -> "واجب الادا (دینا ہے)"
     }
 
-    val html = remember(title, filteredAccounts, entries, filterLabelUr) {
+    val html = remember(title, filteredAccounts, entries, filterLabelUr, fontSizePx) {
         HisaabPrintManager.buildAllKhataListHtml(
             title = title,
             accounts = filteredAccounts,
             entries = entries,
-            filterLabel = filterLabelUr
+            filterLabel = filterLabelUr,
+            fontSizePx = fontSizePx
         )
     }
 
@@ -1852,9 +1953,9 @@ private fun AllKhataListReportDialog(
         title = tr("تمام کھاتوں کی فہرست", "All Customers List Report"),
         html = html,
         onDismiss = onDismiss,
-        onShareJpg = { onShareJpg(filteredAccounts, filterLabelUr) },
-        onSharePdf = { onSharePdf(filteredAccounts, filterLabelUr) },
-        onPrint = { onPrint(filteredAccounts, filterLabelUr) },
+        onShareJpg = { onShareJpg(filteredAccounts, filterLabelUr, fontSizePx) },
+        onSharePdf = { onSharePdf(filteredAccounts, filterLabelUr, fontSizePx) },
+        onPrint = { onPrint(filteredAccounts, filterLabelUr, fontSizePx) },
         headerContent = {
             Column(
                 modifier = Modifier
@@ -1897,6 +1998,71 @@ private fun AllKhataListReportDialog(
                                 )
                             }
                         }
+                    }
+                }
+                // Text Size Control (- / Slider / +)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.FormatSize,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = tr("ٹیکسٹ سائز", "Text Size"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        IconButton(
+                            onClick = {
+                                val next = (fontSizePx - 1).coerceIn(9, 24)
+                                fontSizePx = next
+                                HisaabPrintManager.saveAllKhataFontSize(context, next)
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = "Decrease", modifier = Modifier.size(16.dp))
+                        }
+                        Slider(
+                            value = fontSizePx.toFloat(),
+                            onValueChange = { v ->
+                                val next = v.toInt().coerceIn(9, 24)
+                                fontSizePx = next
+                                HisaabPrintManager.saveAllKhataFontSize(context, next)
+                            },
+                            valueRange = 9f..24f,
+                            steps = 14,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                val next = (fontSizePx + 1).coerceIn(9, 24)
+                                fontSizePx = next
+                                HisaabPrintManager.saveAllKhataFontSize(context, next)
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Increase", modifier = Modifier.size(16.dp))
+                        }
+                        LtrText(
+                            text = "${fontSizePx}px",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }

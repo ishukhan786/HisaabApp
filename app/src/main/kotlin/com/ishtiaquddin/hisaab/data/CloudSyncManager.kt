@@ -25,7 +25,8 @@ data class AdminUserSummary(
     val partyCount: Int,
     val registerCount: Int,
     val journalCount: Int,
-    val khataCount: Int
+    val khataCount: Int,
+    val profilePhotoBase64: String = ""
 )
 
 /** Parsed server authentication session returned by /api/auth/login or /api/auth/register. */
@@ -377,7 +378,8 @@ class CloudSyncManager(context: Context) {
                             partyCount = o.optInt("partyCount", 0),
                             registerCount = o.optInt("registerCount", 0),
                             journalCount = o.optInt("journalCount", 0),
-                            khataCount = o.optInt("khataCount", 0)
+                            khataCount = o.optInt("khataCount", 0),
+                            profilePhotoBase64 = o.optString("profilePhotoBase64", "").take(120_000)
                         )
                     )
                 }
@@ -1474,6 +1476,13 @@ class CloudSyncManager(context: Context) {
                 preferServerOnUnbasedConflict = preferServerOnUnbasedConflict,
                 fallbackDefault = "10"
             )
+            val mergedProfilePhoto = resolveScalar3Way(
+                server = server.settings.profilePhotoBase64,
+                local = local.settings.profilePhotoBase64,
+                base = baseSettings?.profilePhotoBase64,
+                preferServerOnUnbasedConflict = preferServerOnUnbasedConflict,
+                fallbackDefault = ""
+            )
             val baseLocked = baseSettings?.lockedDates.orEmpty()
             val mergedLockedDates = LinkedHashSet<String>().apply {
                 val allDates = server.settings.lockedDates + local.settings.lockedDates
@@ -1492,7 +1501,8 @@ class CloudSyncManager(context: Context) {
                 title = mergedTitle,
                 auditRate = mergedAuditRate,
                 auditFee = mergedAuditFee,
-                lockedDates = mergedLockedDates
+                lockedDates = mergedLockedDates,
+                profilePhotoBase64 = mergedProfilePhoto
             )
 
             return SyncMergeReport(

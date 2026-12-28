@@ -112,6 +112,7 @@ object BackupManager {
         root.put("date", if (UrduUtils.isValidIsoDate(currentDate)) currentDate else UrduUtils.todayIso())
         if (state.settings.auditRate.isNotBlank()) root.put("auditRate", state.settings.auditRate)
         if (state.settings.auditFee.isNotBlank()) root.put("auditFee", state.settings.auditFee)
+        if (state.settings.profilePhotoBase64.isNotBlank()) root.put("profilePhotoBase64", state.settings.profilePhotoBase64)
 
         val branches = JSONArray()
         val partyCurrencies = JSONObject()
@@ -297,6 +298,11 @@ object BackupManager {
         val title = root.optString("title", "Hisaab Register").ifBlank { "Hisaab Register" }.take(100)
         val auditRate = if (root.has("auditRate")) root.optString("auditRate", "") else currentSettings.auditRate
         val auditFee = if (root.has("auditFee")) root.optString("auditFee", "10") else currentSettings.auditFee
+        val profilePhotoBase64 = if (root.has("profilePhotoBase64")) {
+            root.optString("profilePhotoBase64", "").take(120_000)
+        } else {
+            currentSettings.profilePhotoBase64
+        }
 
         var renamedCodes = 0
         var reassignedIds = 0
@@ -584,7 +590,8 @@ object BackupManager {
                 title = title,
                 lockedDates = lockedDates,
                 auditRate = auditRate,
-                auditFee = auditFee
+                auditFee = auditFee,
+                profilePhotoBase64 = profilePhotoBase64
             ),
             parties = parties,
             registerEntries = registerEntries,

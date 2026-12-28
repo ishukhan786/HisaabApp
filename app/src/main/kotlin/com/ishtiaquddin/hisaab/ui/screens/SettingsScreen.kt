@@ -1,11 +1,17 @@
 package com.ishtiaquddin.hisaab.ui.screens
 
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
@@ -75,6 +82,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -117,6 +126,20 @@ fun SettingsScreen(
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
     val isReadOnly = LocalIsReadOnly.current
     var showAppLockPinDialog by remember { mutableStateOf(false) }
+    var showProfilePhotoDialog by remember { mutableStateOf(false) }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) viewModel.setProfilePhoto(uri)
+    }
+    val profileBitmap = remember(state.settings.profilePhotoBase64) {
+        val raw = state.settings.profilePhotoBase64
+        if (raw.isBlank()) null
+        else runCatching {
+            val bytes = Base64.decode(raw, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
 
     val exportJsonLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -190,11 +213,11 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Section 1: Account & Access
+        // Section 1: User Profile & Access
         item {
-            SectionHeader(title = tr("اکاؤنٹ اور رسائی", "Account & Access"))
+            SectionHeader(title = tr("یوزر پروفائل", "User Profile"))
         }
-        // 1. Redesigned Admin / User Account Card
+        // 1. Dedicated User Profile Card (Photo, Profile Details, Username/Password & Logout)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -204,9 +227,11 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    // Header Strip with Avatar + Name + Role + Logout
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .background(emeraldSoftBg.copy(alpha = 0.55f))
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -218,21 +243,63 @@ fun SettingsScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isAdmin) amberBg else emeraldSoftBg),
-                                contentAlignment = Alignment.Center
+                                    .size(56.dp)
+                                    .clickable(enabled = !isReadOnly) {
+                                        if (profileBitmap != null) {
+                                            showProfilePhotoDialog = true
+                                        } else {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        }
+                                    }
                             ) {
-                                Icon(
-                                    Icons.Default.Person,
-                                    contentDescription = null,
-                                    tint = if (isAdmin) amberFg else emeraldPrimary,
-                                    modifier = Modifier.size(24.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isAdmin) amberBg else emeraldSoftBg)
+                                        .border(2.dp, emeraldPrimary.copy(alpha = 0.55f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (profileBitmap != null) {
+                                        Image(
+                                            bitmap = profileBitmap,
+                                            contentDescription = tr("پروفائل فوٹو", "Profile Photo"),
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Default.Person,
+                                            contentDescription = tr("پروفائل فوٹو", "Profile Photo"),
+                                            tint = if (isAdmin) amberFg else emeraldPrimary,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                }
+                                if (!isReadOnly) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(emeraldPrimary)
+                                            .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.CameraAlt,
+                                            contentDescription = tr("فوٹو تبدیل کریں", "Change Photo"),
+                                            tint = androidx.compose.ui.graphics.Color.White,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
+                                }
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -241,7 +308,7 @@ fun SettingsScreen(
                                     LtrText(
                                         text = loggedInUsername.ifBlank { "User" },
                                         style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.ExtraBold,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Surface(
@@ -297,30 +364,107 @@ fun SettingsScreen(
                             }
                         }
                     }
+
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-                    OutlinedButton(
-                        onClick = { showChangeAccount = true },
-                        enabled = !isReadOnly,
-                        border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.35f)),
+
+                    // Profile Details Block
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                            .height(44.dp),
-                        shape = RoundedCornerShape(12.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            Icons.Default.ManageAccounts,
-                            contentDescription = null,
-                            tint = emeraldPrimary,
-                            modifier = Modifier.size(18.dp)
+                        ProfileDetailRow(
+                            label = tr("یوزر نیم", "Username"),
+                            value = loggedInUsername.ifBlank { "User" }
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (isAdmin) tr("یوزر نیم اور پاس ورڈ تبدیل کریں", "Change Username & Password")
-                            else tr("پاس ورڈ تبدیل کریں", "Change Password"),
-                            color = emeraldPrimary,
-                            fontWeight = FontWeight.SemiBold
+                        ProfileDetailRow(
+                            label = tr("اکاؤنٹ قسم", "Account Role"),
+                            value = if (isAdmin) tr("ایڈمن (مکمل اختیار)", "Admin (Full Access)") else tr("اسٹینڈرڈ یوزر", "Standard User")
                         )
+                        ProfileDetailRow(
+                            label = tr("کھاتہ عنوان", "Ledger Title"),
+                            value = state.settings.title.ifBlank { "Hisaab Register" }
+                        )
+                        ProfileDetailRow(
+                            label = tr("پروفائل فوٹو", "Profile Photo"),
+                            value = if (profileBitmap != null) tr("محفوظ (سنک شدہ)", "Saved & Synced") else tr("کوئی فوٹو نہیں", "Not set")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+                    // Profile Actions: Photo + Username/Password
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (profileBitmap != null) {
+                                        showProfilePhotoDialog = true
+                                    } else {
+                                        photoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                },
+                                enabled = !isReadOnly,
+                                border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.CameraAlt,
+                                    contentDescription = null,
+                                    tint = emeraldPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (profileBitmap != null) tr("فوٹو تبدیل", "Change Photo") else tr("فوٹو لگائیں", "Add Photo"),
+                                    color = emeraldPrimary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showChangeAccount = true },
+                                enabled = !isReadOnly,
+                                border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .weight(1.35f)
+                                    .height(42.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.ManageAccounts,
+                                    contentDescription = null,
+                                    tint = emeraldPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isAdmin) tr("یوزر نیم / پاس ورڈ", "Username & Password")
+                                    else tr("پاس ورڈ تبدیل", "Change Password"),
+                                    color = emeraldPrimary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -839,7 +983,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Button(
-                            onClick = { googleSignInLauncher.launch(viewModel.getGoogleDriveSignInIntent()) },
+                            onClick = { viewModel.launchGoogleDriveSignIn { intent -> googleSignInLauncher.launch(intent) } },
                             enabled = !driveBusy,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -1087,6 +1231,34 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showProfilePhotoDialog) {
+        AlertDialog(
+            onDismissRequest = { showProfilePhotoDialog = false },
+            title = { Text(tr("پروفائل فوٹو", "Profile Photo"), fontWeight = FontWeight.Bold) },
+            text = {
+                Text(tr("کیا آپ نیا فوٹو لگانا چاہتے ہیں یا موجودہ فوٹو ہٹانا چاہتے ہیں؟", "Would you like to change your profile photo or remove it?"))
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showProfilePhotoDialog = false
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }) {
+                    Text(tr("نیا فوٹو منتخب کریں", "Choose New Photo"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showProfilePhotoDialog = false
+                    viewModel.clearProfilePhoto()
+                }) {
+                    Text(tr("فوٹو ہٹائیں", "Remove Photo"), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
     }
 
     if (showLogoutConfirm) {
@@ -1771,6 +1943,30 @@ private fun DriveBackupsBottomSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ProfileDetailRow(
+    label: String,
+    value: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 

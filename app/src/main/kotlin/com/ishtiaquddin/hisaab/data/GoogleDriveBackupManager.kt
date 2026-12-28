@@ -163,6 +163,28 @@ class GoogleDriveBackupManager(context: Context) {
         internal fun normalizeAccountKey(username: String): String =
             username.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "").ifBlank { "default" }
 
+        internal fun emailPrefKey(username: String): String = "drive_email_${normalizeAccountKey(username)}"
+        internal fun namePrefKey(username: String): String = "drive_name_${normalizeAccountKey(username)}"
+
+        internal fun bindAccountToMap(
+            store: MutableMap<String, String>,
+            username: String,
+            email: String,
+            displayName: String
+        ) {
+            if (username.isBlank()) return
+            store[emailPrefKey(username)] = email.trim()
+            store[namePrefKey(username)] = displayName.trim().ifBlank { email.trim() }
+        }
+
+        internal fun getAccountFromMap(store: Map<String, String>, username: String): DriveAccountInfo? {
+            if (username.isBlank()) return null
+            val email = store[emailPrefKey(username)]?.trim().orEmpty()
+            if (email.isEmpty()) return null
+            val name = store[namePrefKey(username)]?.trim().orEmpty().ifBlank { email }
+            return DriveAccountInfo(email = email, displayName = name)
+        }
+
         private const val MAX_LIST_PAGES = 20
 
         internal fun parseDriveListPage(respJson: String): Pair<List<DriveBackupFile>, String?> {
@@ -324,16 +346,55 @@ class GoogleDriveBackupManager(context: Context) {
         GoogleSignIn.getClient(appContext, gso)
     }
 
+    @Volatile
+    private var activeHisaabUser: String = prefs.getString("active_hisaab_user", "") ?: ""
+
+    private fun activeUserKey(): String = normalizeAccountKey(activeHisaabUser)
+
+    /**
+     * Switches the active Hisaab user so each user ID has its own independent Gmail binding,
+     * auto-backup toggle, and last-backup timestamp on shared devices.
+     */
+    fun setActiveHisaabUser(username: String) {
+        val clean = username.trim()
+        activeHisaabUser = clean
+        prefs.edit().putString("active_hisaab_user", clean).apply()
+        if (clean.isNotBlank()) {
+            migrateLegacySignInIfNeeded(clean)
+        }
+    }
+
+    private fun migrateLegacySignInIfNeeded(username: String) {
+        if (prefs.getBoolean("drive_legacy_migrated", false)) return
+        val key = normalizeAccountKey(username)
+        if (prefs.contains("drive_email_$key")) {
+            prefs.edit().putBoolean("drive_legacy_migrated", true).apply()
+            return
+        }
+        val legacyAcct = runCatching { GoogleSignIn.getLastSignedInAccount(appContext) }.getOrNull()
+        val email = legacyAcct?.email?.trim().orEmpty()
+        val editor = prefs.edit().putBoolean("drive_legacy_migrated", true)
+        if (email.isNotEmpty()) {
+            editor.putString("drive_email_$key", email)
+            editor.putString("drive_name_$key", legacyAcct?.displayName?.trim().orEmpty().ifBlank { email })
+        }
+        editor.apply()
+    }
+
     var autoBackupEnabled: Boolean
-        get() = prefs.getBoolean("auto_backup_enabled", true)
+        get() {
+            val k = activeUserKey()
+            return if (prefs.contains("drive_auto_$k")) prefs.getBoolean("drive_auto_$k", true)
+            else prefs.getBoolean("auto_backup_enabled", true)
+        }
         set(value) {
-            prefs.edit().putBoolean("auto_backup_enabled", value).apply()
+            prefs.edit().putBoolean("drive_auto_${activeUserKey()}", value).apply()
         }
 
     var lastDriveBackupAt: String
-        get() = prefs.getString("last_drive_backup_at", "") ?: ""
+        get() = prefs.getString("drive_last_at_${activeUserKey()}", "") ?: ""
         private set(value) {
-            prefs.edit().putString("last_drive_backup_at", value).apply()
+            prefs.edit().putString("drive_last_at_${activeUserKey()}", value).apply()
         }
 
     private val dirtyTracker = DriveDirtyTracker(
@@ -373,9 +434,9 @@ class GoogleDriveBackupManager(context: Context) {
     }
 
     var lastDriveBackupMs: Long
-        get() = prefs.getLong("last_drive_backup_ms", 0L)
+        get() = prefs.getLong("drive_last_ms_${activeUserKey()}", 0L)
         private set(value) {
-            prefs.edit().putLong("last_drive_backup_ms", value).apply()
+            prefs.edit().putLong("drive_last_ms_${activeUserKey()}", value).apply()
         }
 
     fun isAutoBackupReady(): Boolean = autoBackupEnabled && getSignedInAccount() != null
@@ -405,14 +466,37 @@ class GoogleDriveBackupManager(context: Context) {
 
     fun getSignInIntent(): Intent = signInClient.signInIntent
 
+    /**
+     * Clears any cached GoogleSignInAccount from another Hisaab user before launching the picker
+     * so the new user can choose their own Gmail account.
+     */
+    suspend fun prepareSignInIntent(): Intent = withContext(Dispatchers.IO) {
+        val currentBound = getSignedInAccount()?.email.orEmpty()
+        val lastGsa = runCatching { GoogleSignIn.getLastSignedInAccount(appContext) }.getOrNull()
+        val lastEmail = lastGsa?.email?.trim().orEmpty()
+        if (lastEmail.isNotEmpty() && !lastEmail.equals(currentBound, ignoreCase = true)) {
+            runCatching { signInClient.signOut() }
+        }
+        signInClient.signInIntent
+    }
+
     fun getSignedInAccount(): DriveAccountInfo? {
-        val acct = GoogleSignIn.getLastSignedInAccount(appContext) ?: return null
-        val email = acct.email?.trim().orEmpty()
+        if (activeHisaabUser.isBlank()) return null
+        val key = activeUserKey()
+        val email = prefs.getString("drive_email_$key", "")?.trim().orEmpty()
         if (email.isEmpty()) return null
-        return DriveAccountInfo(
-            email = email,
-            displayName = acct.displayName?.trim().orEmpty().ifBlank { email }
-        )
+        val name = prefs.getString("drive_name_$key", "")?.trim().orEmpty().ifBlank { email }
+        return DriveAccountInfo(email = email, displayName = name)
+    }
+
+    /** Pure per-user binding helpers for unit testing and state management. */
+    internal fun bindAccountForUser(username: String, email: String, displayName: String) {
+        val key = normalizeAccountKey(username)
+        prefs.edit()
+            .putBoolean("drive_legacy_migrated", true)
+            .putString("drive_email_$key", email.trim())
+            .putString("drive_name_$key", displayName.trim().ifBlank { email.trim() })
+            .apply()
     }
 
     fun handleSignInResult(data: Intent?): Result<DriveAccountInfo> {
@@ -423,10 +507,14 @@ class GoogleDriveBackupManager(context: Context) {
             if (email.isEmpty()) {
                 Result.failure(IllegalStateException("Google account email could not be read"))
             } else {
+                val displayName = acct.displayName?.trim().orEmpty().ifBlank { email }
+                if (activeHisaabUser.isNotBlank()) {
+                    bindAccountForUser(activeHisaabUser, email, displayName)
+                }
                 Result.success(
                     DriveAccountInfo(
                         email = email,
-                        displayName = acct.displayName?.trim().orEmpty().ifBlank { email }
+                        displayName = displayName
                     )
                 )
             }
@@ -448,8 +536,17 @@ class GoogleDriveBackupManager(context: Context) {
     }
 
     suspend fun signOut(): Unit = withContext(Dispatchers.IO) {
+        val bound = getSignedInAccount()
+        if (activeHisaabUser.isNotBlank()) {
+            val key = activeUserKey()
+            prefs.edit()
+                .putString("drive_email_$key", "")
+                .putString("drive_name_$key", "")
+                .apply()
+        }
         try {
-            val acct = GoogleSignIn.getLastSignedInAccount(appContext)?.account
+            val acct = bound?.email?.let { Account(it, "com.google") }
+                ?: GoogleSignIn.getLastSignedInAccount(appContext)?.account
             if (acct != null) {
                 runCatching {
                     val token = GoogleAuthUtil.getToken(appContext, acct, OAUTH_SCOPE)
@@ -462,11 +559,13 @@ class GoogleDriveBackupManager(context: Context) {
     }
 
     private fun requireAndroidAccount(): Account {
-        val gsa = GoogleSignIn.getLastSignedInAccount(appContext)
+        val bound = getSignedInAccount()
             ?: throw IllegalStateException("Please sign in with Google first.")
-        return gsa.account
-            ?: gsa.email?.let { Account(it, "com.google") }
-            ?: throw IllegalStateException("Google account not available. Please sign in again.")
+        val gsa = runCatching { GoogleSignIn.getLastSignedInAccount(appContext) }.getOrNull()
+        if (gsa != null && gsa.email.equals(bound.email, ignoreCase = true) && gsa.account != null) {
+            return gsa.account!!
+        }
+        return Account(bound.email, "com.google")
     }
 
     private fun acquireAccessToken(): String {

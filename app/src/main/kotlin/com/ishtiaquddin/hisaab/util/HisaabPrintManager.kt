@@ -59,9 +59,11 @@ object HisaabPrintManager {
     private const val KEY_REGISTER_FONT_PX = "register_font_size_px"
     private const val KEY_JOURNAL_FONT_PX = "journal_font_size_px"
     private const val KEY_KHATA_FONT_PX = "khata_font_size_px"
+    private const val KEY_ALL_KHATA_FONT_PX = "all_khata_font_size_px"
     const val DEFAULT_REGISTER_FONT_PX = 11
     const val DEFAULT_JOURNAL_FONT_PX = 15
     const val DEFAULT_KHATA_FONT_PX = 13
+    const val DEFAULT_ALL_KHATA_FONT_PX = 14
 
     fun getSavedRegisterFontSize(context: Context): Int =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -96,6 +98,18 @@ object HisaabPrintManager {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_KHATA_FONT_PX, sizePx.coerceIn(9, 24))
+            .apply()
+    }
+
+    fun getSavedAllKhataFontSize(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_ALL_KHATA_FONT_PX, DEFAULT_ALL_KHATA_FONT_PX)
+            .coerceIn(9, 24)
+
+    fun saveAllKhataFontSize(context: Context, sizePx: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_ALL_KHATA_FONT_PX, sizePx.coerceIn(9, 24))
             .apply()
     }
 
@@ -253,9 +267,10 @@ object HisaabPrintManager {
         title: String,
         accounts: List<KhataAccount>,
         entries: List<KhataEntry>,
-        filterLabel: String = "تمام کھاتے"
+        filterLabel: String = "تمام کھاتے",
+        fontSizePx: Int = DEFAULT_ALL_KHATA_FONT_PX
     ) {
-        val html = buildAllKhataListHtml(title, accounts, entries, filterLabel)
+        val html = buildAllKhataListHtml(title, accounts, entries, filterLabel, fontSizePx)
         val today = UrduUtils.todayIso()
         printHtml(context, "Hisaab-All-Khatas-$today", html, landscape = false)
     }
@@ -265,9 +280,10 @@ object HisaabPrintManager {
         title: String,
         accounts: List<KhataAccount>,
         entries: List<KhataEntry>,
-        filterLabel: String = "تمام کھاتے"
+        filterLabel: String = "تمام کھاتے",
+        fontSizePx: Int = DEFAULT_ALL_KHATA_FONT_PX
     ) {
-        val html = buildAllKhataListHtml(title, accounts, entries, filterLabel)
+        val html = buildAllKhataListHtml(title, accounts, entries, filterLabel, fontSizePx)
         val today = UrduUtils.todayIso()
         shareHtmlAsPdf(context, "Hisaab-Khata-List-$today", html, landscape = false)
     }
@@ -277,9 +293,10 @@ object HisaabPrintManager {
         title: String,
         accounts: List<KhataAccount>,
         entries: List<KhataEntry>,
-        filterLabel: String = "تمام کھاتے"
+        filterLabel: String = "تمام کھاتے",
+        fontSizePx: Int = DEFAULT_ALL_KHATA_FONT_PX
     ) {
-        val html = buildAllKhataListHtml(title, accounts, entries, filterLabel)
+        val html = buildAllKhataListHtml(title, accounts, entries, filterLabel, fontSizePx)
         val today = UrduUtils.todayIso()
         shareHtmlAsJpg(context, "Hisaab-Khata-List-$today", html, landscape = false)
     }
@@ -1395,8 +1412,15 @@ $CALIBRI_FONT_CSS
         title: String,
         accounts: List<KhataAccount>,
         entries: List<KhataEntry>,
-        filterLabel: String = "تمام کھاتے"
+        filterLabel: String = "تمام کھاتے",
+        fontSizePx: Int = DEFAULT_ALL_KHATA_FONT_PX
     ): String {
+        val sz = fontSizePx.coerceIn(9, 24)
+        val thSz = sz + 1.5
+        val footSz = sz + 1.0
+        val tagSz = (sz - 0.5).coerceAtLeast(8.5)
+        val sumThSz = sz + 0.5
+        val sumTdSz = sz + 1.5
         val entriesByAccount = entries.groupBy { it.khataId }
 
         val threshold = BigDecimal("0.005")
@@ -1490,24 +1514,24 @@ $CALIBRI_FONT_CSS
               .bold { font-weight: bold; }
               .curr-tag { font-size: 11px; background: #e6f0ea; color: #17634C; padding: 1px 5px; border-radius: 4px; margin-right: 4px; }
               table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 4px; color: #000000; }
-              th, td { border: 1px solid #9bb0a3; padding: 6px 5px; text-align: center; vertical-align: middle; color: #000000; font-weight: bold; font-size: 14px; box-sizing: border-box; }
+              th, td { border: 1px solid #9bb0a3; padding: 6px 5px; text-align: center; vertical-align: middle; color: #000000; font-weight: bold; font-size: ${sz}px; box-sizing: border-box; }
               .col-fit { white-space: nowrap; padding: 6px 4px; }
               .col-amt { white-space: nowrap; padding: 6px 5px; }
               .col-detail { text-align: start; unicode-bidi: plaintext; overflow-wrap: break-word; line-height: 1.45; padding: 6px 8px; font-weight: 900; -webkit-text-stroke: 0.38px currentColor; }
-              thead th { background: #e6f0ea; color: #000000; font-weight: 900; font-size: 15.5px; white-space: nowrap; -webkit-text-stroke: 0.42px currentColor; }
+              thead th { background: #e6f0ea; color: #000000; font-weight: 900; font-size: ${thSz}px; white-space: nowrap; -webkit-text-stroke: 0.42px currentColor; }
               tbody tr:nth-child(even) { background: #f9fcfa; }
-              tfoot th, tfoot td { background: #dcebe1; color: #000000; font-weight: 900; font-size: 15px; border-top: 2px solid #17634C; white-space: nowrap; -webkit-text-stroke: 0.38px currentColor; }
+              tfoot th, tfoot td { background: #dcebe1; color: #000000; font-weight: 900; font-size: ${footSz}px; border-top: 2px solid #17634C; white-space: nowrap; -webkit-text-stroke: 0.38px currentColor; }
               tfoot tr.tfoot-gap td { height: 0.2cm; padding: 0; border-left: none; border-right: none; border-top: 1px solid #9bb0a3; border-bottom: 2px solid #17634C; background: transparent; }
               .bal-cell { white-space: nowrap; padding: 6px 8px; font-weight: 900; -webkit-text-stroke: 0.38px currentColor; }
               .bal-flex { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; }
               .bal-amt { text-align: right; white-space: nowrap; font-weight: 900; }
-              .bal-tag { text-align: left; font-size: 13.5px; font-weight: 900; white-space: nowrap; }
+              .bal-tag { text-align: left; font-size: ${tagSz}px; font-weight: 900; white-space: nowrap; }
               .bal-banam, .bal-banam .bal-amt, .bal-banam .bal-tag { color: #b91c1c !important; }
               .bal-jama, .bal-jama .bal-amt, .bal-jama .bal-tag { color: #15803d !important; }
               .bal-zero, .bal-zero .bal-amt, .bal-zero .bal-tag { color: #000000 !important; }
               .khata-summary-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10px; page-break-inside: avoid; break-inside: avoid; }
-              .khata-summary-table th { background: #dcebe1; color: #000000; border: 1.5px solid #17634C; padding: 6px 8px; font-size: 14.5px; font-weight: 900; text-align: center; -webkit-text-stroke: 0.38px currentColor; }
-              .khata-summary-table td { border: 1.5px solid #17634C; padding: 8px 8px; font-size: 15.5px; font-weight: 900; text-align: center; white-space: nowrap; -webkit-text-stroke: 0.38px currentColor; }
+              .khata-summary-table th { background: #dcebe1; color: #000000; border: 1.5px solid #17634C; padding: 6px 8px; font-size: ${sumThSz}px; font-weight: 900; text-align: center; -webkit-text-stroke: 0.38px currentColor; }
+              .khata-summary-table td { border: 1.5px solid #17634C; padding: 8px 8px; font-size: ${sumTdSz}px; font-weight: 900; text-align: center; white-space: nowrap; -webkit-text-stroke: 0.38px currentColor; }
               .khata-summary-table td.sum-banam-cell { background: #fef2f2; color: #b91c1c !important; }
               .khata-summary-table td.sum-jama-cell { background: #ecfdf5; color: #15803d !important; }
               .khata-summary-table td.sum-net-cell { background: #f3f9f5; }

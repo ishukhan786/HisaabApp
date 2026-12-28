@@ -1,7 +1,10 @@
 package com.ishtiaquddin.hisaab.ui.screens
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -73,7 +76,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -832,12 +837,29 @@ private fun AdminInspectUserCard(
                         .background(if (user.isAdmin) amberBg else emeraldSoftBg),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = initial,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (user.isAdmin) amberFg else emeraldPrimary
-                    )
+                    val photoBmp = remember(user.profilePhotoBase64) {
+                        val raw = user.profilePhotoBase64
+                        if (raw.isBlank()) null
+                        else runCatching {
+                            val bytes = Base64.decode(raw, Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        }.getOrNull()
+                    }
+                    if (photoBmp != null) {
+                        Image(
+                            bitmap = photoBmp,
+                            contentDescription = user.username,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = initial,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (user.isAdmin) amberFg else emeraldPrimary
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Row(
@@ -971,12 +993,29 @@ private fun AdminManageUserCard(
                             .background(if (user.isAdmin) HisaabGold else MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = initial,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (user.isAdmin) HisaabInk else MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        val photoBmp = remember(user.profilePhotoBase64) {
+                            val raw = user.profilePhotoBase64
+                            if (raw.isBlank()) null
+                            else runCatching {
+                                val bytes = Base64.decode(raw, Base64.DEFAULT)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                            }.getOrNull()
+                        }
+                        if (photoBmp != null) {
+                            Image(
+                                bitmap = photoBmp,
+                                contentDescription = user.username,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = initial,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (user.isAdmin) HisaabInk else MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
@@ -1922,15 +1961,17 @@ private fun UserDataInspectorView(
 
     // All Customers List Report Preview Dialog
     if (showAllKhataReport && userState != null) {
+        var allKhataFontPx by remember { mutableIntStateOf(HisaabPrintManager.getSavedAllKhataFontSize(context)) }
         val reportAccounts = userState.khataAccounts
         val reportTitle = userState.settings.title.ifBlank { username }
         val filterLbl = "تمام کھاتے"
-        val html = remember(reportTitle, reportAccounts, userState.khataEntries, filterLbl) {
+        val html = remember(reportTitle, reportAccounts, userState.khataEntries, filterLbl, allKhataFontPx) {
             HisaabPrintManager.buildAllKhataListHtml(
                 title = reportTitle,
                 accounts = reportAccounts,
                 entries = userState.khataEntries,
-                filterLabel = filterLbl
+                filterLabel = filterLbl,
+                fontSizePx = allKhataFontPx
             )
         }
         PrintPreviewDialog(
@@ -1938,13 +1979,67 @@ private fun UserDataInspectorView(
             html = html,
             onDismiss = { showAllKhataReport = false },
             onSharePdf = {
-                HisaabPrintManager.shareAllKhataListPdf(context, reportTitle, reportAccounts, userState.khataEntries, filterLbl)
+                HisaabPrintManager.shareAllKhataListPdf(context, reportTitle, reportAccounts, userState.khataEntries, filterLbl, allKhataFontPx)
             },
             onShareJpg = {
-                HisaabPrintManager.shareAllKhataListJpg(context, reportTitle, reportAccounts, userState.khataEntries, filterLbl)
+                HisaabPrintManager.shareAllKhataListJpg(context, reportTitle, reportAccounts, userState.khataEntries, filterLbl, allKhataFontPx)
             },
             onPrint = {
-                HisaabPrintManager.printAllKhataList(context, reportTitle, reportAccounts, userState.khataEntries, filterLbl)
+                HisaabPrintManager.printAllKhataList(context, reportTitle, reportAccounts, userState.khataEntries, filterLbl, allKhataFontPx)
+            },
+            headerContent = {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 8.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.FormatSize, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Text(tr("ٹیکسٹ سائز", "Text Size"), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        IconButton(
+                            onClick = {
+                                val next = (allKhataFontPx - 1).coerceIn(9, 24)
+                                allKhataFontPx = next
+                                HisaabPrintManager.saveAllKhataFontSize(context, next)
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = "Decrease", modifier = Modifier.size(16.dp))
+                        }
+                        Slider(
+                            value = allKhataFontPx.toFloat(),
+                            onValueChange = { v ->
+                                val next = v.toInt().coerceIn(9, 24)
+                                allKhataFontPx = next
+                                HisaabPrintManager.saveAllKhataFontSize(context, next)
+                            },
+                            valueRange = 9f..24f,
+                            steps = 14,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                val next = (allKhataFontPx + 1).coerceIn(9, 24)
+                                allKhataFontPx = next
+                                HisaabPrintManager.saveAllKhataFontSize(context, next)
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Increase", modifier = Modifier.size(16.dp))
+                        }
+                        LtrText("${allKhataFontPx}px", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
         )
     }

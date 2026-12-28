@@ -667,6 +667,10 @@ class HisaabRepository(context: Context) {
         commitSettings { it.copy(darkTheme = !it.darkTheme) }
     }
 
+    suspend fun updateProfilePhoto(base64: String) {
+        commitSettings { it.copy(profilePhotoBase64 = base64.take(120_000)) }
+    }
+
     suspend fun updateAuditParams(rate: String, fee: String): Result<Unit> {
         val normRate = UrduUtils.validateAndNormalizeAmount(rate, fieldLabelUr = "آڈٹ ریٹ", allowNegative = false, maxDecimalPlaces = 4)
             .getOrElse { return Result.failure(it) }
