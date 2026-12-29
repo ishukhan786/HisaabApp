@@ -808,6 +808,98 @@ class CloudSyncManager(context: Context) {
             }
         }
 
+    suspend fun sendChatMedia(
+        toUsername: String,
+        mediaType: String,
+        durationMs: Long,
+        encryptedPayload: String
+    ): Result<Pair<String, ChatMessageItem>> = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val conn = (URL("$base/api/chat/send-media").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 12000
+                readTimeout = 25000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                applyAuthHeader(this)
+            }
+            val payload = JSONObject().apply {
+                put("toUsername", toUsername)
+                put("mediaType", mediaType)
+                put("durationMs", durationMs)
+                put("encryptedPayload", encryptedPayload)
+            }.toString()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
+                error(msg.ifBlank { "HTTP $code" })
+            }
+            val root = JSONObject(body)
+            val mediaId = root.optString("mediaId")
+            val m = root.getJSONObject("message")
+            val msgItem = ChatMessageItem(
+                id = m.optString("id"),
+                fromUsername = m.optString("fromUsername"),
+                toUsername = m.optString("toUsername"),
+                text = m.optString("text"),
+                fromMe = m.optBoolean("fromMe", true),
+                isRead = m.optBoolean("isRead", false),
+                createdAtMs = m.optLong("createdAtMs", System.currentTimeMillis())
+            )
+            mediaId to msgItem
+        }
+    }
+
+    suspend fun fetchChatMedia(mediaId: String): Result<Triple<String, Long, String>> = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val encoded = URLEncoder.encode(mediaId, "UTF-8")
+            val conn = (URL("$base/api/chat/media/$encoded").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 20000
+                applyAuthHeader(this)
+            }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
+                error(msg.ifBlank { "HTTP $code" })
+            }
+            val root = JSONObject(body)
+            Triple(
+                root.optString("mediaType"),
+                root.optLong("durationMs", 0L),
+                root.optString("encryptedPayload")
+            )
+        }
+    }
+
+    suspend fun ackDeleteChatMedia(mediaId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val encoded = URLEncoder.encode(mediaId, "UTF-8")
+            val conn = (URL("$base/api/chat/media/$encoded").openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 8000
+                readTimeout = 10000
+                applyAuthHeader(this)
+            }
+            val code = conn.responseCode
+            readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            Unit
+        }
+    }
+
     suspend fun registerWithCredentials(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanUser = username.trim()
         val cleanPass = password.trim()

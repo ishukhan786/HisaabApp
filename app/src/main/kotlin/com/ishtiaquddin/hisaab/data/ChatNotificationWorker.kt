@@ -126,6 +126,8 @@ class ChatNotificationWorker(
                 val rawPreview = single.lastMessage.trim()
                 val body = when {
                     single.unreadCount > 1 -> "${single.unreadCount} new encrypted messages"
+                    rawPreview.startsWith("MEDIA1:image:") -> "Sent a photo"
+                    rawPreview.startsWith("MEDIA1:voice:") -> "Sent a voice message"
                     rawPreview.isNotBlank() && !rawPreview.startsWith("E2EE1:") -> rawPreview.take(120)
                     else -> "New encrypted message"
                 }

@@ -1,8 +1,17 @@
 package com.ishtiaquddin.hisaab.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -39,11 +48,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.io.File
+import kotlinx.coroutines.delay
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -99,6 +120,7 @@ fun ChatScreen(
     val peerTyping by viewModel.chatPeerTyping.collectAsState()
     val isLoading by viewModel.chatLoading.collectAsState()
     val isSending by viewModel.chatSending.collectAsState()
+    val mediaPaths by viewModel.chatMediaPaths.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.refreshChatThreads()
@@ -117,12 +139,24 @@ fun ChatScreen(
             isOnline = peerOnline,
             isTyping = peerTyping,
             messages = messages,
+            mediaPaths = mediaPaths,
             isLoading = isLoading,
             isSending = isSending,
             onBack = { viewModel.closeChatPeer() },
             onRefresh = { viewModel.refreshActiveChat() },
             onTypingChanged = { viewModel.onChatInputChanged(it) },
-            onSend = { viewModel.sendChatMessage(it) }
+            onSend = { viewModel.sendChatMessage(it) },
+            onSendPhoto = { uri -> viewModel.sendChatPhoto(uri) },
+            onSendVoice = { file, durationMs -> viewModel.sendChatVoice(file, durationMs) },
+            onEnsureMediaLoaded = { mediaId, mediaType, durationMs, fromMe ->
+                viewModel.ensureChatMediaLoaded(
+                    mediaId = mediaId,
+                    mediaType = mediaType,
+                    durationMs = durationMs,
+                    peerUsername = peerInfo?.username ?: currentPeer,
+                    isFromMe = fromMe
+                )
+            }
         )
         return
     }
@@ -392,6 +426,14 @@ private fun ChatThreadCard(
                 ) {
                     val previewText = when {
                         thread.isTyping -> tr("ٹائپ کر رہے ہیں...", "typing...")
+                        thread.lastMessage.startsWith("MEDIA1:image:") -> {
+                            val label = tr("📷 تصویر", "📷 Photo")
+                            if (thread.lastMessageFromMe) "${tr("آپ:", "You:")} $label" else label
+                        }
+                        thread.lastMessage.startsWith("MEDIA1:voice:") -> {
+                            val label = tr("🎤 وائس میسج", "🎤 Voice message")
+                            if (thread.lastMessageFromMe) "${tr("آپ:", "You:")} $label" else label
+                        }
                         thread.lastMessage.isNotBlank() -> {
                             if (thread.lastMessageFromMe) "${tr("آپ:", "You:")} ${thread.lastMessage}"
                             else thread.lastMessage
@@ -441,18 +483,109 @@ private fun ChatConversationView(
     isOnline: Boolean,
     isTyping: Boolean,
     messages: List<ChatMessageItem>,
+    mediaPaths: Map<String, String>,
     isLoading: Boolean,
     isSending: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onTypingChanged: (String) -> Unit,
-    onSend: (String) -> Unit
+    onSend: (String) -> Unit,
+    onSendPhoto: (Uri) -> Unit,
+    onSendVoice: (File, Long) -> Unit,
+    onEnsureMediaLoaded: (mediaId: String, mediaType: String, durationMs: Long, fromMe: Boolean) -> Unit
 ) {
+    val context = LocalContext.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val emeraldPrimary = if (isDark) Color(0xFF34D399) else Color(0xFF08745D)
     val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
     var inputText by remember(peerUsername) { mutableStateOf("") }
+    var previewPhotoPath by remember { mutableStateOf<String?>(null) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableStateOf(0) }
+    var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var activeRecordingFile by remember { mutableStateOf<File?>(null) }
+    var recordingStartMs by remember { mutableStateOf(0L) }
     val listState = rememberLazyListState()
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null && !isSending) onSendPhoto(uri)
+    }
+
+    fun startVoiceRecording() {
+        runCatching {
+            val outFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(32000)
+                setAudioSamplingRate(16000)
+                setMaxDuration(60_000)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            activeRecorder = recorder
+            activeRecordingFile = outFile
+            recordingStartMs = System.currentTimeMillis()
+            recordingSeconds = 0
+            isRecordingVoice = true
+        }.onFailure {
+            runCatching { activeRecorder?.release() }
+            activeRecorder = null
+            activeRecordingFile = null
+            isRecordingVoice = false
+        }
+    }
+
+    fun stopVoiceRecording(send: Boolean) {
+        val rec = activeRecorder
+        val file = activeRecordingFile
+        val elapsedMs = (System.currentTimeMillis() - recordingStartMs).coerceAtLeast(500L)
+        activeRecorder = null
+        activeRecordingFile = null
+        isRecordingVoice = false
+        runCatching { rec?.stop() }
+        runCatching { rec?.release() }
+        if (send && file != null && file.exists() && file.length() > 0L) {
+            onSendVoice(file, elapsedMs)
+        } else {
+            runCatching { file?.delete() }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startVoiceRecording()
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        while (isRecordingVoice) {
+            delay(1000L)
+            recordingSeconds++
+            if (recordingSeconds >= 60) {
+                stopVoiceRecording(send = true)
+                break
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { activeRecorder?.stop() }
+            runCatching { activeRecorder?.release() }
+            runCatching { activeRecordingFile?.delete() }
+        }
+    }
 
     val groupedItems = remember(messages) {
         val z = ZoneId.systemDefault()
@@ -664,7 +797,13 @@ private fun ChatConversationView(
                             }
                         }
                     } else if (item is ChatMessageItem) {
-                        ChatBubble(msg = item, isDark = isDark)
+                        ChatBubble(
+                            msg = item,
+                            isDark = isDark,
+                            mediaPaths = mediaPaths,
+                            onEnsureMediaLoaded = onEnsureMediaLoaded,
+                            onOpenPhoto = { path -> previewPhotoPath = path }
+                        )
                     }
                 }
             }
@@ -686,12 +825,87 @@ private fun ChatConversationView(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier.weight(1f),
+                    if (isRecordingVoice) {
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color(0xFFFEE2E2),
+                            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFDC2626))
+                                    )
+                                    val mins = recordingSeconds / 60
+                                    val secs = recordingSeconds % 60
+                                    Text(
+                                        text = "${tr("ریکارڈنگ", "Recording")} ${String.format("%d:%02d", mins, secs)}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF991B1B)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { stopVoiceRecording(send = false) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = tr("منسوخ", "Cancel"),
+                                        tint = Color(0xFF991B1B),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = { stopVoiceRecording(send = true) },
+                            shape = CircleShape,
+                            color = emeraldPrimary,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = tr("بھیجیں", "Send"),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { if (!isSending) photoPickerLauncher.launch("image/*") },
+                            enabled = !isSending,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Image,
+                                contentDescription = tr("تصویر بھیجیں", "Send photo"),
+                                tint = emeraldPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.background,
                         border = BorderStroke(
@@ -746,24 +960,29 @@ private fun ChatConversationView(
                     }
                     Surface(
                         onClick = {
-                            if (canSend && !isSending) {
+                            if (isSending) return@Surface
+                            if (canSend) {
                                 val toSend = inputText
                                 inputText = ""
                                 onSend(toSend)
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) startVoiceRecording()
+                                else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
                         },
                         shape = CircleShape,
                         color = Color.Transparent,
-                        shadowElevation = if (canSend) 4.dp else 0.dp,
+                        shadowElevation = 4.dp,
                         modifier = Modifier.size(44.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .then(
-                                    if (canSend) Modifier.background(sendBrush)
-                                    else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
-                                ),
+                                .background(sendBrush),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isSending) {
@@ -774,14 +993,56 @@ private fun ChatConversationView(
                                 )
                             } else {
                                 Icon(
-                                    Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = tr("بھیجیں", "Send"),
-                                    tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    imageVector = if (canSend) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic,
+                                    contentDescription = if (canSend) tr("بھیجیں", "Send") else tr("وائس ریکارڈ کریں", "Record voice"),
+                                    tint = Color.White,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
                     }
+                    }
+                }
+            }
+        }
+    }
+
+    val openPath = previewPhotoPath
+    if (openPath != null) {
+        val fullBmp = remember(openPath) {
+            runCatching { BitmapFactory.decodeFile(openPath)?.asImageBitmap() }.getOrNull()
+        }
+        Dialog(
+            onDismissRequest = { previewPhotoPath = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.94f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (fullBmp != null) {
+                    Image(
+                        bitmap = fullBmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { previewPhotoPath = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = tr("بند کریں", "Close"),
+                        tint = Color.White
+                    )
                 }
             }
         }
@@ -843,8 +1104,24 @@ private fun AnimatedTypingBubble(
 @Composable
 private fun ChatBubble(
     msg: ChatMessageItem,
-    isDark: Boolean
+    isDark: Boolean,
+    mediaPaths: Map<String, String>,
+    onEnsureMediaLoaded: (mediaId: String, mediaType: String, durationMs: Long, fromMe: Boolean) -> Unit,
+    onOpenPhoto: (String) -> Unit
 ) {
+    val parsedMedia = remember(msg.text) {
+        if (msg.text.startsWith("MEDIA1:")) {
+            val parts = msg.text.split(':')
+            if (parts.size >= 4) {
+                Triple(parts[1], parts[2], parts[3].toLongOrNull() ?: 0L)
+            } else null
+        } else null
+    }
+    if (parsedMedia != null) {
+        LaunchedEffect(parsedMedia.second) {
+            onEnsureMediaLoaded(parsedMedia.second, parsedMedia.first, parsedMedia.third, msg.fromMe)
+        }
+    }
     val timeLabel = remember(msg.createdAtMs) {
         runCatching {
             Instant.ofEpochMilli(msg.createdAtMs)
@@ -881,14 +1158,67 @@ private fun ChatBubble(
                     .padding(horizontal = 13.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = msg.text,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        lineHeight = 20.sp,
-                        textDirection = TextDirection.Content
-                    ),
-                    color = textColor
-                )
+                if (parsedMedia != null) {
+                    val (mediaType, mediaId, durationMs) = parsedMedia
+                    val localPath = mediaPaths[mediaId]
+                    if (mediaType == "image") {
+                        val thumbBmp = remember(localPath) {
+                            if (localPath.isNullOrBlank()) null
+                            else runCatching { BitmapFactory.decodeFile(localPath)?.asImageBitmap() }.getOrNull()
+                        }
+                        if (thumbBmp != null && localPath != null) {
+                            Surface(
+                                onClick = { onOpenPhoto(localPath) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.Transparent
+                            ) {
+                                Image(
+                                    bitmap = thumbBmp,
+                                    contentDescription = tr("تصویر", "Photo"),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .widthIn(min = 160.dp, max = 230.dp)
+                                        .height(180.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = textColor
+                                )
+                                Text(
+                                    text = tr("تصویر لوڈ ہو رہی ہے...", "Loading photo..."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = textColor
+                                )
+                            }
+                        }
+                    } else if (mediaType == "voice") {
+                        VoiceMessagePlayerRow(
+                            localPath = localPath,
+                            durationMs = durationMs,
+                            fromMe = msg.fromMe,
+                            textColor = textColor,
+                            metaColor = metaColor
+                        )
+                    }
+                } else {
+                    Text(
+                        text = msg.text,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            lineHeight = 20.sp,
+                            textDirection = TextDirection.Content
+                        ),
+                        color = textColor
+                    )
+                }
                 Row(
                     modifier = Modifier.align(Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
@@ -909,6 +1239,115 @@ private fun ChatBubble(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VoiceMessagePlayerRow(
+    localPath: String?,
+    durationMs: Long,
+    fromMe: Boolean,
+    textColor: Color,
+    metaColor: Color
+) {
+    var isPlaying by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(localPath) {
+        onDispose {
+            runCatching { player?.stop() }
+            runCatching { player?.release() }
+            player = null
+            isPlaying = false
+        }
+    }
+
+    LaunchedEffect(isPlaying, player) {
+        while (isPlaying && player != null) {
+            val mp = player ?: break
+            val total = mp.duration.coerceAtLeast(1)
+            progress = (mp.currentPosition.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            delay(150L)
+        }
+    }
+
+    val totalSec = ((durationMs / 1000L).toInt()).coerceAtLeast(1)
+    val durText = String.format("%d:%02d", totalSec / 60, totalSec % 60)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.widthIn(min = 175.dp, max = 230.dp)
+    ) {
+        Surface(
+            onClick = {
+                if (localPath.isNullOrBlank()) return@Surface
+                if (isPlaying) {
+                    runCatching { player?.pause() }
+                    isPlaying = false
+                } else {
+                    val current = player
+                    if (current != null) {
+                        runCatching { current.start() }
+                        isPlaying = true
+                    } else {
+                        runCatching {
+                            val mp = MediaPlayer().apply {
+                                setDataSource(localPath)
+                                prepare()
+                                setOnCompletionListener {
+                                    isPlaying = false
+                                    progress = 0f
+                                }
+                                start()
+                            }
+                            player = mp
+                            isPlaying = true
+                        }
+                    }
+                }
+            },
+            shape = CircleShape,
+            color = if (fromMe) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            modifier = Modifier.size(34.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (localPath.isNullOrBlank()) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = textColor
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = textColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            LinearProgressIndicator(
+                progress = { progress },
+                color = textColor,
+                trackColor = metaColor.copy(alpha = 0.35f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+            )
+            LtrText(
+                text = durText,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = metaColor
+            )
         }
     }
 }

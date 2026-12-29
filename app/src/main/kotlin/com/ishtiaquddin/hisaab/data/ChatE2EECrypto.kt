@@ -78,12 +78,26 @@ object ChatE2EECrypto {
         peerPubBase64: String,
         userA: String,
         userB: String
+    ): String = encryptBytes(
+        plainBytes = plaintext.toByteArray(Charsets.UTF_8),
+        myPrivBase64 = myPrivBase64,
+        peerPubBase64 = peerPubBase64,
+        userA = userA,
+        userB = userB
+    )
+
+    fun encryptBytes(
+        plainBytes: ByteArray,
+        myPrivBase64: String,
+        peerPubBase64: String,
+        userA: String,
+        userB: String
     ): String {
         val aesKey = deriveSharedAesKey(myPrivBase64, peerPubBase64, userA, userB)
         val iv = ByteArray(GCM_IV_LEN).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
-        val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val ct = cipher.doFinal(plainBytes)
         val enc = Base64.getEncoder()
         return "$PREFIX${enc.encodeToString(iv)}:${enc.encodeToString(ct)}"
     }
@@ -96,9 +110,23 @@ object ChatE2EECrypto {
         userB: String
     ): Result<String> = runCatching {
         if (!isEncryptedPayload(payload)) return@runCatching payload
+        String(
+            decryptBytes(payload, myPrivBase64, peerPubBase64, userA, userB).getOrThrow(),
+            Charsets.UTF_8
+        )
+    }
+
+    fun decryptBytes(
+        payload: String,
+        myPrivBase64: String,
+        peerPubBase64: String,
+        userA: String,
+        userB: String
+    ): Result<ByteArray> = runCatching {
+        require(isEncryptedPayload(payload)) { "Payload is not encrypted" }
         val rest = payload.removePrefix(PREFIX)
         val parts = rest.split(':')
-        require(parts.size == 2) { "Malformed encrypted message" }
+        require(parts.size == 2) { "Malformed encrypted payload" }
         val dec = Base64.getDecoder()
         val iv = dec.decode(parts[0])
         val ct = dec.decode(parts[1])
@@ -106,6 +134,6 @@ object ChatE2EECrypto {
         val aesKey = deriveSharedAesKey(myPrivBase64, peerPubBase64, userA, userB)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
-        String(cipher.doFinal(ct), Charsets.UTF_8)
+        cipher.doFinal(ct)
     }
 }

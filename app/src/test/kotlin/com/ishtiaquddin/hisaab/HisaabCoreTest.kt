@@ -1080,7 +1080,7 @@ class HisaabCoreTest {
 
     @Test
     fun audit_07_dbVersionNonDestructiveUpgrade() {
-        assertEquals(7, HisaabDbHelper.DB_VERSION)
+        assertEquals(8, HisaabDbHelper.DB_VERSION)
     }
 
     @Test
@@ -1628,5 +1628,28 @@ class HisaabCoreTest {
         val (multiTitle, multiBody) = com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(t1, t2))
         assertEquals("Hisaab Chat (3)", multiTitle)
         assertTrue(multiBody.contains("wahab") && multiBody.contains("ali"))
+    }
+
+    @Test
+    fun v2532_chatE2EEBytesRoundTripWorks() {
+        val alice = ChatE2EECrypto.generateKeyPair()
+        val bob = ChatE2EECrypto.generateKeyPair()
+        val sampleBytes = byteArrayOf(1, 2, 3, -120, 42, 99, 0, 127)
+        val encrypted = ChatE2EECrypto.encryptBytes(
+            plainBytes = sampleBytes,
+            myPrivBase64 = alice.second,
+            peerPubBase64 = bob.first,
+            userA = "alice",
+            userB = "bob"
+        )
+        assertTrue(encrypted.startsWith("E2EE1:"))
+        val decrypted = ChatE2EECrypto.decryptBytes(
+            payload = encrypted,
+            myPrivBase64 = bob.second,
+            peerPubBase64 = alice.first,
+            userA = "bob",
+            userB = "alice"
+        ).getOrThrow()
+        assertTrue(sampleBytes.contentEquals(decrypted))
     }
 }

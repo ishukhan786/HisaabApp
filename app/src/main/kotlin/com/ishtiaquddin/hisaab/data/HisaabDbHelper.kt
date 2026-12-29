@@ -124,6 +124,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         createKhataTrashTable(db)
         createKhataAccountTrashTable(db)
         createPerformanceIndexes(db)
+        createChatMediaTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -138,6 +139,24 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         if (oldVersion < 7) {
             runCatching { db.execSQL("ALTER TABLE app_settings ADD COLUMN profile_photo TEXT NOT NULL DEFAULT ''") }
         }
+        if (oldVersion < 8) {
+            createChatMediaTable(db)
+        }
+    }
+
+    private fun createChatMediaTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chat_media (
+                id TEXT PRIMARY KEY,
+                peer_username TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                local_path TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     /**
@@ -956,8 +975,35 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         return list
     }
 
+    fun saveChatMedia(
+        mediaId: String,
+        peerUsername: String,
+        mediaType: String,
+        durationMs: Long,
+        localPath: String
+    ) {
+        val cv = ContentValues().apply {
+            put("id", mediaId)
+            put("peer_username", peerUsername)
+            put("media_type", mediaType)
+            put("duration_ms", durationMs)
+            put("local_path", localPath)
+            put("created_at_ms", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("chat_media", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getChatMediaPath(mediaId: String): String? {
+        readableDatabase.rawQuery(
+            "SELECT local_path FROM chat_media WHERE id = ? LIMIT 1",
+            arrayOf(mediaId)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getString(0) else null
+        }
+    }
+
     companion object {
         private const val DB_NAME = "hisaab_mobile.db"
-        const val DB_VERSION = 7
+        const val DB_VERSION = 8
     }
 }

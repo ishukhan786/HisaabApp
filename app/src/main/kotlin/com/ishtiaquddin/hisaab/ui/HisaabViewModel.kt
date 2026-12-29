@@ -21,6 +21,7 @@ import com.ishtiaquddin.hisaab.data.DriveBackupFile
 import com.ishtiaquddin.hisaab.data.DriveRecoverableAuthException
 import com.ishtiaquddin.hisaab.data.DriveRetryBackoff
 import com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager
+import com.ishtiaquddin.hisaab.data.HisaabDbHelper
 import com.ishtiaquddin.hisaab.data.HisaabRepository
 import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.data.JournalEntry
@@ -457,6 +458,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _chatSending = MutableStateFlow(false)
     val chatSending: StateFlow<Boolean> = _chatSending.asStateFlow()
 
+    private val chatMediaDb by lazy { HisaabDbHelper(getApplication()) }
+    private val _chatMediaPaths = MutableStateFlow<Map<String, String>>(emptyMap())
+    val chatMediaPaths: StateFlow<Map<String, String>> = _chatMediaPaths.asStateFlow()
+
     private var chatPollJob: Job? = null
     private var typingClearJob: Job? = null
     private var lastTypingHeartbeatMs = 0L
@@ -858,6 +863,208 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 _chatSending.value = false
             }
+        }
+    }
+
+    fun sendChatPhoto(uri: Uri) {
+        val peer = _activeChatPeer.value ?: return
+        if (_chatSending.value) return
+        if (!cloudSync.isEnabled) {
+            showMessage(msg("چیٹ کے لیے انٹرنیٹ اور لاگ ان ضروری ہے", "Internet & sign-in required for chat"))
+            return
+        }
+        launchSafely {
+            _chatSending.value = true
+            try {
+                val compressedBytes = withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Could not read photo")
+                    val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                    val maxDim = maxOf(opts.outWidth, opts.outHeight).coerceAtLeast(1)
+                    var sample = 1
+                    while (maxDim / sample > 1280) sample *= 2
+                    val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                        ?: error("Invalid image")
+                    val scale = if (maxOf(bmp.width, bmp.height) > 1280) {
+                        1280f / maxOf(bmp.width, bmp.height).toFloat()
+                    } else 1f
+                    val scaled = if (scale < 1f) {
+                        android.graphics.Bitmap.createScaledBitmap(
+                            bmp,
+                            (bmp.width * scale).toInt().coerceAtLeast(1),
+                            (bmp.height * scale).toInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else bmp
+                    val out = java.io.ByteArrayOutputStream()
+                    var quality = 78
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+                    while (out.size() > 850_000 && quality > 40) {
+                        out.reset()
+                        quality -= 12
+                        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+                    }
+                    if (scaled !== bmp) scaled.recycle()
+                    bmp.recycle()
+                    out.toByteArray()
+                }
+                sendEncryptedMediaBytes(
+                    peer = peer,
+                    mediaType = "image",
+                    durationMs = 0L,
+                    plainBytes = compressedBytes,
+                    fileExt = "jpg"
+                )
+            } finally {
+                _chatSending.value = false
+            }
+        }
+    }
+
+    fun sendChatVoice(audioFile: java.io.File, durationMs: Long) {
+        val peer = _activeChatPeer.value ?: return
+        if (_chatSending.value) {
+            runCatching { audioFile.delete() }
+            return
+        }
+        if (!cloudSync.isEnabled) {
+            runCatching { audioFile.delete() }
+            showMessage(msg("چیٹ کے لیے انٹرنیٹ اور لاگ ان ضروری ہے", "Internet & sign-in required for chat"))
+            return
+        }
+        launchSafely {
+            _chatSending.value = true
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    val data = if (audioFile.exists()) audioFile.readBytes() else ByteArray(0)
+                    runCatching { audioFile.delete() }
+                    data
+                }
+                if (bytes.isEmpty() || bytes.size > 950_000) {
+                    showMessage(msg("وائس میسج خالی یا بہت بڑا ہے", "Voice message is empty or too long"))
+                    return@launchSafely
+                }
+                sendEncryptedMediaBytes(
+                    peer = peer,
+                    mediaType = "voice",
+                    durationMs = durationMs,
+                    plainBytes = bytes,
+                    fileExt = "m4a"
+                )
+            } finally {
+                _chatSending.value = false
+            }
+        }
+    }
+
+    private suspend fun sendEncryptedMediaBytes(
+        peer: String,
+        mediaType: String,
+        durationMs: Long,
+        plainBytes: ByteArray,
+        fileExt: String
+    ) {
+        ensureAndUploadChatKey()
+        val me = _loggedInUsername.value
+        val myKeys = withContext(Dispatchers.IO) { cloudSync.getOrCreateChatE2EEKeyPair(me) }
+        var peerPub = _chatPeerPublicKey.value
+        if (peerPub.isBlank()) {
+            cloudSync.fetchChatMessages(peer, markRead = false).onSuccess { resp ->
+                if (resp.peerPublicKey.isNotBlank()) {
+                    peerPub = resp.peerPublicKey
+                    _chatPeerPublicKey.value = peerPub
+                }
+            }
+        }
+        if (myKeys == null || peerPub.isBlank()) {
+            showMessage(
+                msg(
+                    "اینڈ ٹو اینڈ انکرپشن کے لیے دوسرے یوزر کا نیا ورژن کھولنا ضروری ہے",
+                    "Waiting for $peer to open the updated app to activate End-to-End Encryption"
+                )
+            )
+            return
+        }
+        val encryptedPayload = withContext(Dispatchers.Default) {
+            ChatE2EECrypto.encryptBytes(
+                plainBytes = plainBytes,
+                myPrivBase64 = myKeys.second,
+                peerPubBase64 = peerPub,
+                userA = me,
+                userB = peer
+            )
+        }
+        lastTypingHeartbeatMs = 0L
+        cloudSync.sendChatMedia(peer, mediaType, durationMs, encryptedPayload).fold(
+            onSuccess = { (mediaId, sentMsg) ->
+                val savedPath = withContext(Dispatchers.IO) {
+                    val dir = java.io.File(getApplication<Application>().filesDir, "chat_media").apply { mkdirs() }
+                    val file = java.io.File(dir, "$mediaId.$fileExt")
+                    file.writeBytes(plainBytes)
+                    chatMediaDb.saveChatMedia(mediaId, peer, mediaType, durationMs, file.absolutePath)
+                    file.absolutePath
+                }
+                _chatMediaPaths.update { it + (mediaId to savedPath) }
+                _chatMessages.update { list ->
+                    if (list.any { it.id == sentMsg.id }) list else list + sentMsg
+                }
+            },
+            onFailure = { err ->
+                showMessage(err.message ?: msg("میڈیا نہیں بھیجا جا سکا", "Could not send media"))
+            }
+        )
+    }
+
+    fun ensureChatMediaLoaded(
+        mediaId: String,
+        mediaType: String,
+        durationMs: Long,
+        peerUsername: String,
+        isFromMe: Boolean
+    ) {
+        if (mediaId.isBlank()) return
+        val existing = _chatMediaPaths.value[mediaId]
+        if (!existing.isNullOrBlank() && java.io.File(existing).exists()) return
+        viewModelScope.launch {
+            val localCached = withContext(Dispatchers.IO) {
+                val p = chatMediaDb.getChatMediaPath(mediaId)
+                if (!p.isNullOrBlank() && java.io.File(p).exists()) p else null
+            }
+            if (localCached != null) {
+                _chatMediaPaths.update { it + (mediaId to localCached) }
+                return@launch
+            }
+            if (isFromMe || !cloudSync.isEnabled) return@launch
+            val fetched = cloudSync.fetchChatMedia(mediaId).getOrNull() ?: return@launch
+            val me = _loggedInUsername.value
+            val myKeys = withContext(Dispatchers.IO) { cloudSync.getOrCreateChatE2EEKeyPair(me) } ?: return@launch
+            val peerPub = _chatPeerPublicKey.value.ifBlank {
+                _chatThreads.value.find { it.username.equals(peerUsername, ignoreCase = true) }?.chatPublicKey.orEmpty()
+            }
+            if (peerPub.isBlank()) return@launch
+            val plainBytes = withContext(Dispatchers.Default) {
+                ChatE2EECrypto.decryptBytes(
+                    payload = fetched.third,
+                    myPrivBase64 = myKeys.second,
+                    peerPubBase64 = peerPub,
+                    userA = me,
+                    userB = peerUsername
+                ).getOrNull()
+            } ?: return@launch
+            val ext = if (mediaType == "voice") "m4a" else "jpg"
+            val savedPath = withContext(Dispatchers.IO) {
+                val dir = java.io.File(getApplication<Application>().filesDir, "chat_media").apply { mkdirs() }
+                val file = java.io.File(dir, "$mediaId.$ext")
+                file.writeBytes(plainBytes)
+                chatMediaDb.saveChatMedia(mediaId, peerUsername, mediaType, durationMs, file.absolutePath)
+                file.absolutePath
+            }
+            _chatMediaPaths.update { it + (mediaId to savedPath) }
+            // Delete from MongoDB immediately after saving locally in SQLite
+            cloudSync.ackDeleteChatMedia(mediaId)
         }
     }
 
