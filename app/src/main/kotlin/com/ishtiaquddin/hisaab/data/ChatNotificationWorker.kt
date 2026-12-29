@@ -60,9 +60,15 @@ class ChatNotificationWorker(
             return Result.success()
         }
 
-        val (title, body) = formatNotificationContent(unread) { peer ->
-            cloudSync.getConversationEncryptionMode(cloudSync.loggedInUsername, peer)
-        }
+        val (title, body) = formatNotificationContent(
+            unreadThreads = unread,
+            encryptionModeProvider = { peer ->
+                cloudSync.getConversationEncryptionMode(cloudSync.loggedInUsername, peer)
+            },
+            decryptPreview = { peer, peerPub, payload ->
+                decryptNotificationPayloadLocally(cloudSync, peer, peerPub, payload)
+            }
+        )
         showNotification(applicationContext, title, body)
         saveFingerprint(applicationContext, fingerprint)
         return Result.success()
@@ -70,7 +76,7 @@ class ChatNotificationWorker(
 
     companion object {
         const val UNIQUE_WORK_NAME = "hisaab_chat_unread_check"
-        const val CHANNEL_ID = "hisaab_chat_messages_v3"
+        const val CHANNEL_ID = "hisaab_chat_messages_v4"
         const val NOTIFICATION_ID = 4102
         const val EXTRA_OPEN_CHAT = "extra_open_chat"
         private const val PREFS_NAME = "hisaab_chat_notif_prefs"
@@ -124,9 +130,39 @@ class ChatNotificationWorker(
                 .joinToString("|") { "${it.username.lowercase()}:${it.unreadCount}:${it.lastMessageAtMs}" }
         }
 
+        fun decryptNotificationPayloadLocally(
+            cloudSync: CloudSyncManager,
+            peerUsername: String,
+            serverPeerPublicKey: String,
+            encryptedPayload: String
+        ): String? {
+            if (!ChatE2EECrypto.isEncryptedPayload(encryptedPayload)) return null
+            val me = cloudSync.loggedInUsername
+            if (me.isBlank()) return null
+            val myKeys = cloudSync.getOrCreateChatE2EEKeyPair(me) ?: return null
+            val verifiedPub = if (serverPeerPublicKey.isNotBlank()) {
+                cloudSync.verifyOrPinPeerPublicKey(me, peerUsername, serverPeerPublicKey).verifiedPublicKeyOrNull
+            } else {
+                null
+            } ?: return null
+            val res = ChatE2EECrypto.decryptWithStatus(
+                payload = encryptedPayload,
+                myPrivBase64 = myKeys.second,
+                peerPubBase64 = verifiedPub,
+                userA = me,
+                userB = peerUsername,
+                mode = cloudSync.getConversationEncryptionMode(me, peerUsername)
+            )
+            return when (res) {
+                is ChatDecryptionResult.Encrypted -> ChatE2EECrypto.formatThreadPreview(res.plaintext)
+                else -> null
+            }
+        }
+
         fun formatNotificationContent(
             unreadThreads: List<ChatThreadSummary>,
-            encryptionModeProvider: (peerUsername: String) -> ChatEncryptionMode = { ChatEncryptionMode.STRICT_E2EE }
+            encryptionModeProvider: (peerUsername: String) -> ChatEncryptionMode = { ChatEncryptionMode.STRICT_E2EE },
+            decryptPreview: (peerUsername: String, peerPublicKey: String, encryptedPayload: String) -> String? = { _, _, _ -> null }
         ): Pair<String, String> {
             val unread = unreadThreads.filter { it.unreadCount > 0 }
             val totalUnread = unread.sumOf { it.unreadCount }
@@ -135,15 +171,24 @@ class ChatNotificationWorker(
                 val title = single.username
                 val rawPreview = single.lastMessage.trim()
                 val mode = encryptionModeProvider(single.username)
-                val isEncryptedOrVersioned = ChatE2EECrypto.isEncryptedPayload(rawPreview) ||
-                    ChatE2EECrypto.hasAnyVersionedEncryptionPrefix(rawPreview)
+                val isEncrypted = ChatE2EECrypto.isEncryptedPayload(rawPreview)
+                val isVersioned = ChatE2EECrypto.hasAnyVersionedEncryptionPrefix(rawPreview)
+                val decrypted = if (isEncrypted) {
+                    decryptPreview(single.username, single.chatPublicKey, rawPreview)?.trim().orEmpty()
+                } else ""
+                val effective = decrypted.ifBlank { rawPreview }
                 val body = when {
+                    effective.startsWith("MEDIA1:image:") -> "📷 Sent a photo"
+                    effective.startsWith("MEDIA1:voice:") -> "🎤 Sent a voice message"
+                    decrypted.isNotBlank() -> {
+                        if (single.unreadCount > 1) "${single.unreadCount} new messages · ${decrypted.take(90)}"
+                        else decrypted.take(120)
+                    }
                     single.unreadCount > 1 -> "${single.unreadCount} new encrypted messages"
-                    rawPreview.startsWith("MEDIA1:image:") -> "Sent a photo"
-                    rawPreview.startsWith("MEDIA1:voice:") -> "Sent a voice message"
                     mode == ChatEncryptionMode.LEGACY_COMPAT &&
                         rawPreview.isNotBlank() &&
-                        !isEncryptedOrVersioned -> rawPreview.take(120)
+                        !isEncrypted &&
+                        !isVersioned -> rawPreview.take(120)
                     else -> "New encrypted message"
                 }
                 return title to body

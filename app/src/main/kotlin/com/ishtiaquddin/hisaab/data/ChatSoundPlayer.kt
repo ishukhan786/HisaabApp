@@ -15,7 +15,7 @@ class ChatSoundPlayer(context: Context) {
     private val appCtx = context.applicationContext
     private val soundPool: SoundPool? = runCatching {
         val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         SoundPool.Builder()
@@ -38,19 +38,19 @@ class ChatSoundPlayer(context: Context) {
 
     fun playIncomingMessage() {
         if (!isMuted(appCtx) && incomingId != 0) {
-            runCatching { soundPool?.play(incomingId, 0.45f, 0.45f, 1, 0, 1.0f) }
+            runCatching { soundPool?.play(incomingId, 0.95f, 0.95f, 1, 0, 1.0f) }
         }
     }
 
     fun playVoiceStart() {
         if (!isMuted(appCtx) && voiceStartId != 0) {
-            runCatching { soundPool?.play(voiceStartId, 0.45f, 0.45f, 1, 0, 1.0f) }
+            runCatching { soundPool?.play(voiceStartId, 0.95f, 0.95f, 1, 0, 1.0f) }
         }
     }
 
     fun playVoiceSend() {
         if (!isMuted(appCtx) && voiceSendId != 0) {
-            runCatching { soundPool?.play(voiceSendId, 0.45f, 0.45f, 1, 0, 1.0f) }
+            runCatching { soundPool?.play(voiceSendId, 0.95f, 0.95f, 1, 0, 1.0f) }
         }
     }
 

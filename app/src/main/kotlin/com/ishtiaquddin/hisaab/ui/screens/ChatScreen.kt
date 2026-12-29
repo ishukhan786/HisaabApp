@@ -15,8 +15,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -25,7 +31,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +69,7 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
@@ -76,8 +85,18 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
@@ -691,10 +710,47 @@ private fun ChatConversationView(
         out
     }
 
+    val coroutineScope = rememberCoroutineScope()
+    val isAtBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
+    var unreadWhileScrolledUp by remember(peerUsername) { mutableIntStateOf(0) }
+    var lastSeenMsgCount by remember(peerUsername) { mutableIntStateOf(0) }
+    var initialScrollDone by remember(peerUsername) { mutableStateOf(false) }
+
+    LaunchedEffect(isAtBottom, messages.size) {
+        if (isAtBottom) {
+            unreadWhileScrolledUp = 0
+            lastSeenMsgCount = messages.size
+        } else if (messages.size > lastSeenMsgCount) {
+            val addedIncoming = messages.drop(lastSeenMsgCount).count { !it.fromMe }
+            if (addedIncoming > 0) {
+                unreadWhileScrolledUp += addedIncoming
+            }
+            lastSeenMsgCount = messages.size
+        } else if (messages.size < lastSeenMsgCount) {
+            lastSeenMsgCount = messages.size
+        }
+    }
+
     LaunchedEffect(groupedItems.size, isTyping) {
         val total = groupedItems.size + if (isTyping) 1 else 0
         if (total > 0) {
-            runCatching { listState.animateScrollToItem(total - 1) }
+            val lastMsgIsMine = messages.lastOrNull()?.fromMe == true
+            if (!initialScrollDone) {
+                initialScrollDone = true
+                runCatching { listState.scrollToItem(total - 1) }
+            } else if (isAtBottom || lastMsgIsMine) {
+                runCatching { listState.animateScrollToItem(total - 1) }
+            }
         }
     }
 
@@ -914,15 +970,18 @@ private fun ChatConversationView(
             }
         }
 
-        // 2. Messages Feed with Date Headers & Animated Typing Bubble
-        LazyColumn(
-            state = listState,
+        // 2. Messages Feed with Date Headers, Animated Typing Bubble & Scroll-to-Bottom FAB
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .fillMaxWidth()
         ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             if (groupedItems.isEmpty() && !isLoading) {
                 item {
                     Column(
@@ -1000,14 +1059,71 @@ private fun ChatConversationView(
                             onOpenPhoto = { path -> previewPhotoPath = path },
                             onSavePhotoToGallery = onSavePhotoToGallery,
                             onToggleReaction = { emoji -> onReactToMessage(item, emoji) },
+                            onSwipeReply = { onSetReplyingTo(item) },
                             onLongPress = { actionCandidate = item }
                         )
                     }
                 }
             }
-            if (isTyping) {
-                item(key = "typing_indicator") {
-                    AnimatedTypingBubble(emeraldPrimary = emeraldPrimary, emeraldSoftBg = emeraldSoftBg)
+                if (isTyping) {
+                    item(key = "typing_indicator") {
+                        AnimatedTypingBubble(emeraldPrimary = emeraldPrimary, emeraldSoftBg = emeraldSoftBg)
+                    }
+                }
+            }
+
+            // WhatsApp-style floating Scroll-to-Bottom (↓) button with unread count badge
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isAtBottom && groupedItems.isNotEmpty(),
+                enter = fadeIn() + scaleIn(initialScale = 0.8f),
+                exit = fadeOut() + scaleOut(targetScale = 0.8f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 12.dp)
+            ) {
+                Box(contentAlignment = Alignment.TopCenter) {
+                    Surface(
+                        onClick = {
+                            unreadWhileScrolledUp = 0
+                            val total = groupedItems.size + if (isTyping) 1 else 0
+                            if (total > 0) {
+                                coroutineScope.launch {
+                                    runCatching { listState.animateScrollToItem(total - 1) }
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (isDark) Color(0xFF233138) else Color.White,
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(0.5.dp, Color.Gray.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .padding(top = if (unreadWhileScrolledUp > 0) 8.dp else 0.dp)
+                            .size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = tr("نیچے جائیں", "Scroll to bottom"),
+                                tint = if (isDark) Color(0xFFAEBAC1) else Color(0xFF54656F),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    if (unreadWhileScrolledUp > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = waActionGreen,
+                            shadowElevation = 2.dp
+                        ) {
+                            LtrText(
+                                text = if (unreadWhileScrolledUp > 99) "99+" else unreadWhileScrolledUp.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1548,7 +1664,7 @@ private fun ChatConversationView(
 
     val pendingAction = actionCandidate
     if (pendingAction != null) {
-        val quickEmojis = remember { listOf("👍", "❤️", "😂", "😮", "😢", "🙏") }
+        val quickEmojis = remember { listOf("👍", "❤️", "😂", "😮", "😢", "🙏", "🎉") }
         val currentMyReaction = chatReactions[pendingAction.id]?.get(myUsername).orEmpty()
         val parsedReply = ChatE2EECrypto.parseReplyPayload(pendingAction.text)
         val copyableText = when {
@@ -1556,99 +1672,179 @@ private fun ChatConversationView(
             parsedReply != null -> parsedReply.body
             else -> pendingAction.text
         }
-        AlertDialog(
+        val menuBg = if (isDark) Color(0xFF233138) else Color.White
+        val menuText = if (isDark) Color(0xFFE9EDEF) else Color(0xFF111B21)
+        val menuDivider = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
+        Dialog(
             onDismissRequest = { actionCandidate = null },
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { actionCandidate = null }
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = if (pendingAction.fromMe) Alignment.End else Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    quickEmojis.forEach { emoji ->
-                        val isSelected = currentMyReaction == emoji
-                        Surface(
-                            onClick = {
-                                onReactToMessage(pendingAction, emoji)
-                                actionCandidate = null
-                            },
-                            shape = CircleShape,
-                            color = if (isSelected) waActionGreen.copy(alpha = 0.22f) else Color.Transparent,
-                            modifier = Modifier.size(40.dp)
+                    // 1. WhatsApp-style floating emoji reaction pill
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = menuBg,
+                        shadowElevation = 8.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(text = emoji, fontSize = 22.sp)
+                            quickEmojis.forEach { emoji ->
+                                val isSelected = currentMyReaction == emoji
+                                Surface(
+                                    onClick = {
+                                        onReactToMessage(pendingAction, emoji)
+                                        actionCandidate = null
+                                    },
+                                    shape = CircleShape,
+                                    color = if (isSelected) waActionGreen.copy(alpha = 0.22f) else Color.Transparent,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(text = emoji, fontSize = 23.sp)
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+
+                    // 2. Highlighted message preview bubble
                     Surface(
-                        onClick = {
-                            onSetReplyingTo(pendingAction)
-                            actionCandidate = null
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (pendingAction.fromMe) {
+                            if (isDark) Color(0xFF005C4B) else Color(0xFFD9FDD3)
+                        } else {
+                            if (isDark) Color(0xFF202C33) else Color.White
                         },
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.Transparent,
-                        modifier = Modifier.fillMaxWidth()
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.widthIn(max = 280.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, tint = waActionGreen)
-                            Text(tr("جواب دیں (Reply)", "Reply"), fontWeight = FontWeight.SemiBold)
-                        }
+                        Text(
+                            text = ChatE2EECrypto.formatQuoteSnippet(pendingAction.text),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = menuText,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
                     }
-                    if (!copyableText.isNullOrBlank()) {
-                        Surface(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("Message", copyableText))
-                                actionCandidate = null
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color.Transparent,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+
+                    // 3. Compact WhatsApp-style action menu card
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = menuBg,
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.width(220.dp)
+                    ) {
+                        Column {
+                            Surface(
+                                onClick = {
+                                    onSetReplyingTo(pendingAction)
+                                    actionCandidate = null
+                                },
+                                color = Color.Transparent,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(tr("کاپی کریں", "Copy"), fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Reply,
+                                        contentDescription = null,
+                                        tint = menuText,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        tr("جواب دیں", "Reply"),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = menuText
+                                    )
+                                }
+                            }
+                            if (!copyableText.isNullOrBlank()) {
+                                HorizontalDivider(color = menuDivider)
+                                Surface(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Message", copyableText))
+                                        actionCandidate = null
+                                    },
+                                    color = Color.Transparent,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ContentCopy,
+                                            contentDescription = null,
+                                            tint = menuText,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                        Text(
+                                            tr("کاپی کریں", "Copy"),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = menuText
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = menuDivider)
+                            Surface(
+                                onClick = {
+                                    deleteCandidate = pendingAction
+                                    actionCandidate = null
+                                },
+                                color = Color.Transparent,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = null,
+                                        tint = Color(0xFFDC2626),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        tr("حذف کریں", "Delete"),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFFDC2626)
+                                    )
+                                }
                             }
                         }
                     }
-                    Surface(
-                        onClick = {
-                            deleteCandidate = pendingAction
-                            actionCandidate = null
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.Transparent,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFDC2626))
-                            Text(tr("حذف کریں", "Delete"), color = Color(0xFFDC2626), fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { actionCandidate = null }) {
-                    Text(tr("بند کریں", "Close"))
                 }
             }
-        )
+        }
     }
 
     val pendingDelete = deleteCandidate
@@ -1762,8 +1958,20 @@ private fun ChatBubble(
     onOpenPhoto: (String) -> Unit,
     onSavePhotoToGallery: (String) -> Unit,
     onToggleReaction: (String) -> Unit,
+    onSwipeReply: () -> Unit,
     onLongPress: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    var rawSwipePx by remember(msg.id) { mutableFloatStateOf(0f) }
+    var hapticFired by remember(msg.id) { mutableStateOf(false) }
+    val swipeThresholdPx = 110f
+    val maxSwipePx = 170f
+    val animatedSwipePx by animateFloatAsState(
+        targetValue = rawSwipePx,
+        animationSpec = tween(durationMillis = if (rawSwipePx == 0f) 180 else 0),
+        label = "swipe_reply_offset"
+    )
+    val latestOnSwipeReply by rememberUpdatedState(onSwipeReply)
     val parsedReply = remember(msg.text) { ChatE2EECrypto.parseReplyPayload(msg.text) }
     val displayText = parsedReply?.body ?: msg.text
     val parsedMedia = remember(msg.text) {
@@ -1797,10 +2005,63 @@ private fun ChatBubble(
     val textColor = if (isDark) Color(0xFFE9EDEF) else Color(0xFF111B21)
     val metaColor = if (isDark) Color(0xFF8696A0) else Color(0xFF667781)
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (msg.fromMe) Alignment.End else Alignment.Start
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(msg.id) {
+                detectHorizontalDragGestures(
+                    onDragStart = { hapticFired = false },
+                    onHorizontalDrag = { _, dragAmount ->
+                        val next = (rawSwipePx + dragAmount).coerceIn(0f, maxSwipePx)
+                        rawSwipePx = next
+                        if (next >= swipeThresholdPx && !hapticFired) {
+                            hapticFired = true
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    },
+                    onDragEnd = {
+                        if (rawSwipePx >= swipeThresholdPx) {
+                            latestOnSwipeReply()
+                        }
+                        rawSwipePx = 0f
+                        hapticFired = false
+                    },
+                    onDragCancel = {
+                        rawSwipePx = 0f
+                        hapticFired = false
+                    }
+                )
+            }
     ) {
+        // WhatsApp Reply circle icon revealed on right-swipe
+        val swipeProgress = (animatedSwipePx / swipeThresholdPx).coerceIn(0f, 1f)
+        if (swipeProgress > 0.08f) {
+            Surface(
+                shape = CircleShape,
+                color = if (isDark) Color(0xFF233138) else Color.White.copy(alpha = 0.92f),
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 4.dp)
+                    .size((28f + 6f * swipeProgress).dp)
+                    .alpha(swipeProgress)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                        contentDescription = null,
+                        tint = if (swipeProgress >= 1f) Color(0xFF00A884) else metaColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(animatedSwipePx.roundToInt(), 0) },
+            horizontalAlignment = if (msg.fromMe) Alignment.End else Alignment.Start
+        ) {
         Surface(
             shape = bubbleShape,
             color = if (msg.fromMe) outgoingBg else incomingBg,
@@ -1999,7 +2260,9 @@ private fun ChatBubble(
                     color = if (myReaction.isNotBlank()) Color(0xFF00A884).copy(alpha = 0.55f)
                     else Color.Gray.copy(alpha = 0.25f)
                 ),
-                modifier = Modifier.padding(top = 2.dp, start = 6.dp, end = 6.dp)
+                modifier = Modifier
+                    .offset(y = (-6).dp)
+                    .padding(start = 8.dp, end = 8.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -2015,6 +2278,7 @@ private fun ChatBubble(
                     }
                 }
             }
+        }
         }
     }
 }

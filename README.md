@@ -1,6 +1,6 @@
 # HisaabApp — Mobile Accounting, Customer Khata & Encrypted Team Chat
 
-**Current Version:** `v2.5.43` (`versionCode: 159`)  
+**Current Version:** `v2.5.47` (`versionCode: 163`)  
 **Platform:** Android (Kotlin, Jetpack Compose, Material 3)  
 **Languages:** Urdu (RTL) & English (LTR) with Light & Dark Mode
 
@@ -37,7 +37,7 @@
 - **Configurable Number Formatting:** Switch between Pakistani (`1,00,000`) and American (`100,000`) comma formats in Settings.
 
 ### 5. Offline-First SQLite, Cloud Sync & Google Drive Backup
-- **Offline SQLite (`DB_VERSION = 9`):** Fast WAL-mode local database with transactional non-destructive migrations, performance indexes for large ledgers (10k–100k+ records), and synced recycle-bin tombstones.
+- **Offline SQLite (`DB_VERSION = 10`):** Fast WAL-mode local database with transactional non-destructive migrations, performance indexes for large ledgers (10k–100k+ records), synced recycle-bin tombstones, and per-user offline-first chat cache (`chat_threads_cache`, `chat_messages_cache`, `chat_reactions_cache`).
 - **Multi-Device Cloud Sync:** 3-way merge across devices with conflict/orphan protection, gzip payload compression with automatic plain-text fallback, and server-verified revision checks.
 - **Per-User Google Drive Auto-Backup:** Each logged-in user connects their own Google account independently; supports auto-backup on app close, versioned retention, exponential retry backoff, and safe restore preview with checksum verification.
 - **JSON & CSV Import/Export:** Full local backup export/import with integrity validation and restore safety warnings.

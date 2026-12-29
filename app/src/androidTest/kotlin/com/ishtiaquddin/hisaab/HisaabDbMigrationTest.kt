@@ -173,4 +173,50 @@ class HisaabDbMigrationTest {
         }
         helper.close()
     }
+
+    @Test
+    fun offlineChatCachePersistsIsolatesAccountsAndClearsOnLogout() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val helper = HisaabDbHelper(ctx)
+        helper.clearAllChatCache()
+
+        val msgA = com.ishtiaquddin.hisaab.data.ChatMessageItem(
+            id = "m1",
+            fromUsername = "ali.khan",
+            toUsername = "yasir",
+            text = "Salam 5000",
+            fromMe = true,
+            isRead = true,
+            createdAtMs = 1700000000000L,
+            isDelivered = true
+        )
+        val msgB = com.ishtiaquddin.hisaab.data.ChatMessageItem(
+            id = "m2",
+            fromUsername = "alikhan",
+            toUsername = "yasir",
+            text = "Other user msg",
+            fromMe = true,
+            isRead = false,
+            createdAtMs = 1700000001000L,
+            isDelivered = false
+        )
+
+        helper.saveChatConversationCache("ali.khan", "yasir", listOf(msgA), mapOf("m1" to mapOf("yasir" to "❤️")))
+        helper.saveChatConversationCache("alikhan", "yasir", listOf(msgB), emptyMap())
+
+        // Strict account isolation (ali.khan != alikhan)
+        val loadedA = helper.loadChatMessagesCache("ali.khan", "yasir")
+        val loadedB = helper.loadChatMessagesCache("alikhan", "yasir")
+        assertEquals(1, loadedA.size)
+        assertEquals("Salam 5000", loadedA.first().text)
+        assertEquals("❤️", helper.loadChatReactionsCache("ali.khan", "yasir")["m1"]?.get("yasir"))
+        assertEquals(1, loadedB.size)
+        assertEquals("Other user msg", loadedB.first().text)
+
+        // Logout clears all cached chat tables
+        helper.clearAllChatCache()
+        assertTrue(helper.loadChatMessagesCache("ali.khan", "yasir").isEmpty())
+        assertTrue(helper.loadChatReactionsCache("ali.khan", "yasir").isEmpty())
+        helper.close()
+    }
 }

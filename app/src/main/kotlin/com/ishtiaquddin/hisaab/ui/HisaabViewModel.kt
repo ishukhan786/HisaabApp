@@ -577,6 +577,14 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private var typingClearJob: Job? = null
     private var lastTypingHeartbeatMs = 0L
     private var chatKeyUploadedForUser: String = ""
+    @Volatile
+    private var cachedChatKeyPair: Pair<String, Pair<String, String>>? = null
+    private val decryptedMsgCache = java.util.concurrent.ConcurrentHashMap<String, DecryptedChatPayload>()
+    private val chatHistoryCache = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessageItem>>()
+    private val chatReactionsCache = java.util.concurrent.ConcurrentHashMap<String, Map<String, Map<String, String>>>()
+
+    private fun chatCacheKey(peer: String): String =
+        "${_loggedInUsername.value.trim().lowercase()}|${peer.trim().lowercase()}"
     private val _chatPeerPublicKey = MutableStateFlow("")
     private val _chatPeerTrustStatus = MutableStateFlow<PeerKeyPinStatus>(PeerKeyPinStatus.Missing)
     val chatPeerTrustStatus: StateFlow<PeerKeyPinStatus> = _chatPeerTrustStatus.asStateFlow()
@@ -1015,11 +1023,26 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun getCachedChatKeyPair(me: String): Pair<String, String>? {
+        if (me.isBlank()) return null
+        val cached = cachedChatKeyPair
+        if (cached != null && cached.first.equals(me, ignoreCase = true)) {
+            return cached.second
+        }
+        val kp = cloudSync.getOrCreateChatE2EEKeyPair(me) ?: return null
+        cachedChatKeyPair = me to kp
+        return kp
+    }
+
     private fun decryptChatPayload(raw: String, peerUsername: String, verifiedPeerPublicKey: String): DecryptedChatPayload {
         val me = _loggedInUsername.value
-        val myKeys = cloudSync.getOrCreateChatE2EEKeyPair(me)
+        val cacheKey = "$me|$peerUsername|$verifiedPeerPublicKey|${raw.hashCode()}|$raw"
+        if (raw.startsWith("E2EE1:")) {
+            decryptedMsgCache[cacheKey]?.let { return it }
+        }
+        val myKeys = getCachedChatKeyPair(me)
         val mode = cloudSync.getConversationEncryptionMode(me, peerUsername)
-        return when (val res = ChatE2EECrypto.decryptWithStatus(
+        val result = when (val res = ChatE2EECrypto.decryptWithStatus(
             payload = raw,
             myPrivBase64 = myKeys?.second.orEmpty(),
             peerPubBase64 = verifiedPeerPublicKey,
@@ -1044,25 +1067,32 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 DecryptedChatPayload(text = label, decryptionFailed = true)
             }
         }
+        if (raw.startsWith("E2EE1:") && !result.decryptionFailed) {
+            if (decryptedMsgCache.size > 500) decryptedMsgCache.clear()
+            decryptedMsgCache[cacheKey] = result
+        }
+        return result
     }
 
-    private fun decryptThreadList(threads: List<ChatThreadSummary>): List<ChatThreadSummary> =
-        threads.map { t ->
-            if (t.lastMessage.isBlank()) {
-                t
-            } else {
-                val status = applyVerifiedPeerPublicKey(t.username, t.chatPublicKey, updateActiveState = false)
-                val verifiedPub = status.verifiedPublicKeyOrNull.orEmpty()
-                val decrypted = decryptChatPayload(t.lastMessage, t.username, verifiedPub)
-                t.copy(lastMessage = ChatE2EECrypto.formatThreadPreview(decrypted.text))
+    private suspend fun decryptThreadList(threads: List<ChatThreadSummary>): List<ChatThreadSummary> =
+        withContext(Dispatchers.Default) {
+            threads.map { t ->
+                if (t.lastMessage.isBlank()) {
+                    t
+                } else {
+                    val status = applyVerifiedPeerPublicKey(t.username, t.chatPublicKey, updateActiveState = false)
+                    val verifiedPub = status.verifiedPublicKeyOrNull.orEmpty()
+                    val decrypted = decryptChatPayload(t.lastMessage, t.username, verifiedPub)
+                    t.copy(lastMessage = ChatE2EECrypto.formatThreadPreview(decrypted.text))
+                }
             }
         }
 
-    private fun decryptMessageList(
+    private suspend fun decryptMessageList(
         messages: List<ChatMessageItem>,
         peerUsername: String,
         verifiedPeerPublicKey: String
-    ): List<ChatMessageItem> {
+    ): List<ChatMessageItem> = withContext(Dispatchers.Default) {
         val reactionsMap = mutableMapOf<String, MutableMap<String, String>>()
         val visible = mutableListOf<ChatMessageItem>()
         for (m in messages) {
@@ -1085,9 +1115,12 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         if (peerUsername.equals(_activeChatPeer.value, ignoreCase = true)) {
-            _chatReactions.value = reactionsMap.mapValues { it.value.toMap() }.filterValues { it.isNotEmpty() }
+            val nextReactions = reactionsMap.mapValues { it.value.toMap() }.filterValues { it.isNotEmpty() }
+            if (_chatReactions.value != nextReactions) {
+                _chatReactions.value = nextReactions
+            }
         }
-        return visible
+        visible
     }
 
     private suspend fun ensureAndUploadChatKey() {
@@ -1114,10 +1147,14 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     .verifiedPublicKeyOrNull.orEmpty()
             }
             val decrypted = decryptChatPayload(rawMsg.text, fromUsername, peerPub)
+            val me = _loggedInUsername.value
             val reactEv = if (!decrypted.decryptionFailed) ChatE2EECrypto.parseReactionPayload(decrypted.text) else null
             if (reactEv != null) {
+                val who = reactEv.sender.ifBlank { fromUsername }
+                withContext(Dispatchers.IO) {
+                    chatMediaDb.upsertCachedChatReaction(me, fromUsername, reactEv.targetId, who, reactEv.emoji)
+                }
                 if (isActivePeer) {
-                    val who = reactEv.sender.ifBlank { fromUsername }
                     _chatReactions.update { current ->
                         val next = current.toMutableMap()
                         val perMsg = next[reactEv.targetId]?.toMutableMap() ?: mutableMapOf()
@@ -1125,7 +1162,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         if (perMsg.isEmpty()) next.remove(reactEv.targetId) else next[reactEv.targetId] = perMsg
                         next
                     }
-                    cloudSync.fetchChatMessages(activePeer!!, markRead = true)
+                    chatReactionsCache[chatCacheKey(fromUsername)] = _chatReactions.value
+                    cloudSync.fetchChatMessages(activePeer, markRead = true)
                 }
                 return@launch
             }
@@ -1135,6 +1173,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 isLegacyPlaintext = decrypted.isLegacyPlaintext,
                 decryptionFailed = decrypted.decryptionFailed
             )
+            withContext(Dispatchers.IO) {
+                chatMediaDb.upsertCachedChatMessage(me, fromUsername, decryptedMsg)
+            }
 
             if (activePeer != null && activePeer.equals(fromUsername, ignoreCase = true) && _filters.value.activeTab == MainTab.CHAT) {
                 _chatPeerTyping.value = false
@@ -1145,6 +1186,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         list + decryptedMsg
                     }
                 }
+                chatHistoryCache[chatCacheKey(fromUsername)] = _chatMessages.value
                 if (isNew) chatSounds.playIncomingMessage()
                 // Acknowledge read receipt on server immediately
                 cloudSync.fetchChatMessages(activePeer, markRead = true)
@@ -1240,34 +1282,60 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             while (isActive) {
                 inForeground.first { it }
                 if (!_isLoggedIn.value || !cloudSync.isEnabled) break
-                connectPusherIfConfigured()
+                if (!pusherSocket.isConnected) {
+                    connectPusherIfConfigured()
+                }
                 val tab = _filters.value.activeTab
                 val peer = _activeChatPeer.value
+                val wsLive = pusherSocket.isConnected
                 when {
                     tab == MainTab.CHAT && peer != null -> {
                         cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
-                            if (resp.peerPublicKey.isNotBlank()) applyVerifiedPeerPublicKey(peer, resp.peerPublicKey)
+                            if (resp.peerPublicKey.isNotBlank() && resp.peerPublicKey != _chatPeerPublicKey.value) {
+                                applyVerifiedPeerPublicKey(peer, resp.peerPublicKey)
+                            }
                             val hidden = getHiddenMessageIds()
-                            _chatMessages.value = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
+                            val prevIds = _chatMessages.value.mapTo(mutableSetOf()) { it.id }
+                            val nextMsgs = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
                                 .filterNot { it.id in hidden }
+                            if (_chatMessages.value != nextMsgs) {
+                                if (prevIds.isNotEmpty() && nextMsgs.any { !it.fromMe && it.id !in prevIds }) {
+                                    chatSounds.playIncomingMessage()
+                                }
+                                _chatMessages.value = nextMsgs
+                                chatHistoryCache[chatCacheKey(peer)] = nextMsgs
+                                chatReactionsCache[chatCacheKey(peer)] = _chatReactions.value
+                                val me = _loggedInUsername.value
+                                val currentReactions = _chatReactions.value
+                                withContext(Dispatchers.IO) {
+                                    chatMediaDb.saveChatConversationCache(me, peer, nextMsgs, currentReactions)
+                                }
+                            }
                             _chatPeerOnline.value = resp.isOnline
                             _chatPeerLastSeenMs.value = resp.lastSeenMs
                             _chatPeerTyping.value = resp.isTyping
                         }
-                        delay(2_500L)
+                        delay(if (wsLive) 15_000L else 4_000L)
                     }
                     tab == MainTab.CHAT -> {
                         cloudSync.fetchChatThreads().onSuccess { (threads, unread) ->
-                            _chatThreads.value = decryptThreadList(threads)
+                            val nextThreads = decryptThreadList(threads)
+                            if (_chatThreads.value != nextThreads) {
+                                _chatThreads.value = nextThreads
+                                val me = _loggedInUsername.value
+                                withContext(Dispatchers.IO) {
+                                    chatMediaDb.saveChatThreadsCache(me, nextThreads)
+                                }
+                            }
                             _chatUnreadTotal.value = unread
                         }
-                        delay(4_000L)
+                        delay(if (wsLive) 20_000L else 6_000L)
                     }
                     else -> {
                         cloudSync.sendChatHeartbeat().onSuccess { unread ->
                             _chatUnreadTotal.value = unread
                         }
-                        delay(12_000L)
+                        delay(20_000L)
                     }
                 }
             }
@@ -1276,18 +1344,37 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openChatScreen() {
         selectTab(MainTab.CHAT)
+        preloadCachedChatThreadsIfEmpty()
         refreshChatThreads()
     }
 
+    private fun preloadCachedChatThreadsIfEmpty() {
+        val me = _loggedInUsername.value
+        if (me.isBlank() || _chatThreads.value.isNotEmpty()) return
+        launchSafely {
+            val cached = withContext(Dispatchers.IO) { chatMediaDb.loadChatThreadsCache(me) }
+            if (cached.isNotEmpty() && _chatThreads.value.isEmpty()) {
+                _chatThreads.value = cached
+            }
+        }
+    }
+
     fun refreshChatThreads() {
+        preloadCachedChatThreadsIfEmpty()
         if (!cloudSync.isEnabled) return
         launchSafely {
-            _chatLoading.value = true
+            val showSpinner = _chatThreads.value.isEmpty()
+            if (showSpinner) _chatLoading.value = true
             try {
                 ensureAndUploadChatKey()
                 cloudSync.fetchChatThreads().onSuccess { (threads, unread) ->
-                    _chatThreads.value = decryptThreadList(threads)
+                    val nextThreads = decryptThreadList(threads)
+                    _chatThreads.value = nextThreads
                     _chatUnreadTotal.value = unread
+                    val me = _loggedInUsername.value
+                    withContext(Dispatchers.IO) {
+                        chatMediaDb.saveChatThreadsCache(me, nextThreads)
+                    }
                 }
             } finally {
                 _chatLoading.value = false
@@ -1303,17 +1390,42 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         _chatPeerKeyWarning.value = null
         _chatSafetyNumber.value = ""
         _chatSafetyNumberPayload.value = ""
-        _chatEncryptionMode.value = cloudSync.getConversationEncryptionMode(_loggedInUsername.value, username)
+        val me = _loggedInUsername.value
+        _chatEncryptionMode.value = cloudSync.getConversationEncryptionMode(me, username)
         thread?.chatPublicKey?.takeIf { it.isNotBlank() }?.let { peerKey ->
             applyVerifiedPeerPublicKey(username, peerKey, updateActiveState = true)
         }
+        val cKey = chatCacheKey(username)
+        val ramMsgs = chatHistoryCache[cKey].orEmpty()
         _chatPeerOnline.value = thread?.isOnline == true
         _chatPeerLastSeenMs.value = thread?.lastSeenMs ?: 0L
-        _chatMessages.value = emptyList()
-        _chatReactions.value = emptyMap()
+        _chatMessages.value = ramMsgs
+        _chatReactions.value = chatReactionsCache[cKey].orEmpty()
         _replyingToMessage.value = null
         _chatPeerTyping.value = false
-        refreshActiveChat()
+
+        if (ramMsgs.isNotEmpty()) {
+            refreshActiveChat(showSpinner = false)
+        } else {
+            // Cold app launch / offline-first: load persisted SQLite cache immediately (~2-4ms)
+            launchSafely {
+                val (dbMsgs, dbReacts) = withContext(Dispatchers.IO) {
+                    val hidden = getHiddenMessageIds()
+                    val m = chatMediaDb.loadChatMessagesCache(me, username).filterNot { it.id in hidden }
+                    val r = chatMediaDb.loadChatReactionsCache(me, username)
+                    m to r
+                }
+                if (_activeChatPeer.value.equals(username, ignoreCase = true)) {
+                    if (dbMsgs.isNotEmpty()) {
+                        _chatMessages.value = dbMsgs
+                        _chatReactions.value = dbReacts
+                        chatHistoryCache[cKey] = dbMsgs
+                        chatReactionsCache[cKey] = dbReacts
+                    }
+                    refreshActiveChat(showSpinner = dbMsgs.isEmpty())
+                }
+            }
+        }
     }
 
     fun closeChatPeer() {
@@ -1335,18 +1447,30 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun refreshActiveChat() {
+    fun refreshActiveChat(showSpinner: Boolean = _chatMessages.value.isEmpty()) {
         val peer = _activeChatPeer.value ?: return
         if (!cloudSync.isEnabled) return
         launchSafely {
-            _chatLoading.value = true
+            if (showSpinner) _chatLoading.value = true
             try {
                 ensureAndUploadChatKey()
                 cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
-                    if (resp.peerPublicKey.isNotBlank()) applyVerifiedPeerPublicKey(peer, resp.peerPublicKey)
+                    if (resp.peerPublicKey.isNotBlank() && resp.peerPublicKey != _chatPeerPublicKey.value) {
+                        applyVerifiedPeerPublicKey(peer, resp.peerPublicKey)
+                    }
                     val hidden = getHiddenMessageIds()
-                    _chatMessages.value = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
+                    val nextMsgs = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
                         .filterNot { it.id in hidden }
+                    if (_chatMessages.value != nextMsgs) {
+                        _chatMessages.value = nextMsgs
+                    }
+                    chatHistoryCache[chatCacheKey(peer)] = nextMsgs
+                    chatReactionsCache[chatCacheKey(peer)] = _chatReactions.value
+                    val me = _loggedInUsername.value
+                    val currentReactions = _chatReactions.value
+                    withContext(Dispatchers.IO) {
+                        chatMediaDb.saveChatConversationCache(me, peer, nextMsgs, currentReactions)
+                    }
                     _chatPeerOnline.value = resp.isOnline
                     _chatPeerLastSeenMs.value = resp.lastSeenMs
                     _chatPeerTyping.value = resp.isTyping
@@ -1424,6 +1548,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         launchSafely {
+            withContext(Dispatchers.IO) {
+                chatMediaDb.upsertCachedChatReaction(me, peer, targetMsg.id, me, nextEmoji)
+            }
             ensureAndUploadChatKey()
             val myKeys = withContext(Dispatchers.IO) { cloudSync.getOrCreateChatE2EEKeyPair(me) }
             val peerPub = resolveVerifiedPeerKeyForSending(peer).getOrElse { err ->
@@ -1450,14 +1577,15 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun sendChatMessage(rawText: String) {
         val peer = _activeChatPeer.value ?: return
         val clean = rawText.trim()
-        if (clean.isEmpty() || _chatSending.value) return
+        if (clean.isEmpty()) return
         if (!cloudSync.isEnabled) {
             showMessage(msg("چیٹ کے لیے انٹرنیٹ اور لاگ ان ضروری ہے", "Internet & sign-in required for chat"))
             return
         }
+        val me = _loggedInUsername.value
         val replyTarget = _replyingToMessage.value
         val plaintextToEncrypt = if (replyTarget != null) {
-            val senderLabel = if (replyTarget.fromMe) _loggedInUsername.value else peer
+            val senderLabel = if (replyTarget.fromMe) me else peer
             val snippet = ChatE2EECrypto.formatQuoteSnippet(replyTarget.text)
             ChatE2EECrypto.encodeReplyPayload(
                 targetId = replyTarget.id,
@@ -1469,46 +1597,64 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             clean
         }
         _replyingToMessage.value = null
+
+        // Optimistic WhatsApp-style instant insertion (0ms UI delay)
+        val tempId = "local_${java.util.UUID.randomUUID()}"
+        val optimisticMsg = ChatMessageItem(
+            id = tempId,
+            fromUsername = me,
+            toUsername = peer,
+            text = plaintextToEncrypt,
+            fromMe = true,
+            isRead = false,
+            createdAtMs = System.currentTimeMillis(),
+            isDelivered = false
+        )
+        _chatMessages.update { it + optimisticMsg }
+
         launchSafely {
-            _chatSending.value = true
-            try {
-                ensureAndUploadChatKey()
-                val me = _loggedInUsername.value
-                val myKeys = withContext(Dispatchers.IO) { cloudSync.getOrCreateChatE2EEKeyPair(me) }
-                val peerPubResult = resolveVerifiedPeerKeyForSending(peer)
-                val peerPub = peerPubResult.getOrElse { err ->
-                    showMessage(err.message ?: msg("سیکیورٹی کی کی تصدیق ناکام", "Peer key verification failed"))
-                    return@launchSafely
-                }
-                if (myKeys == null) {
-                    showMessage(msg("انکرپشن کی دستیاب نہیں ہے", "Local encryption key unavailable"))
-                    return@launchSafely
-                }
-                val encryptedPayload = withContext(Dispatchers.Default) {
-                    ChatE2EECrypto.encrypt(
-                        plaintext = plaintextToEncrypt,
-                        myPrivBase64 = myKeys.second,
-                        peerPubBase64 = peerPub,
-                        userA = me,
-                        userB = peer
-                    )
-                }
-                cloudSync.enforceStrictConversationMode(me, peer)
-                _chatEncryptionMode.value = ChatEncryptionMode.STRICT_E2EE
-                lastTypingHeartbeatMs = 0L
-                cloudSync.sendChatMessage(peer, encryptedPayload).fold(
-                    onSuccess = { sent ->
-                        _chatMessages.update { list ->
-                            if (list.any { it.id == sent.id }) list else list + sent.copy(text = plaintextToEncrypt)
-                        }
-                    },
-                    onFailure = { err ->
-                        showMessage(err.message ?: msg("پیغام نہیں بھیجا جا سکا", "Could not send message"))
-                    }
-                )
-            } finally {
-                _chatSending.value = false
+            ensureAndUploadChatKey()
+            val myKeys = withContext(Dispatchers.Default) { getCachedChatKeyPair(me) }
+            val peerPub = resolveVerifiedPeerKeyForSending(peer).getOrElse { err ->
+                _chatMessages.update { list -> list.filterNot { it.id == tempId } }
+                showMessage(err.message ?: msg("سیکیورٹی کی کی تصدیق ناکام", "Peer key verification failed"))
+                return@launchSafely
             }
+            if (myKeys == null) {
+                _chatMessages.update { list -> list.filterNot { it.id == tempId } }
+                showMessage(msg("انکرپشن کی دستیاب نہیں ہے", "Local encryption key unavailable"))
+                return@launchSafely
+            }
+            val encryptedPayload = withContext(Dispatchers.Default) {
+                ChatE2EECrypto.encrypt(
+                    plaintext = plaintextToEncrypt,
+                    myPrivBase64 = myKeys.second,
+                    peerPubBase64 = peerPub,
+                    userA = me,
+                    userB = peer
+                )
+            }
+            cloudSync.enforceStrictConversationMode(me, peer)
+            _chatEncryptionMode.value = ChatEncryptionMode.STRICT_E2EE
+            lastTypingHeartbeatMs = 0L
+            cloudSync.sendChatMessage(peer, encryptedPayload).fold(
+                onSuccess = { sent ->
+                    val confirmed = sent.copy(text = plaintextToEncrypt)
+                    _chatMessages.update { list ->
+                        val withoutTemp = list.filterNot { it.id == tempId }
+                        if (withoutTemp.any { it.id == confirmed.id }) withoutTemp
+                        else withoutTemp + confirmed
+                    }
+                    chatHistoryCache[chatCacheKey(peer)] = _chatMessages.value
+                    withContext(Dispatchers.IO) {
+                        chatMediaDb.upsertCachedChatMessage(me, peer, confirmed)
+                    }
+                },
+                onFailure = { err ->
+                    _chatMessages.update { list -> list.filterNot { it.id == tempId } }
+                    showMessage(err.message ?: msg("پیغام نہیں بھیجا جا سکا", "Could not send message"))
+                }
+            )
         }
     }
 
@@ -1772,6 +1918,12 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         launchSafely {
             addHiddenMessageId(message.id)
             _chatMessages.update { list -> list.filterNot { it.id == message.id } }
+            val activePeerNow = _activeChatPeer.value
+            if (!activePeerNow.isNullOrBlank()) {
+                chatHistoryCache[chatCacheKey(activePeerNow)] = _chatMessages.value
+            }
+            val me = _loggedInUsername.value
+            withContext(Dispatchers.IO) { chatMediaDb.deleteCachedChatMessage(me, message.id) }
             if (message.text.startsWith("MEDIA1:")) {
                 val parts = message.text.split(':')
                 if (parts.size >= 3) {
@@ -1998,6 +2150,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _chatPeerLastSeenMs.value = 0L
                         _chatPeerTyping.value = false
                         chatMediaDb.clearAllChatMedia(getApplication<Application>().filesDir)
+                        chatMediaDb.clearAllChatCache()
                         autoPushJob?.cancel()
                         autoDriveBackupJob?.cancel()
                         cashCountDebouncer.cancelAll()
@@ -2037,6 +2190,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _chatMediaPaths.value = emptyMap()
                         _chatMediaUnavailable.value = emptySet()
                         chatKeyUploadedForUser = ""
+                        cachedChatKeyPair = null
+                        decryptedMsgCache.clear()
+                        chatHistoryCache.clear()
+                        chatReactionsCache.clear()
                         _chatMessages.value = emptyList()
                         _loginError.value = null
                     }

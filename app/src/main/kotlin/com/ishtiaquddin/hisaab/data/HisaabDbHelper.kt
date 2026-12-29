@@ -126,6 +126,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         createPerformanceIndexes(db)
         createChatMediaTable(db)
         createTrashTombstonesTable(db)
+        createChatCacheTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -148,6 +149,9 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
             if (oldVersion < 9) {
                 createTrashTombstonesTable(db)
+            }
+            if (oldVersion < 10) {
+                createChatCacheTables(db)
             }
             if (ownTransaction) db.setTransactionSuccessful()
         } finally {
@@ -206,6 +210,64 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 duration_ms INTEGER NOT NULL DEFAULT 0,
                 local_path TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    /**
+     * Offline-first persistent chat cache added in DB v10.
+     * Isolated per account via collision-resistant [AccountKeyEncoder] keys so multiple users
+     * on the same device never share cached threads, decrypted messages, or reactions.
+     */
+    private fun createChatCacheTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chat_threads_cache (
+                owner_key TEXT NOT NULL,
+                peer_key TEXT NOT NULL,
+                peer_username TEXT NOT NULL,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                profile_photo TEXT NOT NULL DEFAULT '',
+                chat_public_key TEXT NOT NULL DEFAULT '',
+                last_seen_ms INTEGER NOT NULL DEFAULT 0,
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                last_message TEXT NOT NULL DEFAULT '',
+                last_message_from_me INTEGER NOT NULL DEFAULT 0,
+                last_message_at_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (owner_key, peer_key)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chat_messages_cache (
+                owner_key TEXT NOT NULL,
+                peer_key TEXT NOT NULL,
+                id TEXT NOT NULL,
+                from_username TEXT NOT NULL,
+                to_username TEXT NOT NULL,
+                text TEXT NOT NULL,
+                from_me INTEGER NOT NULL DEFAULT 0,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                is_delivered INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL DEFAULT 0,
+                is_legacy_plaintext INTEGER NOT NULL DEFAULT 0,
+                decryption_failed INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (owner_key, peer_key, id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_msgs_cache_order ON chat_messages_cache(owner_key, peer_key, created_at_ms ASC)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chat_reactions_cache (
+                owner_key TEXT NOT NULL,
+                peer_key TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                sender TEXT NOT NULL,
+                emoji TEXT NOT NULL,
+                PRIMARY KEY (owner_key, peer_key, message_id, sender)
             )
             """.trimIndent()
         )
@@ -1078,6 +1140,257 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         runCatching { java.io.File(filesDir, "chat_media").deleteRecursively() }
     }
 
+    fun saveChatThreadsCache(ownerUsername: String, threads: List<ChatThreadSummary>) {
+        val ownerKey = AccountKeyEncoder.encode(ownerUsername)
+        if (ownerKey.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("chat_threads_cache", "owner_key = ?", arrayOf(ownerKey))
+            threads.forEach { t ->
+                val peerKey = AccountKeyEncoder.encode(t.username)
+                if (peerKey.isEmpty()) return@forEach
+                val cv = ContentValues().apply {
+                    put("owner_key", ownerKey)
+                    put("peer_key", peerKey)
+                    put("peer_username", t.username)
+                    put("is_admin", if (t.isAdmin) 1 else 0)
+                    put("profile_photo", t.profilePhotoBase64)
+                    put("chat_public_key", t.chatPublicKey)
+                    put("last_seen_ms", t.lastSeenMs)
+                    put("unread_count", t.unreadCount)
+                    put("last_message", t.lastMessage)
+                    put("last_message_from_me", if (t.lastMessageFromMe) 1 else 0)
+                    put("last_message_at_ms", t.lastMessageAtMs)
+                }
+                db.insertWithOnConflict("chat_threads_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun loadChatThreadsCache(ownerUsername: String): List<ChatThreadSummary> {
+        val ownerKey = AccountKeyEncoder.encode(ownerUsername)
+        if (ownerKey.isEmpty()) return emptyList()
+        val list = mutableListOf<ChatThreadSummary>()
+        readableDatabase.rawQuery(
+            """
+            SELECT peer_username, is_admin, profile_photo, chat_public_key, last_seen_ms,
+                   unread_count, last_message, last_message_from_me, last_message_at_ms
+            FROM chat_threads_cache
+            WHERE owner_key = ?
+            ORDER BY last_message_at_ms DESC, peer_username COLLATE NOCASE ASC
+            """.trimIndent(),
+            arrayOf(ownerKey)
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    ChatThreadSummary(
+                        username = c.getString(0),
+                        isAdmin = c.getInt(1) != 0,
+                        profilePhotoBase64 = c.getString(2),
+                        chatPublicKey = c.getString(3),
+                        isOnline = false,
+                        lastSeenMs = c.getLong(4),
+                        isTyping = false,
+                        unreadCount = c.getInt(5),
+                        lastMessage = c.getString(6),
+                        lastMessageFromMe = c.getInt(7) != 0,
+                        lastMessageAtMs = c.getLong(8)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun saveChatConversationCache(
+        ownerUsername: String,
+        peerUsername: String,
+        messages: List<ChatMessageItem>,
+        reactions: Map<String, Map<String, String>>
+    ) {
+        val ownerKey = AccountKeyEncoder.encode(ownerUsername)
+        val peerKey = AccountKeyEncoder.encode(peerUsername)
+        if (ownerKey.isEmpty() || peerKey.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("chat_messages_cache", "owner_key = ? AND peer_key = ?", arrayOf(ownerKey, peerKey))
+            messages.filterNot { it.id.startsWith("local_") }.forEach { m ->
+                db.insertWithOnConflict(
+                    "chat_messages_cache",
+                    null,
+                    chatMessageContentValues(ownerKey, peerKey, m),
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.delete("chat_reactions_cache", "owner_key = ? AND peer_key = ?", arrayOf(ownerKey, peerKey))
+            reactions.forEach { (msgId, senderMap) ->
+                senderMap.forEach { (sender, emoji) ->
+                    if (emoji.isNotBlank()) {
+                        val cv = ContentValues().apply {
+                            put("owner_key", ownerKey)
+                            put("peer_key", peerKey)
+                            put("message_id", msgId)
+                            put("sender", sender)
+                            put("emoji", emoji)
+                        }
+                        db.insertWithOnConflict("chat_reactions_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun upsertCachedChatMessage(ownerUsername: String, peerUsername: String, msg: ChatMessageItem) {
+        if (msg.id.isBlank() || msg.id.startsWith("local_")) return
+        val ownerKey = AccountKeyEncoder.encode(ownerUsername)
+        val peerKey = AccountKeyEncoder.encode(peerUsername)
+        if (ownerKey.isEmpty() || peerKey.isEmpty()) return
+        writableDatabase.insertWithOnConflict(
+            "chat_messages_cache",
+            null,
+            chatMessageContentValues(ownerKey, peerKey, msg),
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun upsertCachedChatReaction(
+        ownerUsername: String,
+        peerUsername: String,
+        messageId: String,
+        sender: String,
+        emoji: String
+    ) {
+        val ownerKey = AccountKeyEncoder.encode(ownerUsername)
+        val peerKey = AccountKeyEncoder.encode(peerUsername)
+        if (ownerKey.isEmpty() || peerKey.isEmpty() || messageId.isBlank() || sender.isBlank()) return
+        if (emoji.isBlank()) {
+            writableDatabase.delete(
+                "chat_reactions_cache",
+                "owner_key = ? AND peer_key = ? AND message_id = ? AND sender = ?",
+                arrayOf(ownerKey, peerKey, messageId, sender)
+            )
+        } else {
+            val cv = ContentValues().apply {
+                put("owner_key", ownerKey)
+                put("peer_key", peerKey)
+                put("message_id", messageId)
+                put("sender", sender)
+                put("emoji", emoji)
+            }
+            writableDatabase.insertWithOnConflict("chat_reactions_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun deleteCachedChatMessage(ownerUsername: String, messageId: String) {
+        val ownerKey = AccountKeyEncoder.encode(ownerUsername)
+        if (ownerKey.isEmpty() || messageId.isBlank()) return
+        val db = writableDatabase
+        db.delete("chat_messages_cache", "owner_key = ? AND id = ?", arrayOf(ownerKey, messageId))
+        db.delete("chat_reactions_cache", "owner_key = ? AND message_id = ?", arrayOf(ownerKey, messageId))
+    }
+
+    fun loadChatMessagesCache(ownerUsername: String, peerUsername: String): List<ChatMessageItem> {
+        val ownerKey = AccountKeyEncoder.encode(ownerUsername)
+        val peerKey = AccountKeyEncoder.encode(peerUsername)
+        if (ownerKey.isEmpty() || peerKey.isEmpty()) return emptyList()
+        val list = mutableListOf<ChatMessageItem>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, from_username, to_username, text, from_me, is_read, is_delivered,
+                   created_at_ms, is_legacy_plaintext, decryption_failed
+            FROM chat_messages_cache
+            WHERE owner_key = ? AND peer_key = ?
+            ORDER BY created_at_ms ASC
+            """.trimIndent(),
+            arrayOf(ownerKey, peerKey)
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    ChatMessageItem(
+                        id = c.getString(0),
+                        fromUsername = c.getString(1),
+                        toUsername = c.getString(2),
+                        text = c.getString(3),
+                        fromMe = c.getInt(4) != 0,
+                        isRead = c.getInt(5) != 0,
+                        createdAtMs = c.getLong(7),
+                        isDelivered = c.getInt(6) != 0,
+                        isLegacyPlaintext = c.getInt(8) != 0,
+                        decryptionFailed = c.getInt(9) != 0
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun loadChatReactionsCache(ownerUsername: String, peerUsername: String): Map<String, Map<String, String>> {
+        val ownerKey = AccountKeyEncoder.encode(ownerUsername)
+        val peerKey = AccountKeyEncoder.encode(peerUsername)
+        if (ownerKey.isEmpty() || peerKey.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, MutableMap<String, String>>()
+        readableDatabase.rawQuery(
+            """
+            SELECT message_id, sender, emoji
+            FROM chat_reactions_cache
+            WHERE owner_key = ? AND peer_key = ?
+            """.trimIndent(),
+            arrayOf(ownerKey, peerKey)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val msgId = c.getString(0)
+                val sender = c.getString(1)
+                val emoji = c.getString(2)
+                if (emoji.isNotBlank()) {
+                    result.getOrPut(msgId) { LinkedHashMap() }[sender] = emoji
+                }
+            }
+        }
+        return result.mapValues { it.value.toMap() }
+    }
+
+    fun clearAllChatCache() {
+        runCatching {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                db.delete("chat_threads_cache", null, null)
+                db.delete("chat_messages_cache", null, null)
+                db.delete("chat_reactions_cache", null, null)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    private fun chatMessageContentValues(
+        ownerKey: String,
+        peerKey: String,
+        m: ChatMessageItem
+    ): ContentValues = ContentValues().apply {
+        put("owner_key", ownerKey)
+        put("peer_key", peerKey)
+        put("id", m.id)
+        put("from_username", m.fromUsername)
+        put("to_username", m.toUsername)
+        put("text", m.text)
+        put("from_me", if (m.fromMe) 1 else 0)
+        put("is_read", if (m.isRead) 1 else 0)
+        put("is_delivered", if (m.isDelivered) 1 else 0)
+        put("created_at_ms", m.createdAtMs)
+        put("is_legacy_plaintext", if (m.isLegacyPlaintext) 1 else 0)
+        put("decryption_failed", if (m.decryptionFailed) 1 else 0)
+    }
+
     fun recordTrashTombstones(kind: String, ids: Collection<String>, deletedAtMs: Long) {
         if (ids.isEmpty()) return
         val db = writableDatabase
@@ -1114,7 +1427,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         private const val DB_NAME = "hisaab_mobile.db"
-        const val DB_VERSION = 9
+        const val DB_VERSION = 10
         const val TOMBSTONE_KHATA_ENTRY = "khata_entry"
         const val TOMBSTONE_KHATA_ACCOUNT = "khata_account"
     }

@@ -47,6 +47,9 @@ class PusherChatSocket(
     @Volatile
     private var connectionGeneration = 0L
 
+    val isConnected: Boolean
+        get() = shouldRun && webSocket != null
+
     fun connect(key: String, cluster: String, channelName: String) {
         if (key.isBlank() || cluster.isBlank() || channelName.isBlank()) return
         if (shouldRun && webSocket != null &&

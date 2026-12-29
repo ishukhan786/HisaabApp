@@ -1080,7 +1080,7 @@ class HisaabCoreTest {
 
     @Test
     fun audit_07_dbVersionNonDestructiveUpgrade() {
-        assertEquals(9, HisaabDbHelper.DB_VERSION)
+        assertEquals(10, HisaabDbHelper.DB_VERSION)
     }
 
     @Test
@@ -2269,8 +2269,17 @@ class HisaabCoreTest {
         assertEquals("New encrypted message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(strictPlaintextThread)).second)
         assertEquals("New encrypted message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(unknownVersionThread)).second)
         assertEquals("New encrypted message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(emptyThread)).second)
-        assertEquals("Sent a photo", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(photoThread)).second)
-        assertEquals("Sent a voice message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(voiceThread)).second)
+        assertEquals("📷 Sent a photo", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(photoThread)).second)
+        assertEquals("🎤 Sent a voice message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(voiceThread)).second)
+
+        // Decrypted E2EE preview shows actual message text on-device; failure falls back safely
+        assertEquals(
+            "Payment 25,000 received",
+            com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(
+                unreadThreads = listOf(e2eeThread),
+                decryptPreview = { _, _, _ -> "Payment 25,000 received" }
+            ).second
+        )
 
         // Legacy compatibility mode: shows legitimate non-E2EE preview, still hides E2EE1 & unknown E2EE9
         val legacyMode = { _: String -> com.ishtiaquddin.hisaab.data.ChatEncryptionMode.LEGACY_COMPAT }
