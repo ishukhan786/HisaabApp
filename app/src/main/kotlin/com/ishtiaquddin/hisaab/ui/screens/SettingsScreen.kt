@@ -199,6 +199,7 @@ fun SettingsScreen(
         val intent = driveConsentIntent
         if (intent != null) {
             viewModel.consumeDriveConsentIntent()
+            viewModel.suppressNextAppLockForExternalFlow()
             driveConsentLauncher.launch(intent)
         }
     }
@@ -251,7 +252,8 @@ fun SettingsScreen(
                                         if (profileBitmap != null) {
                                             showProfilePhotoDialog = true
                                         } else {
-                                            photoPickerLauncher.launch(
+                                            viewModel.suppressNextAppLockForExternalFlow()
+                    photoPickerLauncher.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                             )
                                         }
@@ -413,7 +415,8 @@ fun SettingsScreen(
                                     if (profileBitmap != null) {
                                         showProfilePhotoDialog = true
                                     } else {
-                                        photoPickerLauncher.launch(
+                                        viewModel.suppressNextAppLockForExternalFlow()
+                    photoPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
                                     }
@@ -1023,7 +1026,10 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Button(
-                            onClick = { viewModel.launchGoogleDriveSignIn { intent -> googleSignInLauncher.launch(intent) } },
+                            onClick = {
+                                viewModel.suppressNextAppLockForExternalFlow()
+                                viewModel.launchGoogleDriveSignIn { intent -> googleSignInLauncher.launch(intent) }
+                            },
                             enabled = !driveBusy,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -1180,6 +1186,7 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
+                                viewModel.suppressNextAppLockForExternalFlow()
                                 exportJsonLauncher.launch("Hisaab-Backup-${UrduUtils.todayIso()}.json")
                             },
                             shape = RoundedCornerShape(10.dp),
@@ -1189,6 +1196,7 @@ fun SettingsScreen(
                         }
                         OutlinedButton(
                             onClick = {
+                                viewModel.suppressNextAppLockForExternalFlow()
                                 importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             },
                             enabled = !isReadOnly,
@@ -1201,6 +1209,7 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
+                                viewModel.suppressNextAppLockForExternalFlow()
                                 exportRegCsvLauncher.launch("Hisaab-Register-${UrduUtils.todayIso()}.csv")
                             },
                             shape = RoundedCornerShape(10.dp),
@@ -1210,6 +1219,7 @@ fun SettingsScreen(
                         }
                         OutlinedButton(
                             onClick = {
+                                viewModel.suppressNextAppLockForExternalFlow()
                                 exportJournalCsvLauncher.launch("Hisaab-Journal-${UrduUtils.todayIso()}.csv")
                             },
                             shape = RoundedCornerShape(10.dp),
@@ -1283,6 +1293,7 @@ fun SettingsScreen(
             confirmButton = {
                 Button(onClick = {
                     showProfilePhotoDialog = false
+                    viewModel.suppressNextAppLockForExternalFlow()
                     photoPickerLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )

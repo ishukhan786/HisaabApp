@@ -258,6 +258,44 @@ internal class PerDateDebouncer(
     }
 }
 
+internal object AppLockPolicy {
+    const val EXTERNAL_FLOW_GRACE_MS = 5 * 60 * 1000L
+
+    fun shouldLockOnForegroundReturn(
+        isLoggedIn: Boolean,
+        appLockEnabled: Boolean,
+        hasPin: Boolean,
+        wasBackgrounded: Boolean,
+        externalFlowSuppressed: Boolean,
+        elapsedBackgroundMs: Long
+    ): Boolean {
+        if (!isLoggedIn || !appLockEnabled || !hasPin || !wasBackgrounded) return false
+        if (externalFlowSuppressed && elapsedBackgroundMs in 0L..EXTERNAL_FLOW_GRACE_MS) return false
+        return true
+    }
+}
+
+internal object PinAttemptLimiter {
+    fun lockoutDelayMsForFailures(failedAttempts: Int): Long = when {
+        failedAttempts < 3 -> 0L
+        failedAttempts == 3 -> 15_000L
+        failedAttempts == 4 -> 30_000L
+        failedAttempts == 5 -> 60_000L
+        failedAttempts == 6 -> 300_000L
+        else -> 900_000L
+    }
+
+    fun remainingLockoutMs(lockoutUntilMs: Long, nowMs: Long): Long =
+        if (lockoutUntilMs > nowMs) lockoutUntilMs - nowMs else 0L
+
+    fun recordFailure(currentFailures: Int, nowMs: Long): Pair<Int, Long> {
+        val nextFailures = currentFailures + 1
+        val delayMs = lockoutDelayMsForFailures(nextFailures)
+        val lockoutUntil = if (delayMs > 0L) nowMs + delayMs else 0L
+        return nextFailures to lockoutUntil
+    }
+}
+
 class HisaabViewModel(application: Application) : AndroidViewModel(application) {
 
     val repository = HisaabRepository(application)
@@ -365,7 +403,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         _syncConflicts.value = emptyList()
     }
 
-    // --- App Lock (PIN stored encrypted via AndroidKeyStore) ---
+    // --- App Lock (PIN stored encrypted via AndroidKeyStore + persistent brute-force lockout) ---
     private val appLockPrefs = application.getSharedPreferences("hisaab_app_lock", android.content.Context.MODE_PRIVATE)
     private val _appLockEnabled = MutableStateFlow(appLockPrefs.getBoolean("enabled", false))
     val appLockEnabled: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
@@ -376,6 +414,34 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     )
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
 
+    private val _appLockFailedAttempts = MutableStateFlow(appLockPrefs.getInt("pin_failed_attempts", 0))
+    val appLockFailedAttempts: StateFlow<Int> = _appLockFailedAttempts.asStateFlow()
+
+    private val _appLockoutUntilMs = MutableStateFlow(appLockPrefs.getLong("pin_lockout_until_ms", 0L))
+    val appLockoutUntilMs: StateFlow<Long> = _appLockoutUntilMs.asStateFlow()
+
+    private var wasBackgroundedForLock = false
+    private var backgroundedAtMs = 0L
+    private var suppressNextBackgroundLock = false
+
+    /**
+     * Call immediately before launching an in-app external flow (file picker, photo picker,
+     * Google Sign-In, Drive consent, or runtime permission prompt) so returning from it does
+     * not falsely re-lock the app.
+     */
+    fun suppressNextAppLockForExternalFlow() {
+        suppressNextBackgroundLock = true
+    }
+
+    private fun resetPinAttempts() {
+        appLockPrefs.edit()
+            .putInt("pin_failed_attempts", 0)
+            .putLong("pin_lockout_until_ms", 0L)
+            .commit()
+        _appLockFailedAttempts.value = 0
+        _appLockoutUntilMs.value = 0L
+    }
+
     fun setAppLockPin(pin: String): Result<Unit> {
         val clean = UrduUtils.normalizeDigits(pin).trim()
         if (clean.length < 4 || clean.length > 8 || !clean.all { it.isDigit() }) {
@@ -383,6 +449,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
         return SecureCredentialStore.putSecret(appLockPrefs, "pin_sec", clean).map {
             appLockPrefs.edit().putBoolean("enabled", true).apply()
+            resetPinAttempts()
             _appLockEnabled.value = true
             _isAppLocked.value = false
             showMessage(msg("✓ ایپ لاک پن فعال ہو گیا", "✓ App Lock PIN enabled"))
@@ -392,18 +459,30 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun disableAppLock() {
         SecureCredentialStore.removeSecret(appLockPrefs, "pin_sec")
         appLockPrefs.edit().putBoolean("enabled", false).apply()
+        resetPinAttempts()
         _appLockEnabled.value = false
         _isAppLocked.value = false
         showMessage(msg("ایپ لاک بند کر دیا گیا", "App Lock disabled"))
     }
 
     fun verifyAppLockPin(input: String): Boolean {
+        val nowMs = System.currentTimeMillis()
+        val remaining = PinAttemptLimiter.remainingLockoutMs(_appLockoutUntilMs.value, nowMs)
+        if (remaining > 0L) return false
         val saved = SecureCredentialStore.getSecret(appLockPrefs, "pin_sec")
         val clean = UrduUtils.normalizeDigits(input).trim()
         if (saved.isNotBlank() && clean == saved) {
+            resetPinAttempts()
             _isAppLocked.value = false
             return true
         }
+        val (nextAttempts, nextLockoutUntil) = PinAttemptLimiter.recordFailure(_appLockFailedAttempts.value, nowMs)
+        appLockPrefs.edit()
+            .putInt("pin_failed_attempts", nextAttempts)
+            .putLong("pin_lockout_until_ms", nextLockoutUntil)
+            .commit()
+        _appLockFailedAttempts.value = nextAttempts
+        _appLockoutUntilMs.value = nextLockoutUntil
         return false
     }
 
@@ -1215,7 +1294,25 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun onAppForeground(foreground: Boolean) {
         inForeground.value = foreground
         ChatNotificationWorker.isAppInForeground = foreground
+        val nowMs = System.currentTimeMillis()
         if (foreground) {
+            if (wasBackgroundedForLock) {
+                val elapsed = (nowMs - backgroundedAtMs).coerceAtLeast(0L)
+                val hasPin = SecureCredentialStore.getSecret(appLockPrefs, "pin_sec").isNotBlank()
+                val shouldLock = AppLockPolicy.shouldLockOnForegroundReturn(
+                    isLoggedIn = _isLoggedIn.value,
+                    appLockEnabled = _appLockEnabled.value,
+                    hasPin = hasPin,
+                    wasBackgrounded = wasBackgroundedForLock,
+                    externalFlowSuppressed = suppressNextBackgroundLock,
+                    elapsedBackgroundMs = elapsed
+                )
+                wasBackgroundedForLock = false
+                suppressNextBackgroundLock = false
+                if (shouldLock) {
+                    _isAppLocked.value = true
+                }
+            }
             if (_isLoggedIn.value && cloudSync.needsReLogin) {
                 _needsReLogin.value = true
             }
@@ -1225,6 +1322,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             }
             maybeRunAutoDriveBackup()
         } else {
+            wasBackgroundedForLock = true
+            backgroundedAtMs = nowMs
             pusherSocket.disconnect()
             flushPendingDriveBackupOnClose()
         }
@@ -1279,8 +1378,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 cloudSync.registerWithCredentials(username, password).fold(
                     onSuccess = { createdUser ->
-                        repository.emptyKhataTrash(null)
-                        repository.emptyKhataAccountTrash()
+                        repository.emptyKhataTrash(null, recordTombstones = false)
+                        repository.emptyKhataAccountTrash(recordTombstones = false)
                         repository.restoreState(emptyLedger(state.value.settings))
                         _isLoggedIn.value = true
                         _isAdmin.value = false
@@ -1362,8 +1461,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         driveBackup.clearDriveDirty()
                         cloudSync.logout()
                         val deviceSettings = state.value.settings
-                        repository.emptyKhataTrash(null)
-                        repository.emptyKhataAccountTrash()
+                        repository.emptyKhataTrash(null, recordTombstones = false)
+                        repository.emptyKhataAccountTrash(recordTombstones = false)
                         repository.restoreState(emptyLedger(deviceSettings))
                         pendingRegisterUndos.clear()
                         pendingJournalUndos.clear()
@@ -1800,13 +1899,19 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteParty(name: String) {
         if (!guardWritable()) return
         launchSafely {
-            repository.deleteParty(name)
-            if (_filters.value.selectedParty == name) {
-                val fallback = state.value.parties.firstOrNull()?.name
-                _filters.update { it.copy(selectedParty = fallback) }
-            }
-            showMessage(msg("پارٹی حذف کر دی گئی", "Party deleted"))
-            scheduleAutoPush()
+            repository.deleteParty(name).fold(
+                onSuccess = {
+                    if (_filters.value.selectedParty == name) {
+                        val fallback = state.value.parties.firstOrNull()?.name
+                        _filters.update { it.copy(selectedParty = fallback) }
+                    }
+                    showMessage(msg("پارٹی حذف کر دی گئی", "Party deleted"))
+                    scheduleAutoPush()
+                },
+                onFailure = { err ->
+                    showMessage(err.message ?: msg("پارٹی حذف نہیں کی جا سکی", "Cannot delete party"))
+                }
+            )
         }
     }
 
@@ -1983,6 +2088,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         if (!guardWritable()) return
         launchSafely {
             repository.permanentlyDeleteKhataAccountTrash(trashId)
+            scheduleAutoPush()
         }
     }
 
@@ -1990,6 +2096,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         if (!guardWritable()) return
         launchSafely {
             repository.emptyKhataAccountTrash()
+            scheduleAutoPush()
             showMessage(
                 msg(
                     "حذف شدہ کھاتوں کا ری سائیکل بن خالی کر دیا گیا",
@@ -2060,6 +2167,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         if (!guardWritable()) return
         launchSafely {
             repository.permanentlyDeleteKhataTrash(trashId)
+            scheduleAutoPush()
         }
     }
 
@@ -2067,6 +2175,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         if (!guardWritable()) return
         launchSafely {
             repository.emptyKhataTrash(khataId)
+            scheduleAutoPush()
             showMessage(
                 if (_isEnglish.value) "Recycle Bin emptied"
                 else "ری سائیکل بن خالی کر دیا گیا"

@@ -245,6 +245,16 @@ object BackupManager {
             }
             root.put("khataAccountTrash", katArr)
         }
+        if (state.deletedKhataTrashIds.isNotEmpty()) {
+            val tombObj = JSONObject()
+            state.deletedKhataTrashIds.forEach { (id, ts) -> tombObj.put(id, ts) }
+            root.put("deletedKhataTrashIds", tombObj)
+        }
+        if (state.deletedKhataAccountTrashIds.isNotEmpty()) {
+            val tombObj = JSONObject()
+            state.deletedKhataAccountTrashIds.forEach { (id, ts) -> tombObj.put(id, ts) }
+            root.put("deletedKhataAccountTrashIds", tombObj)
+        }
 
         // SHA-256 canonical sorted-key integrity block (optional on parse for backward compatibility)
         root.put("integrity", JSONObject().apply {
@@ -585,6 +595,25 @@ object BackupManager {
             }
         }
 
+        val deletedKhataTrashIds = LinkedHashMap<String, Long>()
+        root.optJSONObject("deletedKhataTrashIds")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optLong(k, 0L)
+                if (k.isNotBlank() && v > 0L) deletedKhataTrashIds[k] = v
+            }
+        }
+        val deletedKhataAccountTrashIds = LinkedHashMap<String, Long>()
+        root.optJSONObject("deletedKhataAccountTrashIds")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optLong(k, 0L)
+                if (k.isNotBlank() && v > 0L) deletedKhataAccountTrashIds[k] = v
+            }
+        }
+
         val newState = HisaabState(
             settings = currentSettings.copy(
                 title = title,
@@ -600,7 +629,9 @@ object BackupManager {
             khataAccounts = khataAccounts,
             khataEntries = khataEntries,
             khataTrash = khataTrash,
-            khataAccountTrash = khataAccountTrash
+            khataAccountTrash = khataAccountTrash,
+            deletedKhataTrashIds = deletedKhataTrashIds,
+            deletedKhataAccountTrashIds = deletedKhataAccountTrashIds
         )
 
         val preview = BackupPreview(

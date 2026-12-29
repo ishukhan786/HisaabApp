@@ -172,6 +172,16 @@ class HisaabRepository(context: Context) {
         if (!oldName.equals(trimmed, ignoreCase = true) && _state.value.parties.any { it.name.equals(trimmed, ignoreCase = true) }) {
             return Result.failure(IllegalArgumentException("اس نام کی پارٹی پہلے سے موجود ہے"))
         }
+        if (oldName != trimmed) {
+            val lockedHit = findLockedDatesForParty(_state.value, oldName)
+            if (lockedHit.isNotEmpty()) {
+                return Result.failure(
+                    IllegalStateException(
+                        "لاک شدہ تاریخ (${lockedHit.joinToString(", ")}) کے اندراجات کی وجہ سے پارٹی کا نام تبدیل نہیں کیا جا سکتا"
+                    )
+                )
+            }
+        }
         commit { s ->
             val updatedParties = s.parties.map { p ->
                 if (p.name == oldName) p.copy(name = trimmed, currency = if (newCurrency == "afn") "afn" else "pkr") else p
@@ -184,13 +194,22 @@ class HisaabRepository(context: Context) {
         return Result.success(Unit)
     }
 
-    suspend fun deleteParty(name: String) {
+    suspend fun deleteParty(name: String): Result<Unit> {
+        val lockedHit = findLockedDatesForParty(_state.value, name)
+        if (lockedHit.isNotEmpty()) {
+            return Result.failure(
+                IllegalStateException(
+                    "لاک شدہ تاریخ (${lockedHit.joinToString(", ")}) کے اندراجات کی وجہ سے پارٹی حذف نہیں کی جا سکتی"
+                )
+            )
+        }
         commit { s ->
             s.copy(
                 parties = s.parties.filterNot { it.name == name },
                 registerEntries = s.registerEntries.map { r -> if (r.branch == name) r.copy(branch = "") else r }
             )
         }
+        return Result.success(Unit)
     }
 
     // --- Register Entries ---
@@ -494,17 +513,36 @@ class HisaabRepository(context: Context) {
 
     suspend fun permanentlyDeleteKhataAccountTrash(trashId: String) = withContext(Dispatchers.IO) {
         writeMutex.withLock {
+            val nowMs = System.currentTimeMillis()
             db.deleteKhataAccountTrashRow(trashId)
-            _state.value = _state.value.copy(
-                khataAccountTrash = _state.value.khataAccountTrash.filterNot { it.id == trashId }
+            db.recordTrashTombstones(HisaabDbHelper.TOMBSTONE_KHATA_ACCOUNT, listOf(trashId), nowMs)
+            val current = _state.value
+            publish(
+                current.copy(
+                    khataAccountTrash = current.khataAccountTrash.filterNot { it.id == trashId },
+                    deletedKhataAccountTrashIds = current.deletedKhataAccountTrashIds + (trashId to nowMs)
+                )
             )
         }
     }
 
-    suspend fun emptyKhataAccountTrash() = withContext(Dispatchers.IO) {
+    suspend fun emptyKhataAccountTrash(recordTombstones: Boolean = true) = withContext(Dispatchers.IO) {
         writeMutex.withLock {
+            val current = _state.value
+            val nowMs = System.currentTimeMillis()
+            val idsToTombstone = if (recordTombstones) current.khataAccountTrash.map { it.id } else emptyList()
             db.clearKhataAccountTrash()
-            _state.value = _state.value.copy(khataAccountTrash = emptyList())
+            if (idsToTombstone.isNotEmpty()) {
+                db.recordTrashTombstones(HisaabDbHelper.TOMBSTONE_KHATA_ACCOUNT, idsToTombstone, nowMs)
+            }
+            val nextTombstones = if (idsToTombstone.isNotEmpty()) {
+                current.deletedKhataAccountTrashIds + idsToTombstone.associateWith { nowMs }
+            } else current.deletedKhataAccountTrashIds
+            val next = current.copy(
+                khataAccountTrash = emptyList(),
+                deletedKhataAccountTrashIds = nextTombstones
+            )
+            if (recordTombstones) publish(next) else _state.value = next
         }
     }
 
@@ -639,20 +677,41 @@ class HisaabRepository(context: Context) {
 
     suspend fun permanentlyDeleteKhataTrash(trashId: String) = withContext(Dispatchers.IO) {
         writeMutex.withLock {
+            val nowMs = System.currentTimeMillis()
             db.deleteKhataTrashRow(trashId)
-            _state.value = _state.value.copy(
-                khataTrash = _state.value.khataTrash.filterNot { it.id == trashId }
+            db.recordTrashTombstones(HisaabDbHelper.TOMBSTONE_KHATA_ENTRY, listOf(trashId), nowMs)
+            val current = _state.value
+            publish(
+                current.copy(
+                    khataTrash = current.khataTrash.filterNot { it.id == trashId },
+                    deletedKhataTrashIds = current.deletedKhataTrashIds + (trashId to nowMs)
+                )
             )
         }
     }
 
-    suspend fun emptyKhataTrash(khataId: String? = null) = withContext(Dispatchers.IO) {
+    suspend fun emptyKhataTrash(khataId: String? = null, recordTombstones: Boolean = true) = withContext(Dispatchers.IO) {
         writeMutex.withLock {
+            val current = _state.value
+            val nowMs = System.currentTimeMillis()
+            val removedIds = if (recordTombstones) {
+                current.khataTrash
+                    .filter { khataId.isNullOrBlank() || it.khataId == khataId }
+                    .map { it.id }
+            } else emptyList()
             db.clearKhataTrash(khataId)
-            _state.value = _state.value.copy(
+            if (removedIds.isNotEmpty()) {
+                db.recordTrashTombstones(HisaabDbHelper.TOMBSTONE_KHATA_ENTRY, removedIds, nowMs)
+            }
+            val nextTombstones = if (removedIds.isNotEmpty()) {
+                current.deletedKhataTrashIds + removedIds.associateWith { nowMs }
+            } else current.deletedKhataTrashIds
+            val next = current.copy(
                 khataTrash = if (khataId.isNullOrBlank()) emptyList()
-                else _state.value.khataTrash.filterNot { it.khataId == khataId }
+                else current.khataTrash.filterNot { it.khataId == khataId },
+                deletedKhataTrashIds = nextTombstones
             )
+            if (recordTombstones) publish(next) else _state.value = next
         }
     }
 
@@ -706,7 +765,9 @@ class HisaabRepository(context: Context) {
             } else {
                 newState.copy(
                     khataTrash = _state.value.khataTrash,
-                    khataAccountTrash = _state.value.khataAccountTrash
+                    khataAccountTrash = _state.value.khataAccountTrash,
+                    deletedKhataTrashIds = _state.value.deletedKhataTrashIds,
+                    deletedKhataAccountTrashIds = _state.value.deletedKhataAccountTrashIds
                 )
             }
             publish(published)
@@ -716,6 +777,19 @@ class HisaabRepository(context: Context) {
     companion object {
         private const val LOCKED_DAY_MESSAGE = "یہ دن لاک ہے — پہلے اسے کھلا کریں"
         const val KHATA_TRASH_RETENTION_MS = 30L * 24L * 60L * 60L * 1000L // 30 days (1 month)
+
+        /** Returns sorted locked ISO dates that contain register entries for [partyName]. */
+        internal fun findLockedDatesForParty(state: HisaabState, partyName: String): List<String> {
+            val locked = state.settings.lockedDates
+            if (locked.isEmpty()) return emptyList()
+            return state.registerEntries
+                .asSequence()
+                .filter { it.branch == partyName && it.entryDate in locked }
+                .map { it.entryDate }
+                .distinct()
+                .sorted()
+                .toList()
+        }
 
         /** Pure version-preserving transition used by [markBackupCompleted]. */
         internal fun applyBackupTimestampWithoutBumpingVersion(

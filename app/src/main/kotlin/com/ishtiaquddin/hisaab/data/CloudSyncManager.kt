@@ -1814,12 +1814,30 @@ class CloudSyncManager(context: Context) {
             )
             val khataMap = LinkedHashMap<String, KhataAccount>()
             val codeOwners = HashMap<String, String>()
-            mergedAccountsRaw.forEach { acc ->
+            val assignedCodes = HashMap<String, String>()
+            val serverAccountIds = server.khataAccounts.mapTo(mutableSetOf()) { it.id }
+            // Prioritize already-synced accounts (in base, then on server) so newly-created local/unsynced
+            // accounts never steal an existing synced account's code on collision.
+            val prioritizedAccounts = mergedAccountsRaw.sortedBy { acc ->
+                when {
+                    acc.id in baseAccounts -> 0
+                    acc.id in serverAccountIds -> 1
+                    else -> 2
+                }
+            }
+            prioritizedAccounts.forEach { acc ->
                 val normCode = UrduUtils.normalizeDigits(acc.code).trim().uppercase()
-                val collides = normCode.isEmpty() || codeOwners[normCode]?.let { it != acc.id } == true
+                val existingOwner = if (normCode.isNotEmpty()) codeOwners[normCode] else null
+                val collides = normCode.isEmpty() || (existingOwner != null && existingOwner != acc.id)
                 val safeCode = if (!collides) normCode else UrduUtils.nextKhataCode(codeOwners.keys.toList())
-                khataMap[acc.id] = acc.copy(code = safeCode)
+                if (normCode.isNotEmpty() && collides) {
+                    conflicts.add("کھاتہ «${acc.name}» کا کوڈ $normCode پہلے سے استعمال میں تھا — نیا کوڈ $safeCode تفویض کیا گیا")
+                }
+                assignedCodes[acc.id] = safeCode
                 codeOwners[safeCode] = acc.id
+            }
+            mergedAccountsRaw.forEach { acc ->
+                khataMap[acc.id] = acc.copy(code = assignedCodes[acc.id] ?: acc.code)
             }
 
             val baseKhataEntryIds = base[KHATA_ENTRIES].orEmpty() + baseState?.khataEntries.orEmpty().map { it.id }
@@ -1836,37 +1854,105 @@ class CloudSyncManager(context: Context) {
             )
 
             // NEVER silently drop orphaned Khata entries whose parent account was deleted on another device!
+            // Keep orphans separated per original account and preserve their original name and currency.
             val orphanEntries = rawMergedKhataEntries.filter { it.khataId !in khataMap.keys }
+            val orphanTargetIds = HashMap<String, String>()
             if (orphanEntries.isNotEmpty()) {
-                if (ORPHAN_KHATA_ID !in khataMap) {
-                    val safeOrphanCode = if ("ORPHAN-001" !in codeOwners) "ORPHAN-001" else UrduUtils.nextKhataCode(codeOwners.keys.toList())
-                    khataMap[ORPHAN_KHATA_ID] = KhataAccount(
-                        id = ORPHAN_KHATA_ID,
-                        position = khataMap.size,
-                        code = safeOrphanCode,
-                        name = "بغیر کھاتہ (سنک ریکوری)",
-                        currency = "pkr"
+                val localAccById = local.khataAccounts.associateBy { it.id }
+                val serverAccById = server.khataAccounts.associateBy { it.id }
+                val trashAccById = (server.khataAccountTrash + local.khataAccountTrash).associateBy { it.id }
+                val groupedOrphans = orphanEntries.groupBy { it.khataId }
+                var orphanSeq = 1
+                groupedOrphans.forEach { (origKhataId, entriesForAccount) ->
+                    val recoveryId = when {
+                        origKhataId.isBlank() -> ORPHAN_KHATA_ID
+                        origKhataId.startsWith("${ORPHAN_KHATA_ID}_") -> origKhataId
+                        else -> "${ORPHAN_KHATA_ID}_$origKhataId"
+                    }
+                    orphanTargetIds[origKhataId] = recoveryId
+                    if (recoveryId !in khataMap) {
+                        val origAcc = baseAccountsByKey[origKhataId]
+                            ?: localAccById[origKhataId]
+                            ?: serverAccById[origKhataId]
+                        val origTrash = trashAccById[origKhataId]
+                        val rawName = (origAcc?.name ?: origTrash?.name).orEmpty().trim()
+                        val recoveredName = when {
+                            rawName.isBlank() -> "بغیر کھاتہ (سنک ریکوری)"
+                            rawName.contains("(سنک ریکوری)") -> rawName
+                            else -> "$rawName (سنک ریکوری)"
+                        }
+                        val recoveredCurrency = (origAcc?.currency ?: origTrash?.currency)
+                            .orEmpty()
+                            .trim()
+                            .lowercase()
+                            .ifBlank { "pkr" }
+                        val origCodeNorm = UrduUtils.normalizeDigits((origAcc?.code ?: origTrash?.code).orEmpty())
+                            .trim()
+                            .uppercase()
+                        val safeOrphanCode = when {
+                            origCodeNorm.isNotEmpty() && origCodeNorm !in codeOwners -> origCodeNorm
+                            else -> {
+                                var candidate = "ORPHAN-${orphanSeq.toString().padStart(3, '0')}"
+                                while (candidate in codeOwners) {
+                                    orphanSeq++
+                                    candidate = "ORPHAN-${orphanSeq.toString().padStart(3, '0')}"
+                                }
+                                orphanSeq++
+                                candidate
+                            }
+                        }
+                        khataMap[recoveryId] = KhataAccount(
+                            id = recoveryId,
+                            position = khataMap.size,
+                            code = safeOrphanCode,
+                            name = recoveredName,
+                            mobile = origAcc?.mobile ?: origTrash?.mobile.orEmpty(),
+                            address = origAcc?.address ?: origTrash?.address.orEmpty(),
+                            currency = recoveredCurrency
+                        )
+                        codeOwners[safeOrphanCode] = recoveryId
+                    }
+                    val targetAcc = khataMap[recoveryId]!!
+                    orphans.add(
+                        "دوسری ڈیوائس پر کھاتہ حذف ہونے کی وجہ سے ${entriesForAccount.size} اندراجات «${targetAcc.name}» (${targetAcc.currency.uppercase()}) میں محفوظ کر دیے گئے"
                     )
-                    codeOwners[safeOrphanCode] = ORPHAN_KHATA_ID
                 }
-                orphans.add("دوسری ڈیوائس پر کھاتہ حذف ہونے کی وجہ سے ${orphanEntries.size} اندراجات «بغیر کھاتہ (سنک ریکوری)» میں محفوظ کر دیے گئے")
             }
             val mergedKhatas = khataMap.values.mapIndexed { idx, k -> k.copy(position = idx) }
             val mergedKhataEntries = rawMergedKhataEntries.mapIndexed { idx, e ->
-                val targetKhataId = if (e.khataId in khataMap.keys) e.khataId else ORPHAN_KHATA_ID
+                val targetKhataId = if (e.khataId in khataMap.keys) e.khataId else (orphanTargetIds[e.khataId] ?: ORPHAN_KHATA_ID)
                 e.copy(khataId = targetKhataId, position = idx)
             }
 
-            // Sync recycle-bin items across devices (union by id, newest deletedAtMs wins)
+            // Merge permanent-delete tombstones across devices (max timestamp per id wins)
+            val mergedKhataTrashTombstones = LinkedHashMap<String, Long>().apply {
+                server.deletedKhataTrashIds.forEach { (id, ts) -> put(id, maxOf(this[id] ?: 0L, ts)) }
+                local.deletedKhataTrashIds.forEach { (id, ts) -> put(id, maxOf(this[id] ?: 0L, ts)) }
+            }
+            val mergedAccountTrashTombstones = LinkedHashMap<String, Long>().apply {
+                server.deletedKhataAccountTrashIds.forEach { (id, ts) -> put(id, maxOf(this[id] ?: 0L, ts)) }
+                local.deletedKhataAccountTrashIds.forEach { (id, ts) -> put(id, maxOf(this[id] ?: 0L, ts)) }
+            }
+
+            // Sync recycle-bin items across devices (union by id, newest deletedAtMs wins),
+            // excluding any item permanently deleted via a synced tombstone (>= item.deletedAtMs).
             val mergedKhataTrash = (server.khataTrash + local.khataTrash)
                 .groupBy { it.id }
                 .values
                 .map { group -> group.maxBy { it.deletedAtMs } }
+                .filter { item ->
+                    val tombTs = mergedKhataTrashTombstones[item.id] ?: 0L
+                    tombTs < item.deletedAtMs
+                }
                 .sortedByDescending { it.deletedAtMs }
             val mergedKhataAccountTrash = (server.khataAccountTrash + local.khataAccountTrash)
                 .groupBy { it.id }
                 .values
                 .map { group -> group.maxBy { it.deletedAtMs } }
+                .filter { item ->
+                    val tombTs = mergedAccountTrashTombstones[item.id] ?: 0L
+                    tombTs < item.deletedAtMs
+                }
                 .sortedByDescending { it.deletedAtMs }
 
             // 3-way merge for settings (title, auditRate, auditFee) & lockedDates
@@ -1931,7 +2017,9 @@ class CloudSyncManager(context: Context) {
                     khataAccounts = mergedKhatas,
                     khataEntries = mergedKhataEntries,
                     khataTrash = mergedKhataTrash,
-                    khataAccountTrash = mergedKhataAccountTrash
+                    khataAccountTrash = mergedKhataAccountTrash,
+                    deletedKhataTrashIds = mergedKhataTrashTombstones,
+                    deletedKhataAccountTrashIds = mergedAccountTrashTombstones
                 ),
                 conflicts = conflicts,
                 orphanedEntries = orphans

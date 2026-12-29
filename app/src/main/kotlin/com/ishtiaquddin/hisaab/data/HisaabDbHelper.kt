@@ -125,6 +125,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         createKhataAccountTrashTable(db)
         createPerformanceIndexes(db)
         createChatMediaTable(db)
+        createTrashTombstonesTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -142,6 +143,22 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         if (oldVersion < 8) {
             createChatMediaTable(db)
         }
+        if (oldVersion < 9) {
+            createTrashTombstonesTable(db)
+        }
+    }
+
+    private fun createTrashTombstonesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS trash_tombstones (
+                kind TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                deleted_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (kind, item_id)
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createChatMediaTable(db: SQLiteDatabase) {
@@ -262,6 +279,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val khataEntries = readKhataEntries(db)
         val khataTrash = readKhataTrash(db)
         val khataAccountTrash = readKhataAccountTrash(db)
+        val deletedKhataTrashIds = readTrashTombstones(db, TOMBSTONE_KHATA_ENTRY)
+        val deletedKhataAccountTrashIds = readTrashTombstones(db, TOMBSTONE_KHATA_ACCOUNT)
         return HisaabState(
             settings = settings,
             parties = parties,
@@ -271,7 +290,9 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             khataAccounts = khataAccounts,
             khataEntries = khataEntries,
             khataTrash = khataTrash,
-            khataAccountTrash = khataAccountTrash
+            khataAccountTrash = khataAccountTrash,
+            deletedKhataTrashIds = deletedKhataTrashIds,
+            deletedKhataAccountTrashIds = deletedKhataAccountTrashIds
         )
     }
 
@@ -369,6 +390,13 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 state.khataTrash.forEach { insertKhataTrashRowInDb(db, it) }
                 db.delete("khata_account_trash", null, null)
                 state.khataAccountTrash.forEach { insertKhataAccountTrashRowInDb(db, it) }
+                db.delete("trash_tombstones", null, null)
+                state.deletedKhataTrashIds.forEach { (id, ts) ->
+                    insertTrashTombstoneInDb(db, TOMBSTONE_KHATA_ENTRY, id, ts)
+                }
+                state.deletedKhataAccountTrashIds.forEach { (id, ts) ->
+                    insertTrashTombstoneInDb(db, TOMBSTONE_KHATA_ACCOUNT, id, ts)
+                }
             }
     }
 
@@ -1015,8 +1043,44 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         runCatching { java.io.File(filesDir, "chat_media").deleteRecursively() }
     }
 
+    fun recordTrashTombstones(kind: String, ids: Collection<String>, deletedAtMs: Long) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            ids.forEach { id -> insertTrashTombstoneInDb(db, kind, id, deletedAtMs) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertTrashTombstoneInDb(db: SQLiteDatabase, kind: String, itemId: String, deletedAtMs: Long) {
+        val cv = ContentValues().apply {
+            put("kind", kind)
+            put("item_id", itemId)
+            put("deleted_at_ms", deletedAtMs)
+        }
+        db.insertWithOnConflict("trash_tombstones", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun readTrashTombstones(db: SQLiteDatabase, kind: String): Map<String, Long> {
+        val map = LinkedHashMap<String, Long>()
+        db.rawQuery(
+            "SELECT item_id, deleted_at_ms FROM trash_tombstones WHERE kind = ?",
+            arrayOf(kind)
+        ).use { c ->
+            while (c.moveToNext()) {
+                map[c.getString(0)] = c.getLong(1)
+            }
+        }
+        return map
+    }
+
     companion object {
         private const val DB_NAME = "hisaab_mobile.db"
-        const val DB_VERSION = 8
+        const val DB_VERSION = 9
+        const val TOMBSTONE_KHATA_ENTRY = "khata_entry"
+        const val TOMBSTONE_KHATA_ACCOUNT = "khata_account"
     }
 }

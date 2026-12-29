@@ -1080,7 +1080,7 @@ class HisaabCoreTest {
 
     @Test
     fun audit_07_dbVersionNonDestructiveUpgrade() {
-        assertEquals(8, HisaabDbHelper.DB_VERSION)
+        assertEquals(9, HisaabDbHelper.DB_VERSION)
     }
 
     @Test
@@ -1287,10 +1287,87 @@ class HisaabCoreTest {
             base = mapOf("khataAccounts" to setOf("k1"), "khataEntries" to setOf("e1"), "parties" to setOf("BranchA")),
             baseState = baseState
         )
-        // e2 MUST NOT be dropped! It must be moved to ORPHAN_KHATA_ID recovery account
-        assertTrue("Recovery khata account must be created for orphaned entry", report.mergedState.khataAccounts.any { it.id == ORPHAN_KHATA_ID })
-        assertTrue("New entry e2 must be preserved under ORPHAN_KHATA_ID", report.mergedState.khataEntries.any { it.id == "e2" && it.khataId == ORPHAN_KHATA_ID })
+        // e2 MUST NOT be dropped! It must be moved to a dedicated recovery account preserving name & currency
+        val expectedRecoveryId = "${ORPHAN_KHATA_ID}_k1"
+        val recoveryAcc = report.mergedState.khataAccounts.find { it.id == expectedRecoveryId }
+        assertTrue("Recovery khata account must be created for orphaned entry", recoveryAcc != null)
+        assertTrue("Recovery account must preserve original name", recoveryAcc!!.name.contains("Ali"))
+        assertEquals("pkr", recoveryAcc.currency)
+        assertTrue("New entry e2 must be preserved under per-account recovery id", report.mergedState.khataEntries.any { it.id == "e2" && it.khataId == expectedRecoveryId })
         assertTrue("Orphan notice must be surfaced to user", report.orphanedEntries.isNotEmpty())
+    }
+
+    @Test
+    fun fix01_orphanedKhataEntriesStaySeparatePerOriginalAccountWithNameAndCurrency() {
+        val accPkr = KhataAccount("k_pkr", 0, "2026-001", "Peshawar Trader", mobile = "0300111", currency = "pkr")
+        val accAed = KhataAccount("k_aed", 1, "2026-002", "Dubai Gold", mobile = "0500222", currency = "aed")
+        val baseState = HisaabState(
+            khataAccounts = listOf(accPkr, accAed),
+            khataEntries = emptyList()
+        )
+        // Server deleted both accounts; local added new entries to each before syncing
+        val serverState = HisaabState(
+            khataAccounts = emptyList(),
+            khataEntries = emptyList()
+        )
+        val localState = HisaabState(
+            khataAccounts = listOf(accPkr, accAed),
+            khataEntries = listOf(
+                KhataEntry("e_pkr", "k_pkr", 0, "2026-12-29", "10:00", "PKR bill", debit = "5000"),
+                KhataEntry("e_aed", "k_aed", 1, "2026-12-29", "10:05", "AED bill", credit = "300")
+            )
+        )
+        val report = CloudSyncManager.mergeStatesWithReport(
+            server = serverState,
+            local = localState,
+            base = mapOf("khataAccounts" to setOf("k_pkr", "k_aed")),
+            baseState = baseState
+        )
+
+        val recPkrId = "${ORPHAN_KHATA_ID}_k_pkr"
+        val recAedId = "${ORPHAN_KHATA_ID}_k_aed"
+        val recPkr = report.mergedState.khataAccounts.find { it.id == recPkrId }
+        val recAed = report.mergedState.khataAccounts.find { it.id == recAedId }
+
+        assertTrue("PKR recovery account must exist separately", recPkr != null)
+        assertTrue("AED recovery account must exist separately", recAed != null)
+        assertEquals(2, report.mergedState.khataAccounts.size)
+        assertTrue(recPkr!!.name.contains("Peshawar Trader"))
+        assertEquals("pkr", recPkr.currency)
+        assertEquals("0300111", recPkr.mobile)
+        assertTrue(recAed!!.name.contains("Dubai Gold"))
+        assertEquals("aed", recAed.currency)
+        assertEquals("0500222", recAed.mobile)
+
+        assertTrue(report.mergedState.khataEntries.any { it.id == "e_pkr" && it.khataId == recPkrId })
+        assertTrue(report.mergedState.khataEntries.any { it.id == "e_aed" && it.khataId == recAedId })
+        assertEquals(2, report.orphanedEntries.size)
+    }
+
+    @Test
+    fun fix02_khataCodeCollisionKeepsAlreadySyncedCodeAndAddsNotice() {
+        val syncedAcc = KhataAccount("k_synced", 0, "2026-005", "Synced Customer", currency = "pkr")
+        val newServerAcc = KhataAccount("k_new", 0, "2026-005", "New Customer", currency = "pkr")
+        val baseState = HisaabState(khataAccounts = listOf(syncedAcc))
+        // Put k_new first in server list to prove priority is based on synced base status, not list order
+        val serverState = HisaabState(khataAccounts = listOf(newServerAcc, syncedAcc))
+        val localState = HisaabState(khataAccounts = listOf(syncedAcc))
+
+        val report = CloudSyncManager.mergeStatesWithReport(
+            server = serverState,
+            local = localState,
+            base = mapOf("khataAccounts" to setOf("k_synced")),
+            baseState = baseState
+        )
+
+        val mergedSynced = report.mergedState.khataAccounts.first { it.id == "k_synced" }
+        val mergedNew = report.mergedState.khataAccounts.first { it.id == "k_new" }
+        assertEquals("Already-synced account must keep its original code", "2026-005", mergedSynced.code)
+        assertTrue("New colliding account must be renumbered", mergedNew.code != "2026-005" && mergedNew.code.isNotBlank())
+        assertTrue(
+            "Renumbering must emit a visible sync notice",
+            report.conflicts.any { it.contains("New Customer") && it.contains("2026-005") && it.contains(mergedNew.code) }
+        )
     }
 
     @Test
@@ -1651,5 +1728,114 @@ class HisaabCoreTest {
             userB = "alice"
         ).getOrThrow()
         assertTrue(sampleBytes.contentEquals(decrypted))
+    }
+
+    @Test
+    fun fix03_appLockRelocksOnBackgroundReturnButAllowsExternalPickersAndRotation() {
+        // Returning from normal background -> must lock
+        assertTrue(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnForegroundReturn(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                hasPin = true,
+                wasBackgrounded = true,
+                externalFlowSuppressed = false,
+                elapsedBackgroundMs = 2_000L
+            )
+        )
+        // Rotation never sets wasBackgrounded -> must NOT lock
+        assertFalse(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnForegroundReturn(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                hasPin = true,
+                wasBackgrounded = false,
+                externalFlowSuppressed = false,
+                elapsedBackgroundMs = 0L
+            )
+        )
+        // Returning from file picker / Google Sign-In within grace window -> must NOT lock
+        assertFalse(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnForegroundReturn(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                hasPin = true,
+                wasBackgrounded = true,
+                externalFlowSuppressed = true,
+                elapsedBackgroundMs = 30_000L
+            )
+        )
+        // Returning long after grace window expires -> must lock even if suppressed earlier
+        assertTrue(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnForegroundReturn(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                hasPin = true,
+                wasBackgrounded = true,
+                externalFlowSuppressed = true,
+                elapsedBackgroundMs = com.ishtiaquddin.hisaab.ui.AppLockPolicy.EXTERNAL_FLOW_GRACE_MS + 1_000L
+            )
+        )
+    }
+
+    @Test
+    fun fix04_recycleBinSyncedTombstonesPreventOldTrashResurrectionAndRoundTripInBackup() {
+        val trashEntry = KhataTrashItem("t1", "k1", "Ali", "2026-001", "2026-12-28", "10:00", "Old", debit = "100", deletedAtMs = 1_000L)
+        val trashAcc = KhataAccountTrashItem("at1", "2026-002", "Deleted Acc", deletedAtMs = 2_000L)
+
+        // Server still has old trash; local permanently deleted both at ts = 5_000L
+        val server = HisaabState(
+            khataTrash = listOf(trashEntry),
+            khataAccountTrash = listOf(trashAcc)
+        )
+        val local = HisaabState(
+            khataTrash = emptyList(),
+            khataAccountTrash = emptyList(),
+            deletedKhataTrashIds = mapOf("t1" to 5_000L),
+            deletedKhataAccountTrashIds = mapOf("at1" to 5_000L)
+        )
+        val merged = CloudSyncManager.mergeStates(server = server, local = local, base = emptyMap())
+        assertTrue("Permanently deleted entry trash must not resurrect", merged.khataTrash.isEmpty())
+        assertTrue("Permanently deleted account trash must not resurrect", merged.khataAccountTrash.isEmpty())
+        assertEquals(5_000L, merged.deletedKhataTrashIds["t1"])
+        assertEquals(5_000L, merged.deletedKhataAccountTrashIds["at1"])
+
+        // Verify backward-compatible JSON backup round-trip preserves tombstones
+        val json = BackupManager.exportToDesktopV4Json(merged, "2026-12-29")
+        val (restored, _) = BackupManager.parseDesktopV4Json(json)
+        assertEquals(5_000L, restored.deletedKhataTrashIds["t1"])
+        assertEquals(5_000L, restored.deletedKhataAccountTrashIds["at1"])
+    }
+
+    @Test
+    fun fix05_findLockedDatesForPartyBlocksRenameOrDeleteOnLockedDates() {
+        val state = HisaabState(
+            settings = AppSettings(lockedDates = setOf("2026-12-28")),
+            parties = listOf(Party("BranchA", "pkr", 0), Party("BranchB", "pkr", 1)),
+            registerEntries = listOf(
+                RegisterEntry("r1", 0, "2026-12-28", branch = "BranchA", pkr = "500"),
+                RegisterEntry("r2", 1, "2026-12-29", branch = "BranchB", pkr = "300")
+            )
+        )
+        assertEquals(listOf("2026-12-28"), HisaabRepository.findLockedDatesForParty(state, "BranchA"))
+        assertTrue(HisaabRepository.findLockedDatesForParty(state, "BranchB").isEmpty())
+    }
+
+    @Test
+    fun fix06_pinAttemptLimiterIncreasesLockoutDelaysAndTracksRemainingTime() {
+        val now = 1_000_000L
+        assertEquals(0L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.lockoutDelayMsForFailures(1))
+        assertEquals(0L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.lockoutDelayMsForFailures(2))
+        assertEquals(15_000L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.lockoutDelayMsForFailures(3))
+        assertEquals(30_000L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.lockoutDelayMsForFailures(4))
+        assertEquals(60_000L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.lockoutDelayMsForFailures(5))
+        assertEquals(300_000L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.lockoutDelayMsForFailures(6))
+        assertEquals(900_000L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.lockoutDelayMsForFailures(7))
+
+        val (attempts3, lockoutUntil3) = com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.recordFailure(2, now)
+        assertEquals(3, attempts3)
+        assertEquals(now + 15_000L, lockoutUntil3)
+        assertEquals(10_000L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.remainingLockoutMs(lockoutUntil3, now + 5_000L))
+        assertEquals(0L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.remainingLockoutMs(lockoutUntil3, now + 20_000L))
     }
 }

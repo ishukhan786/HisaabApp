@@ -164,6 +164,7 @@ fun ChatScreen(
             onTypingChanged = { viewModel.onChatInputChanged(it) },
             onSend = { viewModel.sendChatMessage(it) },
             onSendPhoto = { uri -> viewModel.sendChatPhoto(uri) },
+            onBeforeExternalPicker = { viewModel.suppressNextAppLockForExternalFlow() },
             onSendVoice = { file, durationMs -> viewModel.sendChatVoice(file, durationMs) },
             onPlayVoiceStartTone = { viewModel.playVoiceStartTone() },
             onPlayVoiceSendTone = { viewModel.playVoiceSendTone() },
@@ -515,6 +516,7 @@ private fun ChatConversationView(
     onTypingChanged: (String) -> Unit,
     onSend: (String) -> Unit,
     onSendPhoto: (Uri) -> Unit,
+    onBeforeExternalPicker: () -> Unit,
     onSendVoice: (File, Long) -> Unit,
     onPlayVoiceStartTone: () -> Unit,
     onPlayVoiceSendTone: () -> Unit,
@@ -930,7 +932,12 @@ private fun ChatConversationView(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             IconButton(
-                                onClick = { if (!isSending) photoPickerLauncher.launch("image/*") },
+                                onClick = {
+                                if (!isSending) {
+                                    onBeforeExternalPicker()
+                                    photoPickerLauncher.launch("image/*")
+                                }
+                            },
                                 enabled = !isSending,
                                 modifier = Modifier.size(40.dp)
                             ) {
@@ -1062,6 +1069,7 @@ private fun ChatConversationView(
                                             Manifest.permission.RECORD_AUDIO
                                         ) == PackageManager.PERMISSION_GRANTED
                                         if (!granted) {
+                                            onBeforeExternalPicker()
                                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                             return@awaitEachGesture
                                         }

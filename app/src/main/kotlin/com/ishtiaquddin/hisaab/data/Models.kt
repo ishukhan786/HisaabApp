@@ -110,7 +110,9 @@ data class HisaabState(
     val khataAccounts: List<KhataAccount> = emptyList(),
     val khataEntries: List<KhataEntry> = emptyList(),
     val khataTrash: List<KhataTrashItem> = emptyList(),
-    val khataAccountTrash: List<KhataAccountTrashItem> = emptyList()
+    val khataAccountTrash: List<KhataAccountTrashItem> = emptyList(),
+    val deletedKhataTrashIds: Map<String, Long> = emptyMap(),
+    val deletedKhataAccountTrashIds: Map<String, Long> = emptyMap()
 )
 
 data class BackupPreview(

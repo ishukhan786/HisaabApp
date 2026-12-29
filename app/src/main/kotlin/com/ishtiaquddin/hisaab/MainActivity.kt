@@ -154,6 +154,8 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     val needsReLogin by viewModel.needsReLogin.collectAsState()
     val offlineReadOnlyMode by viewModel.offlineReadOnlyMode.collectAsState()
     val isAppLocked by viewModel.isAppLocked.collectAsState()
+    val appLockFailedAttempts by viewModel.appLockFailedAttempts.collectAsState()
+    val appLockoutUntilMs by viewModel.appLockoutUntilMs.collectAsState()
     val syncConflicts by viewModel.syncConflicts.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
     val loggedInUsername by viewModel.loggedInUsername.collectAsState()
@@ -173,6 +175,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
         if (isLoggedIn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !ChatNotificationWorker.hasNotificationPermission(context)
         ) {
+            viewModel.suppressNextAppLockForExternalFlow()
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -205,7 +208,10 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                     { viewModel.enterOfflineReadOnlyMode() }
                 } else null,
                 onExportBackupOffline = if (isLoggedIn && needsReLogin) {
-                    { offlineBackupExportLauncher.launch("Hisaab-Offline-Backup-${com.ishtiaquddin.hisaab.util.UrduUtils.todayIso()}.json") }
+                    {
+                        viewModel.suppressNextAppLockForExternalFlow()
+                        offlineBackupExportLauncher.launch("Hisaab-Offline-Backup-${com.ishtiaquddin.hisaab.util.UrduUtils.todayIso()}.json")
+                    }
                 } else null,
                 onLogin = { u, p -> viewModel.login(u, p) }
             )
@@ -214,6 +220,8 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
         if (isLoggedIn && isAppLocked) {
             AppLockPinScreen(
                 username = loggedInUsername,
+                failedAttempts = appLockFailedAttempts,
+                lockoutUntilMs = appLockoutUntilMs,
                 onVerify = { pin -> viewModel.verifyAppLockPin(pin) }
             )
             return@HisaabTheme
@@ -611,10 +619,24 @@ private fun NavTab3DItem(
 @Composable
 private fun AppLockPinScreen(
     username: String,
+    failedAttempts: Int,
+    lockoutUntilMs: Long,
     onVerify: (String) -> Boolean
 ) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val remainingSec = ((lockoutUntilMs - nowMs).coerceAtLeast(0L) + 999L) / 1000L
+    val isLockedOut = remainingSec > 0L
+
+    LaunchedEffect(lockoutUntilMs) {
+        while (System.currentTimeMillis() < lockoutUntilMs) {
+            nowMs = System.currentTimeMillis()
+            kotlinx.coroutines.delay(500L)
+        }
+        nowMs = System.currentTimeMillis()
+    }
+
     val wrongPinMsg = tr("غلط پن — دوبارہ کوشش کریں", "Incorrect PIN — please try again")
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -643,24 +665,42 @@ private fun AppLockPinScreen(
                     androidx.compose.material3.OutlinedTextField(
                         value = pin,
                         onValueChange = { pin = it; error = null },
+                        enabled = !isLockedOut,
                         label = { Text(tr("ایپ لاک پن درج کریں", "Enter App Lock PIN")) },
                         singleLine = true,
                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (error != null) {
+                    if (isLockedOut) {
+                        Text(
+                            text = tr(
+                                "بہت زیادہ غلط کوششیں ($failedAttempts) — $remainingSec سیکنڈ بعد دوبارہ کوشش کریں",
+                                "Too many failed attempts ($failedAttempts) — try again in ${remainingSec}s"
+                            ),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else if (error != null) {
                         Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     androidx.compose.material3.Button(
                         onClick = {
                             if (!onVerify(pin)) {
+                                pin = ""
+                                nowMs = System.currentTimeMillis()
                                 error = wrongPinMsg
                             }
                         },
+                        enabled = !isLockedOut && pin.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text(tr("ان لاک کریں", "Unlock"), fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isLockedOut) tr("انتظار کریں (${remainingSec}s)", "Wait (${remainingSec}s)")
+                            else tr("ان لاک کریں", "Unlock"),
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }

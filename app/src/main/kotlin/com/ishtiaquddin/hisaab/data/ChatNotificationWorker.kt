@@ -68,7 +68,7 @@ class ChatNotificationWorker(
 
     companion object {
         const val UNIQUE_WORK_NAME = "hisaab_chat_unread_check"
-        const val CHANNEL_ID = "hisaab_chat_messages_v2"
+        const val CHANNEL_ID = "hisaab_chat_messages_v3"
         const val NOTIFICATION_ID = 4102
         const val EXTRA_OPEN_CHAT = "extra_open_chat"
         private const val PREFS_NAME = "hisaab_chat_notif_prefs"
