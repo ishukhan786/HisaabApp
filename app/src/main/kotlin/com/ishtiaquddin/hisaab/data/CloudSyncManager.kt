@@ -593,14 +593,34 @@ class CloudSyncManager(context: Context) {
     // ==================== IN-APP TEXT CHAT, PRESENCE & TYPING ====================
 
     fun getOrCreateChatE2EEKeyPair(username: String): Pair<String, String>? {
-        val key = username.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+        val key = AccountKeyEncoder.encode(username)
         if (key.isEmpty()) return null
         val pubPref = "chat_e2ee_pub_$key"
         val privPref = "chat_e2ee_priv_$key"
-        val existingPub = SecureCredentialStore.getSecret(authPrefs, pubPref)
-        val existingPriv = SecureCredentialStore.getSecret(authPrefs, privPref)
+        var existingPub = SecureCredentialStore.getSecret(authPrefs, pubPref)
+        var existingPriv = SecureCredentialStore.getSecret(authPrefs, privPref)
         if (existingPub.isNotBlank() && existingPriv.isNotBlank()) {
             return existingPub to existingPriv
+        }
+        // Safe non-destructive migration from legacy slugged keys without deleting legacy entries
+        val legacy = AccountKeyEncoder.legacySlug(username)
+        if (legacy.isNotEmpty() && legacy != key) {
+            val ownerKey = "chat_e2ee_legacy_owner_$legacy"
+            val currentOwner = SecureCredentialStore.getSecret(authPrefs, ownerKey).trim()
+            if (currentOwner.isEmpty() || currentOwner == key) {
+                val legPub = SecureCredentialStore.getSecret(authPrefs, "chat_e2ee_pub_$legacy")
+                val legPriv = SecureCredentialStore.getSecret(authPrefs, "chat_e2ee_priv_$legacy")
+                if (legPub.isNotBlank() && legPriv.isNotBlank()) {
+                    val savedPub = SecureCredentialStore.putSecret(authPrefs, pubPref, legPub).isSuccess
+                    val savedPriv = SecureCredentialStore.putSecret(authPrefs, privPref, legPriv).isSuccess
+                    if (savedPub && savedPriv) {
+                        SecureCredentialStore.putSecret(authPrefs, ownerKey, key)
+                        existingPub = legPub
+                        existingPriv = legPriv
+                        return existingPub to existingPriv
+                    }
+                }
+            }
         }
         val (pub, priv) = ChatE2EECrypto.generateKeyPair()
         val ok1 = SecureCredentialStore.putSecret(authPrefs, pubPref, pub).isSuccess
@@ -667,6 +687,17 @@ class CloudSyncManager(context: Context) {
 
     fun enableLegacyCompatMode(myUsername: String, peerUsername: String): Result<ChatEncryptionMode> =
         chatKeyTrust.enableLegacyCompatForHistoricalConversation(myUsername, peerUsername)
+
+    /**
+     * Unregisters this device's FCM token on the server while the authenticated session is still valid.
+     * Bounded by [timeoutMs] so logout never hangs when the network is slow or unavailable.
+     */
+    suspend fun unregisterFcmToken(timeoutMs: Long = 3_000L): Result<Unit> {
+        if (!isEnabled) return Result.success(Unit)
+        return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            registerFcmToken("")
+        } ?: Result.failure(IllegalStateException("FCM token unregister timed out"))
+    }
 
     suspend fun registerFcmToken(fcmToken: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))

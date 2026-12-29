@@ -136,4 +136,41 @@ class HisaabDbMigrationTest {
             put("debit", "5000")
         })
     }
+
+    @Test
+    fun repositoryRestoreBlocksLockedDatesAndPreservesDatabase() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val helper = HisaabDbHelper(ctx)
+        val repo = com.ishtiaquddin.hisaab.data.HisaabRepository(ctx)
+        kotlinx.coroutines.runBlocking {
+            val reg = com.ishtiaquddin.hisaab.data.RegisterEntry(
+                id = "reg-lock-test",
+                position = 0,
+                entryDate = "2026-12-28",
+                sender = "Ali",
+                aed = "100",
+                pkr = "7500"
+            )
+            val jnl = com.ishtiaquddin.hisaab.data.JournalEntry(
+                id = "jnl-lock-test",
+                position = 0,
+                date = "2026-12-28",
+                detail = "Cash",
+                debit = "500"
+            )
+            repo.toggleLockDate("2026-12-28")
+            org.junit.Assert.assertFalse(repo.restoreRegisterEntry(0, reg))
+            org.junit.Assert.assertFalse(repo.restoreJournalEntry(0, jnl))
+            assertTrue(repo.state.value.registerEntries.none { it.id == reg.id })
+            assertTrue(repo.state.value.journalEntries.none { it.id == jnl.id })
+
+            // Unlock date -> restore succeeds
+            repo.toggleLockDate("2026-12-28")
+            assertTrue(repo.restoreRegisterEntry(0, reg))
+            assertTrue(repo.restoreJournalEntry(0, jnl))
+            assertTrue(repo.state.value.registerEntries.any { it.id == reg.id })
+            assertTrue(repo.state.value.journalEntries.any { it.id == jnl.id })
+        }
+        helper.close()
+    }
 }

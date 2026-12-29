@@ -216,6 +216,25 @@ internal object LogoutCoordinator {
         clearLocalAndSignOut()
         return Result.success(Unit)
     }
+
+    /**
+     * Awaits bounded FCM token unregister while the authenticated session is still valid,
+     * then clears local credentials via [performLogout]. Network/unregister errors never block logout.
+     */
+    suspend fun unregisterFcmThenLogout(
+        unregisterFcm: suspend () -> Result<Unit>,
+        performLogout: () -> Unit
+    ) {
+        try {
+            unregisterFcm()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Logout must still complete if FCM unregister fails or network is unavailable.
+        } finally {
+            performLogout()
+        }
+    }
 }
 
 /**
@@ -1155,10 +1174,19 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun syncFcmTokenToServer() {
         if (!cloudSync.isEnabled) return
+        val expectedUser = _loggedInUsername.value
         runCatching {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-                if (!token.isNullOrBlank() && cloudSync.isEnabled) {
-                    viewModelScope.launch { cloudSync.registerFcmToken(token) }
+                if (!token.isNullOrBlank() &&
+                    cloudSync.isEnabled &&
+                    _isLoggedIn.value &&
+                    _loggedInUsername.value.equals(expectedUser, ignoreCase = true)
+                ) {
+                    viewModelScope.launch {
+                        if (_isLoggedIn.value && _loggedInUsername.value.equals(expectedUser, ignoreCase = true)) {
+                            cloudSync.registerFcmToken(token)
+                        }
+                    }
                 }
             }
         }
@@ -1857,7 +1885,6 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         typingClearJob?.cancel()
                         pusherSocket.disconnect()
                         ChatNotificationWorker.cancel(getApplication())
-                        detachedBackupScope.launch { runCatching { cloudSync.registerFcmToken("") } }
                         _chatThreads.value = emptyList()
                         _chatMessages.value = emptyList()
                         _chatMediaPaths.value = emptyMap()
@@ -1873,7 +1900,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         cashCountDebouncer.cancelAll()
                         driveRetryBackoff.reset()
                         driveBackup.clearDriveDirty()
-                        cloudSync.logout()
+                        LogoutCoordinator.unregisterFcmThenLogout(
+                            unregisterFcm = { cloudSync.unregisterFcmToken() },
+                            performLogout = { cloudSync.logout() }
+                        )
                         val deviceSettings = state.value.settings
                         repository.emptyKhataTrash(null, recordTombstones = false)
                         repository.emptyKhataAccountTrash(recordTombstones = false)
@@ -2375,6 +2405,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             if (repository.restoreRegisterEntry(index, entry)) {
                 showMessage(msg("حذف شدہ اندراج واپس آ گیا", "Deleted entry restored"))
                 scheduleAutoPush()
+            } else if (entry.entryDate in state.value.settings.lockedDates) {
+                showMessage(HisaabRepository.LOCKED_DAY_MESSAGE)
             }
         }
     }
@@ -2432,6 +2464,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             if (repository.restoreJournalEntry(index, entry)) {
                 showMessage(msg("روزنامچہ اندراج واپس آ گیا", "Journal entry restored"))
                 scheduleAutoPush()
+            } else if (entry.date in state.value.settings.lockedDates) {
+                showMessage(HisaabRepository.LOCKED_DAY_MESSAGE)
             }
         }
     }

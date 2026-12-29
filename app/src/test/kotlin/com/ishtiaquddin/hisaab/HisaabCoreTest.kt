@@ -1985,7 +1985,8 @@ class HisaabCoreTest {
         assertTrue(trust.verifyOrPinPeerPublicKey("alice", "charlie", key384) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.InvalidKey)
 
         // 7. Corrupted stored pin is detected and NOT silently overwritten
-        store.corruptedKeys.add("chat_pin_alice_bob")
+        val encodedPinKey = "chat_pin_${com.ishtiaquddin.hisaab.data.AccountKeyEncoder.encode("alice")}_${com.ishtiaquddin.hisaab.data.AccountKeyEncoder.encode("bob")}"
+        store.corruptedKeys.add(encodedPinKey)
         val corrupted = trust.verifyOrPinPeerPublicKey("alice", "bob", bobKey1)
         assertTrue(corrupted is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.CorruptedPin)
         assertFalse(corrupted.isUsableForEncryption)
@@ -2246,5 +2247,187 @@ class HisaabCoreTest {
         // Direct encryption with empty/invalid peer key also fails closed for both text and media
         assertTrue(runCatching { ChatE2EECrypto.encrypt("hi", alice.second, "", "alice", "bob") }.isFailure)
         assertTrue(runCatching { ChatE2EECrypto.encryptBytes(byteArrayOf(1, 2, 3), alice.second, "invalid", "alice", "bob") }.isFailure)
+    }
+
+    @Test
+    fun bug1_notificationPrivacyStrictE2eeVsLegacyCompat() {
+        val strictPlaintextThread = com.ishtiaquddin.hisaab.data.ChatThreadSummary(
+            username = "ali",
+            isAdmin = false,
+            profilePhotoBase64 = "",
+            unreadCount = 1,
+            lastMessage = "Secret invoice 50000"
+        )
+        val e2eeThread = strictPlaintextThread.copy(lastMessage = "E2EE1:AAAA:BBBB")
+        val unknownVersionThread = strictPlaintextThread.copy(lastMessage = "E2EE9:AAAA:BBBB")
+        val emptyThread = strictPlaintextThread.copy(lastMessage = "   ")
+        val photoThread = strictPlaintextThread.copy(lastMessage = "MEDIA1:image:123")
+        val voiceThread = strictPlaintextThread.copy(lastMessage = "MEDIA1:voice:456")
+
+        // Strict E2EE (default): raw plaintext, E2EE1, unknown E2EE9, and empty MUST NEVER leak
+        assertEquals("New encrypted message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(e2eeThread)).second)
+        assertEquals("New encrypted message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(strictPlaintextThread)).second)
+        assertEquals("New encrypted message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(unknownVersionThread)).second)
+        assertEquals("New encrypted message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(emptyThread)).second)
+        assertEquals("Sent a photo", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(photoThread)).second)
+        assertEquals("Sent a voice message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(voiceThread)).second)
+
+        // Legacy compatibility mode: shows legitimate non-E2EE preview, still hides E2EE1 & unknown E2EE9
+        val legacyMode = { _: String -> com.ishtiaquddin.hisaab.data.ChatEncryptionMode.LEGACY_COMPAT }
+        assertEquals("Secret invoice 50000", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(strictPlaintextThread), legacyMode).second)
+        assertEquals("New encrypted message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(e2eeThread), legacyMode).second)
+        assertEquals("New encrypted message", com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(unknownVersionThread), legacyMode).second)
+    }
+
+    @Test
+    fun bug2_fcmUnregisterRunsBeforeLogoutAndSurvivesNetworkFailures() = kotlinx.coroutines.runBlocking {
+        // 1. Successful unregister completes strictly BEFORE performLogout clears credentials
+        val events = mutableListOf<String>()
+        var authActive = true
+        com.ishtiaquddin.hisaab.ui.LogoutCoordinator.unregisterFcmThenLogout(
+            unregisterFcm = {
+                assertTrue("Auth must still be active during FCM unregister", authActive)
+                kotlinx.coroutines.delay(25)
+                events.add("unregister_ok")
+                Result.success(Unit)
+            },
+            performLogout = {
+                authActive = false
+                events.add("logout_done")
+            }
+        )
+        assertEquals(listOf("unregister_ok", "logout_done"), events)
+        assertFalse(authActive)
+
+        // 2. Unregister HTTP failure or network exception still completes logout safely
+        var loggedOutOnFailure = false
+        com.ishtiaquddin.hisaab.ui.LogoutCoordinator.unregisterFcmThenLogout(
+            unregisterFcm = { Result.failure(java.io.IOException("Network unavailable")) },
+            performLogout = { loggedOutOnFailure = true }
+        )
+        assertTrue(loggedOutOnFailure)
+
+        var loggedOutOnThrow = false
+        com.ishtiaquddin.hisaab.ui.LogoutCoordinator.unregisterFcmThenLogout(
+            unregisterFcm = { throw java.net.SocketTimeoutException("Timed out") },
+            performLogout = { loggedOutOnThrow = true }
+        )
+        assertTrue(loggedOutOnThrow)
+    }
+
+    @Test
+    fun bug3_lockedDateBlocksRegisterAndJournalRestoreUndo() {
+        val unlockedState = HisaabState(settings = AppSettings(lockedDates = emptySet()))
+        val lockedState = HisaabState(settings = AppSettings(lockedDates = setOf("2026-12-28")))
+        val regEntry = RegisterEntry(id = "r-undo", position = 0, entryDate = "2026-12-28", sender = "Ali", aed = "100", pkr = "7500")
+        val jnlEntry = JournalEntry(id = "j-undo", position = 0, date = "2026-12-28", detail = "Cash", debit = "500")
+
+        // Unlocked date allows restore
+        val restoredReg = HisaabRepository.applyRestoreRegisterEntry(unlockedState, 0, regEntry)
+        val restoredJnl = HisaabRepository.applyRestoreJournalEntry(unlockedState, 0, jnlEntry)
+        assertEquals(1, restoredReg?.registerEntries?.size)
+        assertEquals(1, restoredJnl?.journalEntries?.size)
+
+        // Locking date after deletion blocks restore (returns null -> DB unchanged)
+        assertEquals(null, HisaabRepository.applyRestoreRegisterEntry(lockedState, 0, regEntry))
+        assertEquals(null, HisaabRepository.applyRestoreJournalEntry(lockedState, 0, jnlEntry))
+    }
+
+    @Test
+    fun bug4_usernameNormalizationCollisionResistanceAndSafeMigration() {
+        // 1. Distinct usernames that previously collided now produce distinct keys
+        val kDot = com.ishtiaquddin.hisaab.data.AccountKeyEncoder.encode("ali.khan")
+        val kPlain = com.ishtiaquddin.hisaab.data.AccountKeyEncoder.encode("alikhan")
+        val kUnder = com.ishtiaquddin.hisaab.data.AccountKeyEncoder.encode("ali_khan")
+        val kDash = com.ishtiaquddin.hisaab.data.AccountKeyEncoder.encode("ali-khan")
+        val kUpper = com.ishtiaquddin.hisaab.data.AccountKeyEncoder.encode("  Ali.Khan ")
+
+        assertEquals(kDot, kUpper) // Case & whitespace normalized
+        assertEquals(4, setOf(kDot, kPlain, kUnder, kDash).size) // All 4 distinct!
+
+        // 2. Drive account prefs remain isolated between ali.khan and alikhan
+        val driveStore = mutableMapOf<String, String>()
+        GoogleDriveBackupManager.bindAccountToMap(driveStore, "ali.khan", "dot@gmail.com", "Ali Dot")
+        GoogleDriveBackupManager.bindAccountToMap(driveStore, "alikhan", "plain@gmail.com", "Ali Plain")
+        assertEquals("dot@gmail.com", GoogleDriveBackupManager.getAccountFromMap(driveStore, "ali.khan")?.email)
+        assertEquals("plain@gmail.com", GoogleDriveBackupManager.getAccountFromMap(driveStore, "alikhan")?.email)
+
+        // 3. Safe non-destructive Drive migration preserves legacy key and blocks second account from stealing it
+        val legacyDriveStore = mutableMapOf(
+            "drive_email_alikhan" to "legacy@gmail.com",
+            "drive_name_alikhan" to "Legacy User"
+        )
+        GoogleDriveBackupManager.migrateLegacyMapPrefs(legacyDriveStore, "alikhan")
+        assertEquals("legacy@gmail.com", GoogleDriveBackupManager.getAccountFromMap(legacyDriveStore, "alikhan")?.email)
+        assertEquals("legacy@gmail.com", legacyDriveStore["drive_email_alikhan"]) // Legacy key NOT deleted!
+        GoogleDriveBackupManager.migrateLegacyMapPrefs(legacyDriveStore, "ali.khan")
+        assertEquals(null, GoogleDriveBackupManager.getAccountFromMap(legacyDriveStore, "ali.khan"))
+
+        // 4. ChatKeyTrustManager isolates pins & verification between ali.khan and alikhan and migrates safely
+        val pinStore = InMemoryPinStore()
+        val trust = com.ishtiaquddin.hisaab.data.ChatKeyTrustManager(pinStore)
+        val peerKey1 = ChatE2EECrypto.generateKeyPair().first
+        val peerKey2 = ChatE2EECrypto.generateKeyPair().first
+        assertTrue(trust.verifyOrPinPeerPublicKey("ali.khan", "supplier", peerKey1) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
+        assertTrue(trust.verifyOrPinPeerPublicKey("alikhan", "supplier", peerKey2) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
+        // Neither account triggers KeyChanged for the other's pin
+        assertTrue(trust.verifyOrPinPeerPublicKey("ali.khan", "supplier", peerKey1) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
+        assertTrue(trust.verifyOrPinPeerPublicKey("alikhan", "supplier", peerKey2) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
+    }
+
+    @Test
+    fun bug5_googleDriveStreamingUploadAndBoundedValidatedDownload() {
+        // 1. Small & large backup streaming round-trip + exact UTF-8 byte length
+        val sampleState = HisaabState(
+            settings = AppSettings(title = "Streaming Test"),
+            khataAccounts = listOf(KhataAccount("k1", 0, "2026-001", "Test Party", currency = "pkr")),
+            khataEntries = (1..2500).map { idx ->
+                KhataEntry("ke-$idx", "k1", idx, "2026-12-29", "09:00", "Invoice #$idx سلام", debit = "$idx")
+            }
+        )
+        val largeJson = BackupManager.exportToDesktopV4Json(sampleState, "2026-12-29")
+        assertEquals(largeJson.toByteArray(Charsets.UTF_8).size.toLong(), GoogleDriveBackupManager.utf8ByteLength(largeJson))
+
+        val out = java.io.ByteArrayOutputStream()
+        val boundary = "test_boundary_123"
+        val metaJson = """{"name":"backup.json"}"""
+        GoogleDriveBackupManager.streamMultipartBackup(out, boundary, metaJson, largeJson)
+        val streamed = out.toString(Charsets.UTF_8.name())
+        assertTrue(streamed.contains(metaJson))
+        assertTrue(streamed.contains(largeJson))
+        assertTrue(streamed.endsWith("\r\n--$boundary--\r\n"))
+
+        // 2. Valid backup passes bounded download + validation
+        val downloaded = GoogleDriveBackupManager.readBoundedStreamText(
+            java.io.ByteArrayInputStream(largeJson.toByteArray(Charsets.UTF_8)),
+            maxBytes = GoogleDriveBackupManager.MAX_BACKUP_BYTES,
+            expectedContentLength = largeJson.toByteArray(Charsets.UTF_8).size.toLong()
+        )
+        GoogleDriveBackupManager.validateDownloadedBackupJson(downloaded)
+
+        // 3. Incomplete download rejected when fewer bytes arrive than Content-Length
+        assertTrue(runCatching {
+            GoogleDriveBackupManager.readBoundedStreamText(
+                java.io.ByteArrayInputStream(byteArrayOf(123, 34)),
+                maxBytes = 1024L,
+                expectedContentLength = 500L
+            )
+        }.isFailure)
+
+        // 4. Oversized download rejected without buffering unbounded data
+        assertTrue(runCatching {
+            GoogleDriveBackupManager.readBoundedStreamText(
+                java.io.ByteArrayInputStream(ByteArray(2048) { 65 }),
+                maxBytes = 1024L
+            )
+        }.isFailure)
+
+        // 5. Corrupted/truncated JSON rejected by validateDownloadedBackupJson
+        assertTrue(runCatching {
+            GoogleDriveBackupManager.validateDownloadedBackupJson("""{"version":4,"khataAccounts":[""")
+        }.isFailure)
+        assertTrue(runCatching {
+            GoogleDriveBackupManager.validateDownloadedBackupJson("")
+        }.isFailure)
     }
 }

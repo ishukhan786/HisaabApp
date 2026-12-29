@@ -16,8 +16,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -150,6 +152,105 @@ class GoogleDriveBackupManager(context: Context) {
         private const val RETENTION_DAYS = 30
         internal const val MAX_COPIES_PER_DAY = 3
         private const val AUTO_BACKUP_INTERVAL_MS = 24L * 60L * 60L * 1000L // 24 hours
+        internal const val MAX_BACKUP_BYTES = 32L * 1024L * 1024L // 32 MiB safety cap
+        internal const val MAX_API_JSON_BYTES = 4L * 1024L * 1024L
+
+        /** Computes exact UTF-8 byte length in O(1) extra memory without allocating a ByteArray. */
+        internal fun utf8ByteLength(text: String): Long {
+            var bytes = 0L
+            var i = 0
+            val len = text.length
+            while (i < len) {
+                val c = text[i].code
+                when {
+                    c < 0x80 -> bytes += 1L
+                    c < 0x800 -> bytes += 2L
+                    c in 0xD800..0xDBFF && i + 1 < len && text[i + 1].code in 0xDC00..0xDFFF -> {
+                        bytes += 4L
+                        i++
+                    }
+                    else -> bytes += 3L
+                }
+                i++
+            }
+            return bytes
+        }
+
+        internal fun multipartHeaderBytes(boundary: String, metaJson: String): ByteArray =
+            ("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$metaJson\r\n" +
+                "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
+                .toByteArray(Charsets.UTF_8)
+
+        internal fun multipartFooterBytes(boundary: String): ByteArray =
+            "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+
+        /**
+         * Streams a multipart/related JSON upload directly to [output] in 16 KB chunks,
+         * avoiding duplicate full-JSON String or ByteArray copies in memory.
+         */
+        internal fun streamMultipartBackup(
+            output: OutputStream,
+            boundary: String,
+            metaJson: String,
+            jsonContent: String
+        ) {
+            output.write(multipartHeaderBytes(boundary, metaJson))
+            val writer = OutputStreamWriter(output, Charsets.UTF_8)
+            val chunkSize = 16_384
+            var offset = 0
+            val totalChars = jsonContent.length
+            while (offset < totalChars) {
+                val end = minOf(offset + chunkSize, totalChars)
+                writer.write(jsonContent, offset, end - offset)
+                offset = end
+            }
+            writer.flush()
+            output.write(multipartFooterBytes(boundary))
+            output.flush()
+        }
+
+        /**
+         * Reads a bounded UTF-8 response stream, rejecting oversized payloads and incomplete downloads
+         * when [expectedContentLength] is known.
+         */
+        internal fun readBoundedStreamText(
+            stream: InputStream,
+            maxBytes: Long,
+            expectedContentLength: Long = -1L
+        ): String {
+            if (expectedContentLength > maxBytes) {
+                throw IllegalStateException("Backup file exceeds maximum supported size (${maxBytes / (1024 * 1024)} MB)")
+            }
+            val buffer = ByteArray(16_384)
+            val out = ByteArrayOutputStream(
+                if (expectedContentLength in 1L..262_144L) expectedContentLength.toInt() else 16_384
+            )
+            var total = 0L
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalStateException("Backup file exceeds maximum supported size (${maxBytes / (1024 * 1024)} MB)")
+                }
+                out.write(buffer, 0, read)
+            }
+            if (expectedContentLength > 0L && total < expectedContentLength) {
+                throw IllegalStateException("Incomplete backup download ($total of $expectedContentLength bytes)")
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+
+        /**
+         * Validates downloaded backup JSON structure and SHA-256 integrity (when present)
+         * before returning it to the restore pipeline.
+         */
+        internal fun validateDownloadedBackupJson(rawText: String) {
+            if (rawText.isBlank()) {
+                throw IllegalStateException("Downloaded backup is empty")
+            }
+            BackupManager.parseDesktopV4Json(rawText)
+        }
 
         /** Counts total user records in a state snapshot for auto-backup protection. */
         internal fun countRecords(state: HisaabState): Int =
@@ -161,10 +262,29 @@ class GoogleDriveBackupManager(context: Context) {
                 state.khataEntries.size
 
         internal fun normalizeAccountKey(username: String): String =
-            username.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "").ifBlank { "default" }
+            AccountKeyEncoder.encode(username).ifBlank { "default" }
+
+        internal fun legacyAccountKey(username: String): String =
+            AccountKeyEncoder.legacySlug(username).ifBlank { "default" }
 
         internal fun emailPrefKey(username: String): String = "drive_email_${normalizeAccountKey(username)}"
         internal fun namePrefKey(username: String): String = "drive_name_${normalizeAccountKey(username)}"
+
+        internal fun migrateLegacyMapPrefs(store: MutableMap<String, String>, username: String) {
+            if (username.isBlank()) return
+            val newKey = normalizeAccountKey(username)
+            val oldKey = legacyAccountKey(username)
+            if (oldKey == newKey) return
+            val newEmailKey = "drive_email_$newKey"
+            val oldEmailKey = "drive_email_$oldKey"
+            if (store.containsKey(newEmailKey) || !store.containsKey(oldEmailKey)) return
+            val ownerKey = "drive_legacy_owner_$oldKey"
+            val currentOwner = store[ownerKey].orEmpty()
+            if (currentOwner.isNotBlank() && currentOwner != newKey) return
+            store[newEmailKey] = store[oldEmailKey].orEmpty()
+            store["drive_name_$newKey"] = store["drive_name_$oldKey"].orEmpty()
+            store[ownerKey] = newKey
+        }
 
         internal fun bindAccountToMap(
             store: MutableMap<String, String>,
@@ -360,8 +480,36 @@ class GoogleDriveBackupManager(context: Context) {
         activeHisaabUser = clean
         prefs.edit().putString("active_hisaab_user", clean).apply()
         if (clean.isNotBlank()) {
+            migrateLegacyPerUserPrefsIfNeeded(clean)
             migrateLegacySignInIfNeeded(clean)
         }
+    }
+
+    private fun migrateLegacyPerUserPrefsIfNeeded(username: String) {
+        val newKey = normalizeAccountKey(username)
+        val oldKey = legacyAccountKey(username)
+        if (oldKey == newKey) return
+        if (prefs.contains("drive_email_$newKey") || !prefs.contains("drive_email_$oldKey")) return
+        val ownerKey = "drive_legacy_owner_$oldKey"
+        val currentOwner = prefs.getString(ownerKey, "").orEmpty()
+        if (currentOwner.isNotBlank() && currentOwner != newKey) return
+        val editor = prefs.edit().putString(ownerKey, newKey)
+        prefs.getString("drive_email_$oldKey", null)?.let { editor.putString("drive_email_$newKey", it) }
+        prefs.getString("drive_name_$oldKey", null)?.let { editor.putString("drive_name_$newKey", it) }
+        if (prefs.contains("drive_auto_$oldKey")) {
+            editor.putBoolean("drive_auto_$newKey", prefs.getBoolean("drive_auto_$oldKey", true))
+        }
+        prefs.getString("drive_last_at_$oldKey", null)?.let { editor.putString("drive_last_at_$newKey", it) }
+        if (prefs.contains("drive_last_ms_$oldKey")) {
+            editor.putLong("drive_last_ms_$newKey", prefs.getLong("drive_last_ms_$oldKey", 0L))
+        }
+        if (prefs.contains("last_count_$oldKey")) {
+            editor.putInt("last_count_$newKey", prefs.getInt("last_count_$oldKey", 0))
+        }
+        if (prefs.contains("last_ts_$oldKey")) {
+            editor.putLong("last_ts_$newKey", prefs.getLong("last_ts_$oldKey", 0L))
+        }
+        editor.apply()
     }
 
     private fun migrateLegacySignInIfNeeded(username: String) {
@@ -626,7 +774,10 @@ class GoogleDriveBackupManager(context: Context) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val nowMs = System.currentTimeMillis()
-                val byteSize = jsonContent.toByteArray(Charsets.UTF_8).size.toLong()
+                val byteSize = utf8ByteLength(jsonContent)
+                if (byteSize > MAX_BACKUP_BYTES) {
+                    throw IllegalStateException("Backup exceeds maximum supported size (${MAX_BACKUP_BYTES / (1024 * 1024)} MB)")
+                }
                 if (isAutoBackup && recordCount >= 0) {
                     val allowed = shouldAllowAutoBackup(
                         candidateRecordCount = recordCount,
@@ -652,23 +803,20 @@ class GoogleDriveBackupManager(context: Context) {
                         put("parents", JSONArray().put(folderId))
                     }.toString()
 
-                    val multipartBody = buildString {
-                        append("--$boundary\r\n")
-                        append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-                        append(metaJson)
-                        append("\r\n--$boundary\r\n")
-                        append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-                        append(jsonContent)
-                        append("\r\n--$boundary--\r\n")
-                    }.toByteArray(Charsets.UTF_8)
+                    val headerLen = multipartHeaderBytes(boundary, metaJson).size.toLong()
+                    val footerLen = multipartFooterBytes(boundary).size.toLong()
+                    val totalBytes = headerLen + byteSize + footerLen
 
-                    val resp = httpRequest(
+                    val resp = httpStreamRequest(
                         method = "POST",
                         urlStr = "$DRIVE_UPLOAD_API?uploadType=multipart&fields=id,name,modifiedTime,size",
                         token = token,
                         contentType = "multipart/related; boundary=$boundary",
-                        body = multipartBody
-                    )
+                        fixedContentLength = totalBytes,
+                        maxResponseBytes = MAX_API_JSON_BYTES
+                    ) { out ->
+                        streamMultipartBackup(out, boundary, metaJson, jsonContent)
+                    }
                     val obj = JSONObject(resp)
                     val file = DriveBackupFile(
                         id = obj.getString("id"),
@@ -731,7 +879,14 @@ class GoogleDriveBackupManager(context: Context) {
     suspend fun downloadBackup(fileId: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             withValidToken { token ->
-                httpRequest("GET", "$DRIVE_FILES_API/$fileId?alt=media", token)
+                val raw = httpRequest(
+                    method = "GET",
+                    urlStr = "$DRIVE_FILES_API/$fileId?alt=media",
+                    token = token,
+                    maxResponseBytes = MAX_BACKUP_BYTES
+                )
+                validateDownloadedBackupJson(raw)
+                raw
             }
         }
     }
@@ -751,7 +906,28 @@ class GoogleDriveBackupManager(context: Context) {
         token: String,
         contentType: String? = null,
         body: ByteArray? = null,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        maxResponseBytes: Long = MAX_API_JSON_BYTES
+    ): String = httpStreamRequest(
+        method = method,
+        urlStr = urlStr,
+        token = token,
+        contentType = contentType,
+        fixedContentLength = body?.size?.toLong() ?: -1L,
+        extraHeaders = extraHeaders,
+        maxResponseBytes = maxResponseBytes,
+        writer = body?.let { bytes -> { out -> out.write(bytes) } }
+    )
+
+    private fun httpStreamRequest(
+        method: String,
+        urlStr: String,
+        token: String,
+        contentType: String? = null,
+        fixedContentLength: Long = -1L,
+        extraHeaders: Map<String, String> = emptyMap(),
+        maxResponseBytes: Long = MAX_API_JSON_BYTES,
+        writer: ((OutputStream) -> Unit)? = null
     ): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -762,18 +938,24 @@ class GoogleDriveBackupManager(context: Context) {
                 setRequestProperty("Content-Type", contentType)
             }
             extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
-            if (body != null) {
+            if (writer != null) {
                 doOutput = true
-                setFixedLengthStreamingMode(body.size)
+                if (fixedContentLength >= 0L) {
+                    setFixedLengthStreamingMode(fixedContentLength)
+                } else {
+                    setChunkedStreamingMode(16_384)
+                }
             }
         }
         try {
-            if (body != null) {
-                conn.outputStream.use { it.write(body) }
+            if (writer != null) {
+                conn.outputStream.use { writer(it) }
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } } ?: ""
+            val expectedLen = if (code in 200..299) conn.contentLengthLong else -1L
+            val cap = if (code in 200..299) maxResponseBytes else MAX_API_JSON_BYTES
+            val text = stream?.use { readBoundedStreamText(it, maxBytes = cap, expectedContentLength = expectedLen) } ?: ""
             if (code == 401) {
                 throw HttpAuthExpiredException()
             }

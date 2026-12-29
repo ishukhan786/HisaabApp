@@ -262,14 +262,10 @@ class HisaabRepository(context: Context) {
         }
     }
 
-    /** Puts a deleted entry back at its old position. Returns false if the entry is already back. */
+    /** Puts a deleted entry back at its old position. Returns false if the entry is already back or its date is locked. */
     suspend fun restoreRegisterEntry(index: Int, entry: RegisterEntry): Boolean = withContext(Dispatchers.IO) {
         writeMutex.withLock {
-            val current = _state.value
-            if (current.registerEntries.any { it.id == entry.id }) return@withLock false
-            val list = current.registerEntries.toMutableList()
-            list.add(index.coerceIn(0, list.size), entry)
-            val updated = current.copy(registerEntries = list)
+            val updated = applyRestoreRegisterEntry(_state.value, index, entry) ?: return@withLock false
             db.saveFullState(updated)
             publish(updated)
             true
@@ -332,14 +328,10 @@ class HisaabRepository(context: Context) {
         }
     }
 
-    /** Puts a deleted entry back at its old position. Returns false if the entry is already back. */
+    /** Puts a deleted entry back at its old position. Returns false if the entry is already back or its date is locked. */
     suspend fun restoreJournalEntry(index: Int, entry: JournalEntry): Boolean = withContext(Dispatchers.IO) {
         writeMutex.withLock {
-            val current = _state.value
-            if (current.journalEntries.any { it.id == entry.id }) return@withLock false
-            val list = current.journalEntries.toMutableList()
-            list.add(index.coerceIn(0, list.size), entry)
-            val updated = current.copy(journalEntries = list)
+            val updated = applyRestoreJournalEntry(_state.value, index, entry) ?: return@withLock false
             db.saveFullState(updated)
             publish(updated)
             true
@@ -775,8 +767,32 @@ class HisaabRepository(context: Context) {
     }
 
     companion object {
-        private const val LOCKED_DAY_MESSAGE = "یہ دن لاک ہے — پہلے اسے کھلا کریں"
+        internal const val LOCKED_DAY_MESSAGE = "یہ دن لاک ہے — پہلے اسے کھلا کریں"
         const val KHATA_TRASH_RETENTION_MS = 30L * 24L * 60L * 60L * 1000L // 30 days (1 month)
+
+        internal fun applyRestoreRegisterEntry(
+            current: HisaabState,
+            index: Int,
+            entry: RegisterEntry
+        ): HisaabState? {
+            if (entry.entryDate in current.settings.lockedDates) return null
+            if (current.registerEntries.any { it.id == entry.id }) return null
+            val list = current.registerEntries.toMutableList()
+            list.add(index.coerceIn(0, list.size), entry)
+            return current.copy(registerEntries = list)
+        }
+
+        internal fun applyRestoreJournalEntry(
+            current: HisaabState,
+            index: Int,
+            entry: JournalEntry
+        ): HisaabState? {
+            if (entry.date in current.settings.lockedDates) return null
+            if (current.journalEntries.any { it.id == entry.id }) return null
+            val list = current.journalEntries.toMutableList()
+            list.add(index.coerceIn(0, list.size), entry)
+            return current.copy(journalEntries = list)
+        }
 
         /** Returns sorted locked ISO dates that contain register entries for [partyName]. */
         internal fun findLockedDatesForParty(state: HisaabState, partyName: String): List<String> {
