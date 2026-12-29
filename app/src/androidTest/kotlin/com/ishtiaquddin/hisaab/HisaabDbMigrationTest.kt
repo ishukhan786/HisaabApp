@@ -11,9 +11,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Instrumented SQLite migration verification covering fresh install, non-destructive upgrades
- * from v1..v8 -> v9 with populated accounting records, idempotent duplicate migration execution,
- * and PRAGMA integrity/foreign-key checks.
+ * Instrumented SQLite migration verification covering:
+ * - Fresh DB installation & integrity/FK checks.
+ * - Non-destructive transactional upgrades from EVERY historical schema version (v1..v8) to v9.
+ * - Preservation of parties, register entries, journal entries, khata accounts, khata entries, and settings.
+ * - Idempotent duplicate migration execution.
  */
 @RunWith(AndroidJUnit4::class)
 class HisaabDbMigrationTest {
@@ -30,39 +32,108 @@ class HisaabDbMigrationTest {
     }
 
     @Test
-    fun upgradeFromV1ToV9PreservesAccountingRecordsAndIsIdempotent() {
+    fun upgradeFromEveryHistoricalVersion1Through8To9PreservesAllAccountingData() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val helper = HisaabDbHelper(ctx)
-        val db = SQLiteDatabase.create(null)
         try {
-            // Build minimal v1 schema with populated accounting records
-            db.execSQL("CREATE TABLE app_settings (id INTEGER PRIMARY KEY CHECK(id = 1), title TEXT NOT NULL, dark_theme INTEGER NOT NULL DEFAULT 0, locked_dates TEXT NOT NULL DEFAULT '[]', audit_rate TEXT NOT NULL DEFAULT '', audit_fee TEXT NOT NULL DEFAULT '10', last_backup_at TEXT NOT NULL DEFAULT '')")
-            db.execSQL("CREATE TABLE parties (name TEXT PRIMARY KEY, currency TEXT NOT NULL DEFAULT 'pkr', position INTEGER NOT NULL)")
-            db.execSQL("CREATE TABLE register_entries (id TEXT PRIMARY KEY, position INTEGER NOT NULL, entry_date TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', mobile TEXT NOT NULL DEFAULT '', receiver TEXT NOT NULL DEFAULT '', place TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL DEFAULT '', balance TEXT NOT NULL DEFAULT '', aed TEXT NOT NULL DEFAULT '', pkr TEXT NOT NULL DEFAULT '')")
-            db.execSQL("CREATE TABLE journal_entries (id TEXT PRIMARY KEY, position INTEGER NOT NULL, entry_date TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', debit TEXT NOT NULL DEFAULT '', credit TEXT NOT NULL DEFAULT '')")
-            db.execSQL("CREATE TABLE khata_accounts (id TEXT PRIMARY KEY, position INTEGER NOT NULL, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, mobile TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', currency TEXT NOT NULL DEFAULT 'pkr')")
-            db.execSQL("CREATE TABLE khata_entries (id TEXT PRIMARY KEY, khata_id TEXT NOT NULL, position INTEGER NOT NULL, entry_date TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', debit TEXT NOT NULL DEFAULT '', credit TEXT NOT NULL DEFAULT '')")
+            for (fromVersion in 1 until HisaabDbHelper.DB_VERSION) {
+                val db = SQLiteDatabase.create(null)
+                try {
+                    seedSchemaAtVersion(db, helper, fromVersion)
 
-            db.insert("app_settings", null, ContentValues().apply { put("id", 1); put("title", "Legacy Ledger") })
-            db.insert("khata_accounts", null, ContentValues().apply { put("id", "k1"); put("position", 0); put("code", "2026-001"); put("name", "Ali"); put("currency", "pkr") })
-            db.insert("khata_entries", null, ContentValues().apply { put("id", "e1"); put("khata_id", "k1"); put("position", 0); put("entry_date", "2026-12-20"); put("detail", "Opening"); put("debit", "5000") })
+                    // Upgrade from historical version -> latest (v9)
+                    helper.onUpgrade(db, fromVersion, HisaabDbHelper.DB_VERSION)
+                    // Duplicate/idempotent re-run must not fail or alter data
+                    helper.onUpgrade(db, fromVersion, HisaabDbHelper.DB_VERSION)
 
-            // Upgrade v1 -> v9
-            helper.onUpgrade(db, 1, HisaabDbHelper.DB_VERSION)
-            // Idempotent re-run must not throw duplicate-column errors
-            helper.onUpgrade(db, 1, HisaabDbHelper.DB_VERSION)
+                    assertTrue("v$fromVersion -> v9 failed integrity/FK check", helper.verifyDatabaseIntegrity(db))
+                    assertTrue("v$fromVersion missing khata_entries.entry_time", helper.hasColumn(db, "khata_entries", "entry_time"))
+                    assertTrue("v$fromVersion missing app_settings.profile_photo", helper.hasColumn(db, "app_settings", "profile_photo"))
 
-            assertTrue(helper.hasColumn(db, "khata_entries", "entry_time"))
-            assertTrue(helper.hasColumn(db, "app_settings", "profile_photo"))
-            assertTrue(helper.verifyDatabaseIntegrity(db))
-
-            db.rawQuery("SELECT debit FROM khata_entries WHERE id = 'e1'", null).use { c ->
-                assertTrue(c.moveToFirst())
-                assertEquals("5000", c.getString(0))
+                    // Verify every seeded accounting record survived intact
+                    db.rawQuery("SELECT title FROM app_settings WHERE id = 1", null).use { c ->
+                        assertTrue(c.moveToFirst())
+                        assertEquals("Legacy Ledger v$fromVersion", c.getString(0))
+                    }
+                    db.rawQuery("SELECT currency FROM parties WHERE name = 'Mussafah'", null).use { c ->
+                        assertTrue(c.moveToFirst())
+                        assertEquals("aed", c.getString(0))
+                    }
+                    db.rawQuery("SELECT aed, pkr FROM register_entries WHERE id = 'r1'", null).use { c ->
+                        assertTrue(c.moveToFirst())
+                        assertEquals("1000", c.getString(0))
+                        assertEquals("75000", c.getString(1))
+                    }
+                    db.rawQuery("SELECT debit, credit FROM journal_entries WHERE id = 'j1'", null).use { c ->
+                        assertTrue(c.moveToFirst())
+                        assertEquals("2500", c.getString(0))
+                        assertEquals("", c.getString(1))
+                    }
+                    db.rawQuery("SELECT debit FROM khata_entries WHERE id = 'e1'", null).use { c ->
+                        assertTrue(c.moveToFirst())
+                        assertEquals("5000", c.getString(0))
+                    }
+                } finally {
+                    db.close()
+                }
             }
         } finally {
-            db.close()
             helper.close()
         }
+    }
+
+    private fun seedSchemaAtVersion(db: SQLiteDatabase, helper: HisaabDbHelper, version: Int) {
+        // Base v1 schema
+        db.execSQL("CREATE TABLE app_settings (id INTEGER PRIMARY KEY CHECK(id = 1), title TEXT NOT NULL, dark_theme INTEGER NOT NULL DEFAULT 0, locked_dates TEXT NOT NULL DEFAULT '[]', audit_rate TEXT NOT NULL DEFAULT '', audit_fee TEXT NOT NULL DEFAULT '10', last_backup_at TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE parties (name TEXT PRIMARY KEY, currency TEXT NOT NULL DEFAULT 'pkr', position INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE register_entries (id TEXT PRIMARY KEY, position INTEGER NOT NULL, entry_date TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', mobile TEXT NOT NULL DEFAULT '', receiver TEXT NOT NULL DEFAULT '', place TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL DEFAULT '', balance TEXT NOT NULL DEFAULT '', aed TEXT NOT NULL DEFAULT '', pkr TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE journal_entries (id TEXT PRIMARY KEY, position INTEGER NOT NULL, entry_date TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', debit TEXT NOT NULL DEFAULT '', credit TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE khata_accounts (id TEXT PRIMARY KEY, position INTEGER NOT NULL, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, mobile TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', currency TEXT NOT NULL DEFAULT 'pkr')")
+        db.execSQL("CREATE TABLE khata_entries (id TEXT PRIMARY KEY, khata_id TEXT NOT NULL, position INTEGER NOT NULL, entry_date TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', debit TEXT NOT NULL DEFAULT '', credit TEXT NOT NULL DEFAULT '')")
+
+        if (version > 1) {
+            helper.onUpgrade(db, 1, version)
+        }
+
+        db.insert("app_settings", null, ContentValues().apply {
+            put("id", 1)
+            put("title", "Legacy Ledger v$version")
+        })
+        db.insert("parties", null, ContentValues().apply {
+            put("name", "Mussafah")
+            put("currency", "aed")
+            put("position", 0)
+        })
+        db.insert("register_entries", null, ContentValues().apply {
+            put("id", "r1")
+            put("position", 0)
+            put("entry_date", "2026-12-20")
+            put("sender", "Bilal")
+            put("branch", "Mussafah")
+            put("aed", "1000")
+            put("pkr", "75000")
+        })
+        db.insert("journal_entries", null, ContentValues().apply {
+            put("id", "j1")
+            put("position", 0)
+            put("entry_date", "2026-12-20")
+            put("detail", "Cash Received")
+            put("debit", "2500")
+        })
+        db.insert("khata_accounts", null, ContentValues().apply {
+            put("id", "k1")
+            put("position", 0)
+            put("code", "2026-001")
+            put("name", "Ali")
+            put("currency", "pkr")
+        })
+        db.insert("khata_entries", null, ContentValues().apply {
+            put("id", "e1")
+            put("khata_id", "k1")
+            put("position", 0)
+            put("entry_date", "2026-12-20")
+            put("detail", "Opening")
+            put("debit", "5000")
+        })
     }
 }

@@ -1,0 +1,335 @@
+package com.ishtiaquddin.hisaab.data
+
+import android.content.SharedPreferences
+
+/**
+ * Explicit encryption enforcement policy for a conversation.
+ * - [STRICT_E2EE]: Default for all new and upgraded conversations. Rejects unencrypted plaintext.
+ * - [LEGACY_COMPAT]: Explicit isolated compatibility mode for historical pre-E2EE messages only.
+ *   Even in [LEGACY_COMPAT], malformed or tampered `E2EE*:` payloads are ALWAYS rejected.
+ */
+enum class ChatEncryptionMode {
+    STRICT_E2EE,
+    LEGACY_COMPAT
+}
+
+/**
+ * Cryptographic trust state for a chat peer's ECDH public key.
+ * Clearly distinguishes TOFU first-time trust, user-verified identity, key changes,
+ * invalid keys, corrupted local pins, and secure storage failures.
+ */
+sealed class PeerKeyPinStatus {
+    /** Peer key was pinned on first use (TOFU) or matched an unverified pin. Safe to encrypt, not yet out-of-band verified. */
+    data class FirstTimeTrusted(
+        val publicKey: String,
+        val fingerprint: String
+    ) : PeerKeyPinStatus()
+
+    /** Peer key matches the stored pin AND the user explicitly verified the Safety Number out-of-band. */
+    data class Verified(
+        val publicKey: String,
+        val fingerprint: String
+    ) : PeerKeyPinStatus()
+
+    /** Server returned a different valid public key than the locally pinned key. Sending MUST be blocked. */
+    data class KeyChanged(
+        val peerUsername: String,
+        val oldFingerprint: String,
+        val newFingerprint: String,
+        val newPublicKey: String
+    ) : PeerKeyPinStatus()
+
+    /** Stored pin entry exists but could not be decrypted or parsed. Never silently overwritten. */
+    data class CorruptedPin(
+        val peerUsername: String,
+        val newFingerprint: String,
+        val newPublicKey: String,
+        val reason: String
+    ) : PeerKeyPinStatus()
+
+    /** Server returned a malformed or non-P-256 public key. */
+    data class InvalidKey(val reason: String) : PeerKeyPinStatus()
+
+    /** Persisting the key pin to Keystore-backed storage failed. Never treated as trusted. */
+    data class StorageFailure(val reason: String) : PeerKeyPinStatus()
+
+    /** Peer has no public key registered yet. */
+    object Missing : PeerKeyPinStatus()
+
+    val isUsableForEncryption: Boolean
+        get() = this is FirstTimeTrusted || this is Verified
+
+    val verifiedPublicKeyOrNull: String?
+        get() = when (this) {
+            is FirstTimeTrusted -> publicKey
+            is Verified -> publicKey
+            else -> null
+        }
+}
+
+/**
+ * Minimal storage abstraction so peer-key pinning and storage-failure paths
+ * are 100% deterministic and unit-testable without mocking Android Keystore.
+ */
+interface PinSecretStore {
+    fun hasRawEntry(key: String): Boolean
+    fun getSecret(key: String): String?
+    fun putSecret(key: String, value: String): Result<Unit>
+}
+
+class KeystorePinSecretStore(private val prefs: SharedPreferences) : PinSecretStore {
+    override fun hasRawEntry(key: String): Boolean =
+        prefs.contains(key) && !prefs.getString(key, "").isNullOrBlank()
+
+    override fun getSecret(key: String): String? {
+        val raw = prefs.getString(key, "").orEmpty()
+        if (raw.isBlank()) return ""
+        val decoded = SecureCredentialStore.getSecret(prefs, key)
+        // If an encrypted entry existed on disk but decryption returned blank, signal corruption (null).
+        if (raw.startsWith(SecureCredentialStore.ENCRYPTED_PREFIX) && decoded.isBlank()) {
+            return null
+        }
+        return decoded
+    }
+
+    override fun putSecret(key: String, value: String): Result<Unit> =
+        SecureCredentialStore.putSecret(prefs, key, value)
+}
+
+/**
+ * Centralized E2EE peer-key pinning, Safety Number verification tracking,
+ * and per-conversation strict/legacy encryption mode manager.
+ */
+class ChatKeyTrustManager(private val store: PinSecretStore) {
+
+    private fun slug(value: String): String =
+        value.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+
+    private fun pinKey(meSlug: String, peerSlug: String): String = "chat_pin_${meSlug}_$peerSlug"
+    private fun verifiedKey(meSlug: String, peerSlug: String): String = "chat_verified_${meSlug}_$peerSlug"
+    private fun modeKey(meSlug: String, peerSlug: String): String = "chat_mode_${meSlug}_$peerSlug"
+
+    /**
+     * Centralized peer public key verification & TOFU pinning.
+     * Every public key received from the server MUST pass through this function.
+     *
+     * Guarantees:
+     * - Rejects blank keys as [PeerKeyPinStatus.Missing] and malformed/non-P-256 keys as [PeerKeyPinStatus.InvalidKey].
+     * - Detects corrupted local pins and refuses to silently overwrite them ([PeerKeyPinStatus.CorruptedPin]).
+     * - Checks `store.putSecret()` on first-time pinning; returns [PeerKeyPinStatus.StorageFailure] on write error.
+     * - Never silently replaces an existing pinned key ([PeerKeyPinStatus.KeyChanged]).
+     */
+    fun verifyOrPinPeerPublicKey(
+        myUsername: String,
+        peerUsername: String,
+        serverPeerPublicKey: String
+    ): PeerKeyPinStatus {
+        val cleanKey = serverPeerPublicKey.trim()
+        if (cleanKey.isBlank()) return PeerKeyPinStatus.Missing
+        if (!ChatE2EECrypto.isValidPublicKey(cleanKey)) {
+            return PeerKeyPinStatus.InvalidKey("Invalid or unsupported ECDH P-256 public key")
+        }
+        val meSlug = slug(myUsername)
+        val peerSlug = slug(peerUsername)
+        if (meSlug.isEmpty() || peerSlug.isEmpty()) {
+            return PeerKeyPinStatus.InvalidKey("Invalid participant username")
+        }
+
+        val pKey = pinKey(meSlug, peerSlug)
+        val vKey = verifiedKey(meSlug, peerSlug)
+        val newFp = ChatE2EECrypto.publicKeyFingerprint(cleanKey)
+        if (newFp.isBlank()) {
+            return PeerKeyPinStatus.InvalidKey("Unable to compute key fingerprint")
+        }
+
+        val hadExistingEntry = store.hasRawEntry(pKey)
+        val storedRaw = store.getSecret(pKey)
+
+        if (hadExistingEntry && storedRaw == null) {
+            return PeerKeyPinStatus.CorruptedPin(
+                peerUsername = peerUsername,
+                newFingerprint = newFp,
+                newPublicKey = cleanKey,
+                reason = "Stored peer key pin could not be decrypted"
+            )
+        }
+
+        val pinned = storedRaw.orEmpty().trim()
+        if (pinned.isBlank()) {
+            val persist = store.putSecret(pKey, cleanKey)
+            if (persist.isFailure) {
+                return PeerKeyPinStatus.StorageFailure(
+                    persist.exceptionOrNull()?.message ?: "Failed to persist peer key pin"
+                )
+            }
+            // Pinning a new key activates strict E2EE for this conversation (best-effort; default is already STRICT_E2EE).
+            ensureStrictModeRecorded(meSlug, peerSlug)
+            return PeerKeyPinStatus.FirstTimeTrusted(publicKey = cleanKey, fingerprint = newFp)
+        }
+
+        if (!ChatE2EECrypto.isValidPublicKey(pinned)) {
+            return PeerKeyPinStatus.CorruptedPin(
+                peerUsername = peerUsername,
+                newFingerprint = newFp,
+                newPublicKey = cleanKey,
+                reason = "Stored peer key pin is malformed"
+            )
+        }
+
+        if (pinned == cleanKey) {
+            val verifiedFp = store.getSecret(vKey).orEmpty().trim()
+            return if (verifiedFp.isNotBlank() && verifiedFp == newFp) {
+                PeerKeyPinStatus.Verified(publicKey = cleanKey, fingerprint = newFp)
+            } else {
+                PeerKeyPinStatus.FirstTimeTrusted(publicKey = cleanKey, fingerprint = newFp)
+            }
+        }
+
+        val oldFp = ChatE2EECrypto.publicKeyFingerprint(pinned)
+        return PeerKeyPinStatus.KeyChanged(
+            peerUsername = peerUsername,
+            oldFingerprint = oldFp,
+            newFingerprint = newFp,
+            newPublicKey = cleanKey
+        )
+    }
+
+    /**
+     * Explicitly accepts a rotated/changed (or corrupted) peer public key after user confirmation.
+     * Clears any prior Safety Number verification unless [markVerified] is true (e.g., user compared Safety Numbers).
+     * Never succeeds if persistent storage fails.
+     */
+    fun acceptChangedPeerPublicKey(
+        myUsername: String,
+        peerUsername: String,
+        newPublicKey: String,
+        markVerified: Boolean = false
+    ): PeerKeyPinStatus {
+        val cleanKey = newPublicKey.trim()
+        if (cleanKey.isBlank()) return PeerKeyPinStatus.Missing
+        if (!ChatE2EECrypto.isValidPublicKey(cleanKey)) {
+            return PeerKeyPinStatus.InvalidKey("Invalid replacement public key")
+        }
+        val meSlug = slug(myUsername)
+        val peerSlug = slug(peerUsername)
+        if (meSlug.isEmpty() || peerSlug.isEmpty()) {
+            return PeerKeyPinStatus.InvalidKey("Invalid participant username")
+        }
+        val newFp = ChatE2EECrypto.publicKeyFingerprint(cleanKey)
+        val pKey = pinKey(meSlug, peerSlug)
+        val vKey = verifiedKey(meSlug, peerSlug)
+
+        val savePin = store.putSecret(pKey, cleanKey)
+        if (savePin.isFailure) {
+            return PeerKeyPinStatus.StorageFailure(
+                savePin.exceptionOrNull()?.message ?: "Failed to save updated peer key pin"
+            )
+        }
+
+        val verifyValue = if (markVerified) newFp else ""
+        val saveVerify = store.putSecret(vKey, verifyValue)
+        if (saveVerify.isFailure) {
+            return PeerKeyPinStatus.StorageFailure(
+                saveVerify.exceptionOrNull()?.message ?: "Failed to update verification state"
+            )
+        }
+
+        ensureStrictModeRecorded(meSlug, peerSlug)
+        return if (markVerified) {
+            PeerKeyPinStatus.Verified(publicKey = cleanKey, fingerprint = newFp)
+        } else {
+            PeerKeyPinStatus.FirstTimeTrusted(publicKey = cleanKey, fingerprint = newFp)
+        }
+    }
+
+    /**
+     * Marks the currently pinned peer key as out-of-band verified after comparing Safety Numbers.
+     */
+    fun markPeerKeyVerified(
+        myUsername: String,
+        peerUsername: String,
+        expectedPublicKey: String
+    ): PeerKeyPinStatus {
+        val cleanKey = expectedPublicKey.trim()
+        if (!ChatE2EECrypto.isValidPublicKey(cleanKey)) {
+            return PeerKeyPinStatus.InvalidKey("Cannot verify invalid public key")
+        }
+        val meSlug = slug(myUsername)
+        val peerSlug = slug(peerUsername)
+        if (meSlug.isEmpty() || peerSlug.isEmpty()) {
+            return PeerKeyPinStatus.InvalidKey("Invalid participant username")
+        }
+        val pKey = pinKey(meSlug, peerSlug)
+        val pinned = store.getSecret(pKey).orEmpty().trim()
+        if (pinned != cleanKey) {
+            return PeerKeyPinStatus.InvalidKey("Pinned key does not match key being verified")
+        }
+        val fp = ChatE2EECrypto.publicKeyFingerprint(cleanKey)
+        val save = store.putSecret(verifiedKey(meSlug, peerSlug), fp)
+        if (save.isFailure) {
+            return PeerKeyPinStatus.StorageFailure(
+                save.exceptionOrNull()?.message ?: "Failed to persist verification state"
+            )
+        }
+        return PeerKeyPinStatus.Verified(publicKey = cleanKey, fingerprint = fp)
+    }
+
+    /**
+     * Returns the encryption enforcement mode for a conversation.
+     * Defaults to [ChatEncryptionMode.STRICT_E2EE] for all new conversations.
+     */
+    fun getConversationMode(myUsername: String, peerUsername: String): ChatEncryptionMode {
+        val meSlug = slug(myUsername)
+        val peerSlug = slug(peerUsername)
+        if (meSlug.isEmpty() || peerSlug.isEmpty()) return ChatEncryptionMode.STRICT_E2EE
+        val raw = store.getSecret(modeKey(meSlug, peerSlug)).orEmpty().trim()
+        return when (raw) {
+            "LEGACY_COMPAT" -> ChatEncryptionMode.LEGACY_COMPAT
+            else -> ChatEncryptionMode.STRICT_E2EE
+        }
+    }
+
+    /**
+     * Explicitly upgrades a conversation to [ChatEncryptionMode.STRICT_E2EE].
+     * Once upgraded, silent downgrade is prevented.
+     */
+    fun enforceStrictMode(myUsername: String, peerUsername: String): Result<Unit> {
+        val meSlug = slug(myUsername)
+        val peerSlug = slug(peerUsername)
+        if (meSlug.isEmpty() || peerSlug.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Invalid participant username"))
+        }
+        return store.putSecret(modeKey(meSlug, peerSlug), "STRICT_E2EE")
+    }
+
+    /**
+     * Explicitly enables isolated [ChatEncryptionMode.LEGACY_COMPAT] for reading historical
+     * pre-E2EE messages ONLY if the conversation has not already been locked to STRICT_E2EE.
+     */
+    fun enableLegacyCompatForHistoricalConversation(
+        myUsername: String,
+        peerUsername: String,
+        allowOverrideStrict: Boolean = false
+    ): Result<ChatEncryptionMode> {
+        val meSlug = slug(myUsername)
+        val peerSlug = slug(peerUsername)
+        if (meSlug.isEmpty() || peerSlug.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Invalid participant username"))
+        }
+        val current = store.getSecret(modeKey(meSlug, peerSlug)).orEmpty().trim()
+        if (current == "STRICT_E2EE" && !allowOverrideStrict) {
+            return Result.failure(SecurityException("Cannot downgrade a strict E2EE conversation to legacy mode"))
+        }
+        val save = store.putSecret(modeKey(meSlug, peerSlug), "LEGACY_COMPAT")
+        return if (save.isSuccess) Result.success(ChatEncryptionMode.LEGACY_COMPAT)
+        else Result.failure(save.exceptionOrNull() ?: IllegalStateException("Failed to save mode"))
+    }
+
+    private fun ensureStrictModeRecorded(meSlug: String, peerSlug: String) {
+        val mKey = modeKey(meSlug, peerSlug)
+        val current = store.getSecret(mKey).orEmpty().trim()
+        if (current.isBlank()) {
+            store.putSecret(mKey, "STRICT_E2EE")
+        }
+    }
+}

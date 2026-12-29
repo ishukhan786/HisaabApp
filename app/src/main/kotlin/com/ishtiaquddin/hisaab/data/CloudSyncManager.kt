@@ -43,17 +43,6 @@ data class ChatThreadSummary(
     val lastMessageAtMs: Long = 0L
 )
 
-sealed class PeerKeyPinStatus {
-    data class Trusted(val fingerprint: String) : PeerKeyPinStatus()
-    data class KeyChanged(
-        val peerUsername: String,
-        val oldFingerprint: String,
-        val newFingerprint: String,
-        val newPublicKey: String
-    ) : PeerKeyPinStatus()
-    object Missing : PeerKeyPinStatus()
-}
-
 data class ChatMessageItem(
     val id: String,
     val fromUsername: String,
@@ -62,7 +51,9 @@ data class ChatMessageItem(
     val fromMe: Boolean,
     val isRead: Boolean,
     val createdAtMs: Long,
-    val isDelivered: Boolean = isRead
+    val isDelivered: Boolean = isRead,
+    val isLegacyPlaintext: Boolean = false,
+    val decryptionFailed: Boolean = false
 )
 
 data class ChatMessagesResponse(
@@ -617,55 +608,43 @@ class CloudSyncManager(context: Context) {
         return if (ok1 && ok2) pub to priv else null
     }
 
+    private val chatKeyTrust: ChatKeyTrustManager by lazy {
+        ChatKeyTrustManager(KeystorePinSecretStore(authPrefs))
+    }
+
     /**
-     * Trust-On-First-Use (TOFU) peer public key pinning stored encrypted in [SecureCredentialStore].
-     * Never silently replaces an already-pinned peer key when the server returns a different key.
+     * Centralized Trust-On-First-Use (TOFU) peer public key pinning backed by [SecureCredentialStore].
+     * Never silently replaces an already-pinned or corrupted peer key, and never returns trusted if storage fails.
      */
     fun verifyOrPinPeerPublicKey(
         myUsername: String,
         peerUsername: String,
         serverPeerPublicKey: String
-    ): PeerKeyPinStatus {
-        val cleanKey = serverPeerPublicKey.trim()
-        if (cleanKey.isBlank() || !ChatE2EECrypto.isValidPublicKey(cleanKey)) {
-            return PeerKeyPinStatus.Missing
-        }
-        val meSlug = myUsername.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
-        val peerSlug = peerUsername.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
-        if (meSlug.isEmpty() || peerSlug.isEmpty()) return PeerKeyPinStatus.Missing
-        val pinPrefKey = "chat_pin_${meSlug}_$peerSlug"
-        val pinned = SecureCredentialStore.getSecret(authPrefs, pinPrefKey).trim()
-        val newFp = ChatE2EECrypto.publicKeyFingerprint(cleanKey)
-        if (pinned.isBlank()) {
-            SecureCredentialStore.putSecret(authPrefs, pinPrefKey, cleanKey)
-            return PeerKeyPinStatus.Trusted(newFp)
-        }
-        if (pinned == cleanKey) {
-            return PeerKeyPinStatus.Trusted(newFp)
-        }
-        val oldFp = ChatE2EECrypto.publicKeyFingerprint(pinned)
-        return PeerKeyPinStatus.KeyChanged(
-            peerUsername = peerUsername,
-            oldFingerprint = oldFp,
-            newFingerprint = newFp,
-            newPublicKey = cleanKey
-        )
-    }
+    ): PeerKeyPinStatus = chatKeyTrust.verifyOrPinPeerPublicKey(myUsername, peerUsername, serverPeerPublicKey)
 
-    /** Explicitly trusts a rotated/changed peer public key after user verification. */
+    /** Explicitly trusts a rotated/changed (or corrupted) peer public key after user confirmation. */
     fun acceptChangedPeerPublicKey(
         myUsername: String,
         peerUsername: String,
-        newPublicKey: String
-    ): Boolean {
-        val cleanKey = newPublicKey.trim()
-        if (!ChatE2EECrypto.isValidPublicKey(cleanKey)) return false
-        val meSlug = myUsername.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
-        val peerSlug = peerUsername.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
-        if (meSlug.isEmpty() || peerSlug.isEmpty()) return false
-        val pinPrefKey = "chat_pin_${meSlug}_$peerSlug"
-        return SecureCredentialStore.putSecret(authPrefs, pinPrefKey, cleanKey).isSuccess
-    }
+        newPublicKey: String,
+        markVerified: Boolean = false
+    ): PeerKeyPinStatus = chatKeyTrust.acceptChangedPeerPublicKey(myUsername, peerUsername, newPublicKey, markVerified)
+
+    /** Marks the currently pinned peer key as explicitly verified after comparing Safety Numbers. */
+    fun markPeerKeyVerified(
+        myUsername: String,
+        peerUsername: String,
+        expectedPublicKey: String
+    ): PeerKeyPinStatus = chatKeyTrust.markPeerKeyVerified(myUsername, peerUsername, expectedPublicKey)
+
+    fun getConversationEncryptionMode(myUsername: String, peerUsername: String): ChatEncryptionMode =
+        chatKeyTrust.getConversationMode(myUsername, peerUsername)
+
+    fun enforceStrictConversationMode(myUsername: String, peerUsername: String): Result<Unit> =
+        chatKeyTrust.enforceStrictMode(myUsername, peerUsername)
+
+    fun enableLegacyCompatMode(myUsername: String, peerUsername: String): Result<ChatEncryptionMode> =
+        chatKeyTrust.enableLegacyCompatForHistoricalConversation(myUsername, peerUsername)
 
     suspend fun registerFcmToken(fcmToken: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
