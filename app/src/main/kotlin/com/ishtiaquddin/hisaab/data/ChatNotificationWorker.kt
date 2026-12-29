@@ -60,7 +60,9 @@ class ChatNotificationWorker(
             return Result.success()
         }
 
-        val (title, body) = formatNotificationContent(unread)
+        val (title, body) = formatNotificationContent(unread) { peer ->
+            cloudSync.getConversationEncryptionMode(cloudSync.loggedInUsername, peer)
+        }
         showNotification(applicationContext, title, body)
         saveFingerprint(applicationContext, fingerprint)
         return Result.success()
@@ -122,18 +124,26 @@ class ChatNotificationWorker(
                 .joinToString("|") { "${it.username.lowercase()}:${it.unreadCount}:${it.lastMessageAtMs}" }
         }
 
-        fun formatNotificationContent(unreadThreads: List<ChatThreadSummary>): Pair<String, String> {
+        fun formatNotificationContent(
+            unreadThreads: List<ChatThreadSummary>,
+            encryptionModeProvider: (peerUsername: String) -> ChatEncryptionMode = { ChatEncryptionMode.STRICT_E2EE }
+        ): Pair<String, String> {
             val unread = unreadThreads.filter { it.unreadCount > 0 }
             val totalUnread = unread.sumOf { it.unreadCount }
             if (unread.size == 1) {
                 val single = unread.first()
                 val title = single.username
                 val rawPreview = single.lastMessage.trim()
+                val mode = encryptionModeProvider(single.username)
+                val isEncryptedOrVersioned = ChatE2EECrypto.isEncryptedPayload(rawPreview) ||
+                    ChatE2EECrypto.hasAnyVersionedEncryptionPrefix(rawPreview)
                 val body = when {
                     single.unreadCount > 1 -> "${single.unreadCount} new encrypted messages"
                     rawPreview.startsWith("MEDIA1:image:") -> "Sent a photo"
                     rawPreview.startsWith("MEDIA1:voice:") -> "Sent a voice message"
-                    rawPreview.isNotBlank() && !rawPreview.startsWith("E2EE1:") -> rawPreview.take(120)
+                    mode == ChatEncryptionMode.LEGACY_COMPAT &&
+                        rawPreview.isNotBlank() &&
+                        !isEncryptedOrVersioned -> rawPreview.take(120)
                     else -> "New encrypted message"
                 }
                 return title to body

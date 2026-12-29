@@ -40,8 +40,11 @@ class HisaabFirebaseMessagingService : FirebaseMessagingService() {
             ?: fromUsername.ifBlank { "Hisaab Chat" }
         val rawBody = message.data["body"]?.takeIf { it.isNotBlank() }
             ?: message.notification?.body
-        val notifBody = rawBody?.takeIf { it.isNotBlank() && !it.startsWith("E2EE1:") }
-            ?: "New encrypted message"
+        val notifBody = rawBody?.takeIf {
+            it.isNotBlank() &&
+                !ChatE2EECrypto.isEncryptedPayload(it) &&
+                !ChatE2EECrypto.hasAnyVersionedEncryptionPrefix(it)
+        } ?: "New encrypted message"
         ChatNotificationWorker.showNotification(applicationContext, notifTitle, notifBody)
     }
 }

@@ -1,6 +1,29 @@
 package com.ishtiaquddin.hisaab.data
 
 import android.content.SharedPreferences
+import java.security.MessageDigest
+import java.util.Locale
+
+/**
+ * Collision-resistant deterministic account key encoder for local preference keys.
+ * Prevents distinct usernames (e.g. `ali.khan`, `alikhan`, `ali_khan`, `ali-khan`)
+ * from colliding while normalizing case and surrounding whitespace.
+ */
+object AccountKeyEncoder {
+    private val LEGACY_STRIP_REGEX = Regex("[^a-z0-9_-]")
+
+    fun encode(username: String): String {
+        val canonical = username.trim().lowercase(Locale.ROOT)
+        if (canonical.isEmpty()) return ""
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(12).joinToString("") { "%02x".format(it) }
+        return "u_$hex"
+    }
+
+    fun legacySlug(username: String): String =
+        username.trim().lowercase(Locale.ROOT).replace(LEGACY_STRIP_REGEX, "")
+}
 
 /**
  * Explicit encryption enforcement policy for a conversation.
@@ -105,12 +128,40 @@ class KeystorePinSecretStore(private val prefs: SharedPreferences) : PinSecretSt
  */
 class ChatKeyTrustManager(private val store: PinSecretStore) {
 
-    private fun slug(value: String): String =
-        value.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+    private fun encodeKey(value: String): String = AccountKeyEncoder.encode(value)
+    private fun legacySlug(value: String): String = AccountKeyEncoder.legacySlug(value)
 
-    private fun pinKey(meSlug: String, peerSlug: String): String = "chat_pin_${meSlug}_$peerSlug"
-    private fun verifiedKey(meSlug: String, peerSlug: String): String = "chat_verified_${meSlug}_$peerSlug"
-    private fun modeKey(meSlug: String, peerSlug: String): String = "chat_mode_${meSlug}_$peerSlug"
+    private fun pinKey(meKey: String, peerKey: String): String = "chat_pin_${meKey}_$peerKey"
+    private fun verifiedKey(meKey: String, peerKey: String): String = "chat_verified_${meKey}_$peerKey"
+    private fun modeKey(meKey: String, peerKey: String): String = "chat_mode_${meKey}_$peerKey"
+
+    /**
+     * Non-destructively migrates a legacy slug-based preference key into [newPrefKey]
+     * if [newPrefKey] is not yet populated and the legacy key has not been claimed by another account.
+     * Legacy keys are NEVER deleted during migration.
+     */
+    private fun migrateLegacyKeyIfNeeded(newPrefKey: String, legacyPrefKey: String, ownerKey: String) {
+        if (legacyPrefKey == newPrefKey) return
+        if (store.hasRawEntry(newPrefKey) || !store.hasRawEntry(legacyPrefKey)) return
+        val ownerPref = "chat_legacy_owner_$legacyPrefKey"
+        val currentOwner = store.getSecret(ownerPref).orEmpty().trim()
+        if (currentOwner.isNotEmpty() && currentOwner != ownerKey) return
+        val legacyValue = store.getSecret(legacyPrefKey) ?: return
+        if (legacyValue.isBlank()) return
+        if (store.putSecret(newPrefKey, legacyValue).isSuccess) {
+            store.putSecret(ownerPref, ownerKey)
+        }
+    }
+
+    private fun migrateAllForPairIfNeeded(myUsername: String, peerUsername: String, meKey: String, peerKey: String) {
+        val legMe = legacySlug(myUsername)
+        val legPeer = legacySlug(peerUsername)
+        if (legMe.isEmpty() || legPeer.isEmpty()) return
+        val ownerTag = "${meKey}_$peerKey"
+        migrateLegacyKeyIfNeeded(pinKey(meKey, peerKey), pinKey(legMe, legPeer), ownerTag)
+        migrateLegacyKeyIfNeeded(verifiedKey(meKey, peerKey), verifiedKey(legMe, legPeer), ownerTag)
+        migrateLegacyKeyIfNeeded(modeKey(meKey, peerKey), modeKey(legMe, legPeer), ownerTag)
+    }
 
     /**
      * Centralized peer public key verification & TOFU pinning.
@@ -132,11 +183,12 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
         if (!ChatE2EECrypto.isValidPublicKey(cleanKey)) {
             return PeerKeyPinStatus.InvalidKey("Invalid or unsupported ECDH P-256 public key")
         }
-        val meSlug = slug(myUsername)
-        val peerSlug = slug(peerUsername)
+        val meSlug = encodeKey(myUsername)
+        val peerSlug = encodeKey(peerUsername)
         if (meSlug.isEmpty() || peerSlug.isEmpty()) {
             return PeerKeyPinStatus.InvalidKey("Invalid participant username")
         }
+        migrateAllForPairIfNeeded(myUsername, peerUsername, meSlug, peerSlug)
 
         val pKey = pinKey(meSlug, peerSlug)
         val vKey = verifiedKey(meSlug, peerSlug)
@@ -212,11 +264,12 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
         if (!ChatE2EECrypto.isValidPublicKey(cleanKey)) {
             return PeerKeyPinStatus.InvalidKey("Invalid replacement public key")
         }
-        val meSlug = slug(myUsername)
-        val peerSlug = slug(peerUsername)
+        val meSlug = encodeKey(myUsername)
+        val peerSlug = encodeKey(peerUsername)
         if (meSlug.isEmpty() || peerSlug.isEmpty()) {
             return PeerKeyPinStatus.InvalidKey("Invalid participant username")
         }
+        migrateAllForPairIfNeeded(myUsername, peerUsername, meSlug, peerSlug)
         val newFp = ChatE2EECrypto.publicKeyFingerprint(cleanKey)
         val pKey = pinKey(meSlug, peerSlug)
         val vKey = verifiedKey(meSlug, peerSlug)
@@ -262,11 +315,12 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
         if (!ChatE2EECrypto.isValidPublicKey(cleanMyKey) || !ChatE2EECrypto.isValidPublicKey(cleanNewKey)) {
             return PeerKeyPinStatus.InvalidKey("Invalid P-256 public key")
         }
-        val meSlug = slug(myUsername)
-        val peerSlug = slug(peerUsername)
+        val meSlug = encodeKey(myUsername)
+        val peerSlug = encodeKey(peerUsername)
         if (meSlug.isEmpty() || peerSlug.isEmpty()) {
             return PeerKeyPinStatus.InvalidKey("Invalid participant username")
         }
+        migrateAllForPairIfNeeded(myUsername, peerUsername, meSlug, peerSlug)
         val expectedSn = ChatE2EECrypto.safetyNumber(cleanMyKey, cleanNewKey, myUsername, peerUsername)
         if (!ChatE2EECrypto.matchesSafetyNumber(expectedSn, candidateSafetyNumber)) {
             return PeerKeyPinStatus.VerificationFailed("Safety Number is blank, malformed, or does not match")
@@ -308,11 +362,12 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
         if (!ChatE2EECrypto.isValidPublicKey(cleanMyKey) || !ChatE2EECrypto.isValidPublicKey(cleanExpectedKey)) {
             return PeerKeyPinStatus.InvalidKey("Cannot verify invalid public key")
         }
-        val meSlug = slug(myUsername)
-        val peerSlug = slug(peerUsername)
+        val meSlug = encodeKey(myUsername)
+        val peerSlug = encodeKey(peerUsername)
         if (meSlug.isEmpty() || peerSlug.isEmpty()) {
             return PeerKeyPinStatus.InvalidKey("Invalid participant username")
         }
+        migrateAllForPairIfNeeded(myUsername, peerUsername, meSlug, peerSlug)
         val pKey = pinKey(meSlug, peerSlug)
         val stored = store.getSecret(pKey)
         if (stored == null || stored.trim() != cleanExpectedKey) {
@@ -337,9 +392,10 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
      * Defaults to [ChatEncryptionMode.STRICT_E2EE] for all new conversations.
      */
     fun getConversationMode(myUsername: String, peerUsername: String): ChatEncryptionMode {
-        val meSlug = slug(myUsername)
-        val peerSlug = slug(peerUsername)
+        val meSlug = encodeKey(myUsername)
+        val peerSlug = encodeKey(peerUsername)
         if (meSlug.isEmpty() || peerSlug.isEmpty()) return ChatEncryptionMode.STRICT_E2EE
+        migrateAllForPairIfNeeded(myUsername, peerUsername, meSlug, peerSlug)
         val raw = store.getSecret(modeKey(meSlug, peerSlug)).orEmpty().trim()
         return when (raw) {
             "LEGACY_COMPAT" -> ChatEncryptionMode.LEGACY_COMPAT
@@ -352,8 +408,8 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
      * Once upgraded, silent downgrade is prevented.
      */
     fun enforceStrictMode(myUsername: String, peerUsername: String): Result<Unit> {
-        val meSlug = slug(myUsername)
-        val peerSlug = slug(peerUsername)
+        val meSlug = encodeKey(myUsername)
+        val peerSlug = encodeKey(peerUsername)
         if (meSlug.isEmpty() || peerSlug.isEmpty()) {
             return Result.failure(IllegalArgumentException("Invalid participant username"))
         }
@@ -369,11 +425,12 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
         peerUsername: String,
         allowOverrideStrict: Boolean = false
     ): Result<ChatEncryptionMode> {
-        val meSlug = slug(myUsername)
-        val peerSlug = slug(peerUsername)
+        val meSlug = encodeKey(myUsername)
+        val peerSlug = encodeKey(peerUsername)
         if (meSlug.isEmpty() || peerSlug.isEmpty()) {
             return Result.failure(IllegalArgumentException("Invalid participant username"))
         }
+        migrateAllForPairIfNeeded(myUsername, peerUsername, meSlug, peerSlug)
         val current = store.getSecret(modeKey(meSlug, peerSlug)).orEmpty().trim()
         if (current == "STRICT_E2EE" && !allowOverrideStrict) {
             return Result.failure(SecurityException("Cannot downgrade a strict E2EE conversation to legacy mode"))
