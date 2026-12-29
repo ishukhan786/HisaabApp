@@ -714,6 +714,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 is PeerKeyPinStatus.InvalidKey,
                 is PeerKeyPinStatus.StorageFailure,
+                is PeerKeyPinStatus.VerificationFailed,
                 PeerKeyPinStatus.Missing -> {
                     _chatPeerPublicKey.value = ""
                     _chatPeerKeyWarning.value = null
@@ -823,6 +824,14 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             )
+            is PeerKeyPinStatus.VerificationFailed -> Result.failure(
+                SecurityException(
+                    msg(
+                        "سیکیورٹی کی کی تصدیق ناکام ہو گئی",
+                        "Peer key verification failed"
+                    )
+                )
+            )
             PeerKeyPinStatus.Missing -> Result.failure(
                 IllegalStateException(
                     msg(
@@ -835,80 +844,151 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Explicitly accepts a changed or corrupted peer key after user confirmation.
-     * [comparedSafetyNumber] distinguishes out-of-band verified acceptance from unverified TOFU acceptance.
+     * Explicitly accepts a changed or corrupted peer public key WITHOUT Safety Number comparison.
+     * Always persists as [PeerKeyPinStatus.FirstTimeTrusted] (never [PeerKeyPinStatus.Verified]).
      */
-    fun trustChangedPeerKey(comparedSafetyNumber: Boolean = false) {
+    fun acceptChangedPeerKeyUnverified(): Boolean {
         val me = _loggedInUsername.value
+        val activePeer = _activeChatPeer.value ?: return false
         val (peer, newKey) = when (val st = _chatPeerTrustStatus.value) {
             is PeerKeyPinStatus.KeyChanged -> st.peerUsername to st.newPublicKey
             is PeerKeyPinStatus.CorruptedPin -> st.peerUsername to st.newPublicKey
             else -> {
-                val warning = _chatPeerKeyWarning.value ?: return
+                val warning = _chatPeerKeyWarning.value ?: return false
                 warning.peerUsername to warning.newPublicKey
             }
         }
-        val result = cloudSync.acceptChangedPeerPublicKey(
+        if (!peer.equals(activePeer, ignoreCase = true)) return false
+        val result = cloudSync.acceptChangedPeerPublicKeyUnverified(
             myUsername = me,
             peerUsername = peer,
-            newPublicKey = newKey,
-            markVerified = comparedSafetyNumber
+            newPublicKey = newKey
         )
-        _chatPeerTrustStatus.value = result
-        when (result) {
-            is PeerKeyPinStatus.Verified -> {
-                _chatPeerPublicKey.value = result.publicKey
-                _chatPeerKeyWarning.value = null
-                updateSafetyNumberState(me, peer, result.publicKey)
-                showMessage(msg("✓ سیفٹی نمبر تصدیق شدہ — نئی کی محفوظ ہو گئی", "✓ Safety Number verified — new key trusted"))
-                refreshActiveChat()
-            }
+        return when (result) {
             is PeerKeyPinStatus.FirstTimeTrusted -> {
+                _chatPeerTrustStatus.value = result
                 _chatPeerPublicKey.value = result.publicKey
                 _chatPeerKeyWarning.value = null
                 updateSafetyNumberState(me, peer, result.publicKey)
-                showMessage(msg("✓ نئی کی قبول کر لی گئی (سیفٹی نمبر ابھی غیر تصدیق شدہ ہے)", "✓ New key accepted (Safety Number not yet verified)"))
+                showMessage(msg("✓ نئی کی اس ڈیوائس پر قبول ہو گئی (ابھی غیر تصدیق شدہ ہے)", "✓ New key accepted on this device (Not yet verified)"))
                 refreshActiveChat()
+                true
             }
             is PeerKeyPinStatus.StorageFailure -> {
+                _chatPeerTrustStatus.value = result
                 showMessage(msg("سیکیورٹی کی محفوظ نہیں ہو سکی — دوبارہ کوشش کریں", "Failed to save key pin: ${result.reason}"))
+                false
             }
             else -> {
                 showMessage(msg("نئی کی قبول نہیں کی جا سکی", "Could not accept replacement key"))
+                false
             }
         }
     }
 
     /**
-     * Marks the currently pinned peer key as out-of-band verified.
-     * If [pastedCandidate] is non-blank, performs a constant-time comparison against the local Safety Number first.
+     * Verifies a changed or corrupted peer key by independently recalculating the Safety Number
+     * from the local public key and pending replacement key and comparing [candidateSafetyNumber]
+     * in constant time. Fails closed on blank, invalid, or mismatched input without altering pins.
      */
-    fun verifyCurrentPeerSafetyNumber(pastedCandidate: String? = null): Boolean {
+    fun verifyAndAcceptChangedPeerKey(candidateSafetyNumber: String): Boolean {
+        val me = _loggedInUsername.value
+        val activePeer = _activeChatPeer.value ?: return false
+        val myKeys = cloudSync.getOrCreateChatE2EEKeyPair(me)
+        if (myKeys == null) {
+            showMessage(msg("مقامی انکرپشن کی دستیاب نہیں ہے", "Local encryption key unavailable"))
+            return false
+        }
+        val (peer, newKey) = when (val st = _chatPeerTrustStatus.value) {
+            is PeerKeyPinStatus.KeyChanged -> st.peerUsername to st.newPublicKey
+            is PeerKeyPinStatus.CorruptedPin -> st.peerUsername to st.newPublicKey
+            else -> {
+                val warning = _chatPeerKeyWarning.value ?: return false
+                warning.peerUsername to warning.newPublicKey
+            }
+        }
+        if (!peer.equals(activePeer, ignoreCase = true)) return false
+        val result = cloudSync.verifyAndAcceptChangedPeerPublicKey(
+            myUsername = me,
+            peerUsername = peer,
+            myPublicKey = myKeys.first,
+            newPublicKey = newKey,
+            candidateSafetyNumber = candidateSafetyNumber
+        )
+        return when (result) {
+            is PeerKeyPinStatus.Verified -> {
+                _chatPeerTrustStatus.value = result
+                _chatPeerPublicKey.value = result.publicKey
+                _chatPeerKeyWarning.value = null
+                updateSafetyNumberState(me, peer, result.publicKey)
+                showMessage(msg("✓ سیفٹی نمبر تصدیق شدہ — نئی کی محفوظ ہو گئی", "✓ Safety Number verified — new key trusted"))
+                refreshActiveChat()
+                true
+            }
+            is PeerKeyPinStatus.VerificationFailed -> {
+                showMessage(
+                    msg(
+                        "✗ سیفٹی نمبر میچ نہیں ہوا — نئی کی قبول نہیں کی گئی!",
+                        "✗ Safety Number does NOT match — replacement key was NOT accepted"
+                    )
+                )
+                false
+            }
+            is PeerKeyPinStatus.StorageFailure -> {
+                showMessage(msg("سیکیورٹی کی محفوظ نہیں ہو سکی — دوبارہ کوشش کریں", "Failed to save verified key: ${result.reason}"))
+                false
+            }
+            else -> {
+                showMessage(msg("تصدیق ناکام ہو گئی", "Verification failed"))
+                false
+            }
+        }
+    }
+
+    /**
+     * Marks the currently pinned peer key as Verified ONLY after independently recalculating the
+     * Safety Number and confirming [candidateSafetyNumber] matches in constant time.
+     * Blank, whitespace-only, malformed, or mismatched inputs are strictly rejected.
+     */
+    fun verifyCurrentPeerSafetyNumber(candidateSafetyNumber: String): Boolean {
         val peer = _activeChatPeer.value ?: return false
         val me = _loggedInUsername.value
         val activePub = _chatPeerPublicKey.value
-        val expectedSn = _chatSafetyNumber.value
-        if (activePub.isBlank() || expectedSn.isBlank()) {
+        val myKeys = cloudSync.getOrCreateChatE2EEKeyPair(me)
+        if (activePub.isBlank() || myKeys == null) {
             showMessage(msg("سیفٹی نمبر دستیاب نہیں ہے", "Safety Number unavailable"))
             return false
         }
-        if (!pastedCandidate.isNullOrBlank() && !ChatE2EECrypto.matchesSafetyNumber(expectedSn, pastedCandidate)) {
-            showMessage(
-                msg(
-                    "✗ سیفٹی نمبر میچ نہیں ہوا — ممکنہ سیکیورٹی خطرہ!",
-                    "✗ Safety Number does NOT match — do not mark as verified"
+        val status = cloudSync.verifyPinnedPeerKey(
+            myUsername = me,
+            peerUsername = peer,
+            myPublicKey = myKeys.first,
+            expectedPublicKey = activePub,
+            candidateSafetyNumber = candidateSafetyNumber
+        )
+        return when (status) {
+            is PeerKeyPinStatus.Verified -> {
+                _chatPeerTrustStatus.value = status
+                showMessage(msg("✓ شناخت کی تصدیق ہو گئی (Verified)", "✓ Identity verified"))
+                true
+            }
+            is PeerKeyPinStatus.VerificationFailed -> {
+                showMessage(
+                    msg(
+                        "✗ سیفٹی نمبر درست نہیں یا میچ نہیں ہوا — تصدیق ناکام!",
+                        "✗ Safety Number is invalid or does NOT match — NOT verified"
+                    )
                 )
-            )
-            return false
-        }
-        val status = cloudSync.markPeerKeyVerified(me, peer, activePub)
-        _chatPeerTrustStatus.value = status
-        return if (status is PeerKeyPinStatus.Verified) {
-            showMessage(msg("✓ شناخت کی تصدیق ہو گئی (Verified)", "✓ Identity marked as Verified"))
-            true
-        } else {
-            showMessage(msg("تصدیق محفوظ نہیں ہو سکی", "Could not save verification status"))
-            false
+                false
+            }
+            is PeerKeyPinStatus.StorageFailure -> {
+                showMessage(msg("تصدیق محفوظ نہیں ہو سکی", "Could not persist verification: ${status.reason}"))
+                false
+            }
+            else -> {
+                showMessage(msg("تصدیق ناکام ہو گئی", "Verification failed"))
+                false
+            }
         }
     }
 

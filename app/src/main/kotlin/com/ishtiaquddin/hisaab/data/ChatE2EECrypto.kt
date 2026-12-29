@@ -1,10 +1,16 @@
 package com.ishtiaquddin.hisaab.data
 
+import java.math.BigInteger
+import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECFieldFp
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
@@ -39,22 +45,58 @@ object ChatE2EECrypto {
     private const val GCM_TAG_LEN_BYTES = 16
     private const val GCM_TAG_BITS = 128
     const val MAX_MEDIA_BYTES = 2 * 1024 * 1024 // 2 MiB hard upper bound for encrypted chat media
+    const val SAFETY_NUMBER_DIGITS = 60
     private val secureRandom = SecureRandom()
+    private val p256ParameterSpec: ECParameterSpec by lazy {
+        AlgorithmParameters.getInstance("EC")
+            .apply { init(ECGenParameterSpec("secp256r1")) }
+            .getParameterSpec(ECParameterSpec::class.java)
+    }
 
     fun isEncryptedPayload(text: String): Boolean = text.startsWith(PREFIX)
 
     fun hasAnyVersionedEncryptionPrefix(text: String): Boolean = VERSIONED_PREFIX_REGEX.matches(text)
 
+    /**
+     * Validates that [pubBase64] is a well-formed X.509 EC public key using the exact
+     * NIST P-256 (`secp256r1`) curve parameters and that its affine point lies on the curve.
+     * Rejects other 256-bit curves (e.g. secp256k1, brainpoolP256r1), larger/smaller curves,
+     * point-at-infinity, invalid points, and malformed encodings.
+     */
     fun isValidPublicKey(pubBase64: String): Boolean {
         if (pubBase64.isBlank()) return false
         return runCatching {
             val decoded = Base64.getDecoder().decode(pubBase64.trim())
             val pub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decoded))
-            val ecPub = pub as? java.security.interfaces.ECPublicKey ?: return@runCatching false
-            // Enforce NIST P-256 (secp256r1): 256-bit prime field & non-identity affine point
-            val fieldBits = ecPub.params?.curve?.field?.fieldSize ?: return@runCatching false
+            val ecPub = pub as? ECPublicKey ?: return@runCatching false
+            val params = ecPub.params ?: return@runCatching false
+            val expected = p256ParameterSpec
+
+            // Exact NIST P-256 (secp256r1) curve parameter equality
+            if (params.curve != expected.curve ||
+                params.generator != expected.generator ||
+                params.order != expected.order ||
+                params.cofactor != expected.cofactor
+            ) {
+                return@runCatching false
+            }
+
+            // Point must be a valid non-infinity affine point lying on y^2 = x^3 + ax + b (mod p)
             val point = ecPub.w ?: return@runCatching false
-            fieldBits == 256 && point.affineX != null && point.affineY != null
+            if (point == ECPoint.POINT_INFINITY) return@runCatching false
+            val x = point.affineX ?: return@runCatching false
+            val y = point.affineY ?: return@runCatching false
+            val field = expected.curve.field as? ECFieldFp ?: return@runCatching false
+            val p = field.p
+            if (x < BigInteger.ZERO || x >= p || y < BigInteger.ZERO || y >= p) {
+                return@runCatching false
+            }
+            val lhs = y.multiply(y).mod(p)
+            val rhs = x.modPow(BigInteger.valueOf(3), p)
+                .add(expected.curve.a.multiply(x))
+                .add(expected.curve.b)
+                .mod(p)
+            lhs == rhs
         }.getOrDefault(false)
     }
 
@@ -71,24 +113,49 @@ object ChatE2EECrypto {
         val sn = safetyNumber(myPubBase64, peerPubBase64, userA, userB)
         if (sn.isBlank()) return ""
         val pair = listOf(userA.trim().lowercase(), userB.trim().lowercase()).sorted()
-        val compactDigits = sn.filter { it.isDigit() }
+        val compactDigits = sn.filter { it in '0'..'9' }
         return "HISAAB-E2EE-SN1:${pair[0]}:${pair[1]}:$compactDigits"
     }
 
     /**
+     * Strictly normalizes a Safety Number candidate (either 60 ASCII digits with optional whitespace,
+     * or a `HISAAB-E2EE-SN1:<user1>:<user2>:<60digits>` share payload).
+     * Returns null for blank, whitespace-only, non-digit, malformed, or wrong-length inputs.
+     */
+    fun normalizeSafetyNumberCandidate(candidateInput: String): String? {
+        val trimmed = candidateInput.trim()
+        if (trimmed.isEmpty()) return null
+        val digitPortion = if (trimmed.startsWith("HISAAB-E2EE-SN1:")) {
+            val parts = trimmed.split(':')
+            if (parts.size != 4 || parts[1].isBlank() || parts[2].isBlank() || parts[3].isBlank()) {
+                return null
+            }
+            parts[3]
+        } else {
+            trimmed
+        }
+        val sb = StringBuilder(SAFETY_NUMBER_DIGITS)
+        for (ch in digitPortion) {
+            when {
+                ch in '0'..'9' -> sb.append(ch)
+                ch.isWhitespace() -> Unit
+                else -> return null // Strictly reject any letters, punctuation, or non-ASCII digits
+            }
+        }
+        return if (sb.length == SAFETY_NUMBER_DIGITS) sb.toString() else null
+    }
+
+    fun isSyntacticallyValidSafetyNumberInput(candidateInput: String): Boolean =
+        normalizeSafetyNumberCandidate(candidateInput) != null
+
+    /**
      * Compares a user-entered or pasted/scanned Safety Number (or share payload) against
-     * the locally computed Safety Number using constant-time byte comparison.
+     * the locally computed Safety Number using constant-time [MessageDigest.isEqual].
+     * Rejects blank, whitespace-only, non-digit, malformed, and wrong-length inputs.
      */
     fun matchesSafetyNumber(expectedSafetyNumber: String, candidateInput: String): Boolean {
-        val expectedDigits = expectedSafetyNumber.filter { it.isDigit() }
-        if (expectedDigits.length != 60) return false
-        val rawCandidate = candidateInput.trim()
-        val candidateDigits = if (rawCandidate.startsWith("HISAAB-E2EE-SN1:")) {
-            rawCandidate.substringAfterLast(':').filter { it.isDigit() }
-        } else {
-            rawCandidate.filter { it.isDigit() }
-        }
-        if (candidateDigits.length != 60) return false
+        val expectedDigits = normalizeSafetyNumberCandidate(expectedSafetyNumber) ?: return false
+        val candidateDigits = normalizeSafetyNumberCandidate(candidateInput) ?: return false
         return MessageDigest.isEqual(
             expectedDigits.toByteArray(Charsets.UTF_8),
             candidateDigits.toByteArray(Charsets.UTF_8)
