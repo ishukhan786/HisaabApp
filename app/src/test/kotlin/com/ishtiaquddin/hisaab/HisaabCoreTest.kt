@@ -2430,4 +2430,36 @@ class HisaabCoreTest {
             GoogleDriveBackupManager.validateDownloadedBackupJson("")
         }.isFailure)
     }
+
+    @Test
+    fun whatsappReplyAndReactionE2eeRoundTrip() {
+        val alice = ChatE2EECrypto.generateKeyPair()
+        val bob = ChatE2EECrypto.generateKeyPair()
+
+        // 1. Reply payload round-trip inside E2EE1
+        val replyPlain = ChatE2EECrypto.encodeReplyPayload(
+            targetId = "msg-101",
+            sender = "yasir",
+            snippet = ChatE2EECrypto.formatQuoteSnippet("MEDIA1:image:pic99:0"),
+            body = "Ji bilkul theek hai"
+        )
+        val encReply = ChatE2EECrypto.encrypt(replyPlain, alice.second, bob.first, "alice", "bob")
+        val decReply = ChatE2EECrypto.decrypt(encReply, bob.second, alice.first, "bob", "alice").getOrThrow()
+        val parsedReply = ChatE2EECrypto.parseReplyPayload(decReply)
+        assertEquals("msg-101", parsedReply?.targetId)
+        assertEquals("yasir", parsedReply?.sender)
+        assertEquals("📷 Photo", parsedReply?.snippet)
+        assertEquals("Ji bilkul theek hai", parsedReply?.body)
+        assertEquals("Ji bilkul theek hai", ChatE2EECrypto.formatThreadPreview(decReply))
+
+        // 2. Reaction payload round-trip inside E2EE1
+        val reactPlain = ChatE2EECrypto.encodeReactionPayload("msg-101", "❤️", "alice")
+        val encReact = ChatE2EECrypto.encrypt(reactPlain, alice.second, bob.first, "alice", "bob")
+        val decReact = ChatE2EECrypto.decrypt(encReact, bob.second, alice.first, "bob", "alice").getOrThrow()
+        val parsedReact = ChatE2EECrypto.parseReactionPayload(decReact)
+        assertEquals("msg-101", parsedReact?.targetId)
+        assertEquals("❤️", parsedReact?.emoji)
+        assertEquals("alice", parsedReact?.sender)
+        assertEquals("Reacted ❤️", ChatE2EECrypto.formatThreadPreview(decReact))
+    }
 }

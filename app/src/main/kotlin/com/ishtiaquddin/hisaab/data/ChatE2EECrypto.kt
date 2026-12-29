@@ -1,5 +1,6 @@
 package com.ishtiaquddin.hisaab.data
 
+import org.json.JSONObject
 import java.math.BigInteger
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
@@ -389,5 +390,92 @@ object ChatE2EECrypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
         cipher.doFinal(ct)
+    }
+
+    private const val REPLY_PREFIX = "REPLY1:"
+    private const val REACT_PREFIX = "REACT1:"
+
+    data class QuotedChatReply(
+        val targetId: String,
+        val sender: String,
+        val snippet: String,
+        val body: String
+    )
+
+    data class ChatReactionEvent(
+        val targetId: String,
+        val emoji: String,
+        val sender: String
+    )
+
+    fun formatQuoteSnippet(decryptedText: String): String {
+        val clean = decryptedText.trim()
+        return when {
+            clean.startsWith("MEDIA1:image:") -> "📷 Photo"
+            clean.startsWith("MEDIA1:voice:") -> "🎤 Voice message"
+            clean.startsWith(REPLY_PREFIX) -> parseReplyPayload(clean)?.body.orEmpty().take(120)
+            else -> clean.replace('\n', ' ').take(120)
+        }.ifBlank { "Message" }
+    }
+
+    fun encodeReplyPayload(
+        targetId: String,
+        sender: String,
+        snippet: String,
+        body: String
+    ): String {
+        val obj = JSONObject().apply {
+            put("id", targetId)
+            put("sender", sender.take(64))
+            put("snippet", snippet.take(120))
+            put("body", body)
+        }
+        return "$REPLY_PREFIX$obj"
+    }
+
+    fun parseReplyPayload(decryptedText: String): QuotedChatReply? {
+        if (!decryptedText.startsWith(REPLY_PREFIX)) return null
+        return runCatching {
+            val obj = JSONObject(decryptedText.removePrefix(REPLY_PREFIX))
+            val body = obj.optString("body", "")
+            if (body.isBlank()) return@runCatching null
+            QuotedChatReply(
+                targetId = obj.optString("id", ""),
+                sender = obj.optString("sender", ""),
+                snippet = obj.optString("snippet", ""),
+                body = body
+            )
+        }.getOrNull()
+    }
+
+    fun encodeReactionPayload(targetId: String, emoji: String, sender: String): String {
+        val obj = JSONObject().apply {
+            put("targetId", targetId)
+            put("emoji", emoji.take(16))
+            put("sender", sender.take(64))
+        }
+        return "$REACT_PREFIX$obj"
+    }
+
+    fun parseReactionPayload(decryptedText: String): ChatReactionEvent? {
+        if (!decryptedText.startsWith(REACT_PREFIX)) return null
+        return runCatching {
+            val obj = JSONObject(decryptedText.removePrefix(REACT_PREFIX))
+            val targetId = obj.optString("targetId", "")
+            if (targetId.isBlank()) return@runCatching null
+            ChatReactionEvent(
+                targetId = targetId,
+                emoji = obj.optString("emoji", ""),
+                sender = obj.optString("sender", "")
+            )
+        }.getOrNull()
+    }
+
+    fun formatThreadPreview(decryptedText: String): String {
+        parseReplyPayload(decryptedText)?.let { return it.body }
+        parseReactionPayload(decryptedText)?.let { ev ->
+            return if (ev.emoji.isNotBlank()) "Reacted ${ev.emoji}" else "Reaction removed"
+        }
+        return decryptedText
     }
 }

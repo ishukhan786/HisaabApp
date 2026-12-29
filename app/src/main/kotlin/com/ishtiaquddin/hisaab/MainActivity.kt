@@ -30,9 +30,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -194,6 +196,8 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     }
 
     val isReadOnlyMode = needsReLogin && offlineReadOnlyMode
+    val activeChatPeer by viewModel.activeChatPeer.collectAsState()
+    val inActiveChat = filters.activeTab == MainTab.CHAT && activeChatPeer != null
     CompositionLocalProvider(
         LocalUsePakistaniCommas provides usePakistaniCommas,
         LocalIsReadOnly provides isReadOnlyMode
@@ -262,6 +266,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
             modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
+                if (!inActiveChat) {
                 Column {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
@@ -440,19 +445,24 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                         }
                     }
                 }
+                }
             },
             bottomBar = {
-                Hisaab3DBottomBar(
-                    activeTab = filters.activeTab,
-                    isAdmin = isAdmin,
-                    onSelectTab = { viewModel.selectTab(it) }
-                )
+                if (!inActiveChat) {
+                    Hisaab3DBottomBar(
+                        activeTab = filters.activeTab,
+                        isAdmin = isAdmin,
+                        onSelectTab = { viewModel.selectTab(it) }
+                    )
+                }
             }
         ) { innerPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding()
             ) {
                 Crossfade(
                     targetState = filters.activeTab,

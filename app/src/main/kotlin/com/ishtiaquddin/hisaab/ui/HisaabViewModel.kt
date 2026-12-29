@@ -588,6 +588,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     val chatSafetyNumberPayload: StateFlow<String> = _chatSafetyNumberPayload.asStateFlow()
     private val _chatEncryptionMode = MutableStateFlow(ChatEncryptionMode.STRICT_E2EE)
     val chatEncryptionMode: StateFlow<ChatEncryptionMode> = _chatEncryptionMode.asStateFlow()
+    private val _chatReactions = MutableStateFlow<Map<String, Map<String, String>>>(emptyMap())
+    val chatReactions: StateFlow<Map<String, Map<String, String>>> = _chatReactions.asStateFlow()
+    private val _replyingToMessage = MutableStateFlow<ChatMessageItem?>(null)
+    val replyingToMessage: StateFlow<ChatMessageItem?> = _replyingToMessage.asStateFlow()
 
     private val pusherSocket = PusherChatSocket(
         scope = viewModelScope,
@@ -1050,7 +1054,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 val status = applyVerifiedPeerPublicKey(t.username, t.chatPublicKey, updateActiveState = false)
                 val verifiedPub = status.verifiedPublicKeyOrNull.orEmpty()
                 val decrypted = decryptChatPayload(t.lastMessage, t.username, verifiedPub)
-                t.copy(lastMessage = decrypted.text)
+                t.copy(lastMessage = ChatE2EECrypto.formatThreadPreview(decrypted.text))
             }
         }
 
@@ -1058,15 +1062,33 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         messages: List<ChatMessageItem>,
         peerUsername: String,
         verifiedPeerPublicKey: String
-    ): List<ChatMessageItem> =
-        messages.map { m ->
+    ): List<ChatMessageItem> {
+        val reactionsMap = mutableMapOf<String, MutableMap<String, String>>()
+        val visible = mutableListOf<ChatMessageItem>()
+        for (m in messages) {
             val decrypted = decryptChatPayload(m.text, peerUsername, verifiedPeerPublicKey)
-            m.copy(
-                text = decrypted.text,
-                isLegacyPlaintext = decrypted.isLegacyPlaintext,
-                decryptionFailed = decrypted.decryptionFailed
-            )
+            val reactEv = if (!decrypted.decryptionFailed) {
+                ChatE2EECrypto.parseReactionPayload(decrypted.text)
+            } else null
+            if (reactEv != null) {
+                val who = reactEv.sender.ifBlank { if (m.fromMe) _loggedInUsername.value else peerUsername }
+                val perMsg = reactionsMap.getOrPut(reactEv.targetId) { mutableMapOf() }
+                if (reactEv.emoji.isBlank()) perMsg.remove(who) else perMsg[who] = reactEv.emoji
+            } else {
+                visible.add(
+                    m.copy(
+                        text = decrypted.text,
+                        isLegacyPlaintext = decrypted.isLegacyPlaintext,
+                        decryptionFailed = decrypted.decryptionFailed
+                    )
+                )
+            }
         }
+        if (peerUsername.equals(_activeChatPeer.value, ignoreCase = true)) {
+            _chatReactions.value = reactionsMap.mapValues { it.value.toMap() }.filterValues { it.isNotEmpty() }
+        }
+        return visible
+    }
 
     private suspend fun ensureAndUploadChatKey() {
         val me = _loggedInUsername.value
@@ -1092,6 +1114,21 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     .verifiedPublicKeyOrNull.orEmpty()
             }
             val decrypted = decryptChatPayload(rawMsg.text, fromUsername, peerPub)
+            val reactEv = if (!decrypted.decryptionFailed) ChatE2EECrypto.parseReactionPayload(decrypted.text) else null
+            if (reactEv != null) {
+                if (isActivePeer) {
+                    val who = reactEv.sender.ifBlank { fromUsername }
+                    _chatReactions.update { current ->
+                        val next = current.toMutableMap()
+                        val perMsg = next[reactEv.targetId]?.toMutableMap() ?: mutableMapOf()
+                        if (reactEv.emoji.isBlank()) perMsg.remove(who) else perMsg[who] = reactEv.emoji
+                        if (perMsg.isEmpty()) next.remove(reactEv.targetId) else next[reactEv.targetId] = perMsg
+                        next
+                    }
+                    cloudSync.fetchChatMessages(activePeer!!, markRead = true)
+                }
+                return@launch
+            }
             val decryptedMsg = rawMsg.copy(
                 text = decrypted.text,
                 fromMe = false,
@@ -1273,6 +1310,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         _chatPeerOnline.value = thread?.isOnline == true
         _chatPeerLastSeenMs.value = thread?.lastSeenMs ?: 0L
         _chatMessages.value = emptyList()
+        _chatReactions.value = emptyMap()
+        _replyingToMessage.value = null
         _chatPeerTyping.value = false
         refreshActiveChat()
     }
@@ -1287,6 +1326,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         _chatSafetyNumberPayload.value = ""
         _chatPeerLastSeenMs.value = 0L
         _chatPeerTyping.value = false
+        _chatReactions.value = emptyMap()
+        _replyingToMessage.value = null
         if (hadPeer) {
             lastTypingHeartbeatMs = 0L
             viewModelScope.launch { cloudSync.sendChatHeartbeat(typingTo = "") }
@@ -1358,6 +1399,54 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
     }
 
+    fun setReplyingTo(message: ChatMessageItem?) {
+        _replyingToMessage.value = message
+    }
+
+    fun clearReplyingTo() {
+        _replyingToMessage.value = null
+    }
+
+    fun reactToChatMessage(targetMsg: ChatMessageItem, emoji: String) {
+        val peer = _activeChatPeer.value ?: return
+        if (!cloudSync.isEnabled || targetMsg.id.isBlank()) return
+        val me = _loggedInUsername.value
+        val currentEmoji = _chatReactions.value[targetMsg.id]?.get(me).orEmpty()
+        val nextEmoji = if (currentEmoji == emoji) "" else emoji
+
+        // Optimistic update
+        _chatReactions.update { current ->
+            val next = current.toMutableMap()
+            val perMsg = next[targetMsg.id]?.toMutableMap() ?: mutableMapOf()
+            if (nextEmoji.isBlank()) perMsg.remove(me) else perMsg[me] = nextEmoji
+            if (perMsg.isEmpty()) next.remove(targetMsg.id) else next[targetMsg.id] = perMsg
+            next
+        }
+
+        launchSafely {
+            ensureAndUploadChatKey()
+            val myKeys = withContext(Dispatchers.IO) { cloudSync.getOrCreateChatE2EEKeyPair(me) }
+            val peerPub = resolveVerifiedPeerKeyForSending(peer).getOrElse { err ->
+                showMessage(err.message ?: msg("سیکیورٹی کی کی تصدیق ناکام", "Peer key verification failed"))
+                return@launchSafely
+            }
+            if (myKeys == null) return@launchSafely
+            val payloadPlain = ChatE2EECrypto.encodeReactionPayload(targetMsg.id, nextEmoji, me)
+            val encryptedPayload = withContext(Dispatchers.Default) {
+                ChatE2EECrypto.encrypt(
+                    plaintext = payloadPlain,
+                    myPrivBase64 = myKeys.second,
+                    peerPubBase64 = peerPub,
+                    userA = me,
+                    userB = peer
+                )
+            }
+            cloudSync.enforceStrictConversationMode(me, peer)
+            _chatEncryptionMode.value = ChatEncryptionMode.STRICT_E2EE
+            cloudSync.sendChatMessage(peer, encryptedPayload)
+        }
+    }
+
     fun sendChatMessage(rawText: String) {
         val peer = _activeChatPeer.value ?: return
         val clean = rawText.trim()
@@ -1366,6 +1455,20 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             showMessage(msg("چیٹ کے لیے انٹرنیٹ اور لاگ ان ضروری ہے", "Internet & sign-in required for chat"))
             return
         }
+        val replyTarget = _replyingToMessage.value
+        val plaintextToEncrypt = if (replyTarget != null) {
+            val senderLabel = if (replyTarget.fromMe) _loggedInUsername.value else peer
+            val snippet = ChatE2EECrypto.formatQuoteSnippet(replyTarget.text)
+            ChatE2EECrypto.encodeReplyPayload(
+                targetId = replyTarget.id,
+                sender = senderLabel,
+                snippet = snippet,
+                body = clean
+            )
+        } else {
+            clean
+        }
+        _replyingToMessage.value = null
         launchSafely {
             _chatSending.value = true
             try {
@@ -1383,7 +1486,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val encryptedPayload = withContext(Dispatchers.Default) {
                     ChatE2EECrypto.encrypt(
-                        plaintext = clean,
+                        plaintext = plaintextToEncrypt,
                         myPrivBase64 = myKeys.second,
                         peerPubBase64 = peerPub,
                         userA = me,
@@ -1396,7 +1499,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 cloudSync.sendChatMessage(peer, encryptedPayload).fold(
                     onSuccess = { sent ->
                         _chatMessages.update { list ->
-                            if (list.any { it.id == sent.id }) list else list + sent.copy(text = clean)
+                            if (list.any { it.id == sent.id }) list else list + sent.copy(text = plaintextToEncrypt)
                         }
                     },
                     onFailure = { err ->
