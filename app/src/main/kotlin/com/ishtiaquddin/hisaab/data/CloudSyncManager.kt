@@ -29,6 +29,39 @@ data class AdminUserSummary(
     val profilePhotoBase64: String = ""
 )
 
+data class ChatThreadSummary(
+    val username: String,
+    val isAdmin: Boolean,
+    val profilePhotoBase64: String = "",
+    val chatPublicKey: String = "",
+    val isOnline: Boolean = false,
+    val lastSeenMs: Long = 0L,
+    val isTyping: Boolean = false,
+    val unreadCount: Int = 0,
+    val lastMessage: String = "",
+    val lastMessageFromMe: Boolean = false,
+    val lastMessageAtMs: Long = 0L
+)
+
+data class ChatMessageItem(
+    val id: String,
+    val fromUsername: String,
+    val toUsername: String,
+    val text: String,
+    val fromMe: Boolean,
+    val isRead: Boolean,
+    val createdAtMs: Long
+)
+
+data class ChatMessagesResponse(
+    val peerUsername: String,
+    val peerPublicKey: String = "",
+    val isOnline: Boolean,
+    val lastSeenMs: Long,
+    val isTyping: Boolean,
+    val messages: List<ChatMessageItem>
+)
+
 /** Parsed server authentication session returned by /api/auth/login or /api/auth/register. */
 data class ParsedAuthSession(
     val username: String,
@@ -135,13 +168,62 @@ class CloudSyncManager(context: Context) {
         conn.setRequestProperty("Authorization", "Bearer $token")
     }
 
-    private fun handleHttpUnauthorized() {
+    private fun clearAuthSession() {
         SecureCredentialStore.removeSecret(authPrefs, "auth_token")
         authPrefs.edit()
             .putLong("auth_token_expires_at_ms", 0L)
             .putLong("auth_token_max_expires_at_ms", 0L)
             .apply()
         onTokenExpired?.invoke()
+    }
+
+    private fun handleHttpUnauthorized() {
+        val nowMs = System.currentTimeMillis()
+        if (!hasValidToken(nowMs)) {
+            clearAuthSession()
+            return
+        }
+        val capturedSessionGen = sessionId
+        val confirmedInvalid = runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val conn = (URL("$base/api/auth/refresh").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                applyAuthHeader(this)
+            }
+            conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            if (!shouldCommitRefresh(capturedSessionGen, sessionId, isLoggedIn)) return@runCatching false
+            if (code in 200..299) {
+                val refreshed = parseAuthSession(body, fallbackUsername = loggedInUsername, nowMs = nowMs)
+                if (!refreshed.isExpired(nowMs)) {
+                    persistSessionAtomically(
+                        storeToken = { SecureCredentialStore.putSecret(authPrefs, "auth_token", refreshed.token) },
+                        commitMetadata = {
+                            if (!shouldCommitRefresh(capturedSessionGen, sessionId, isLoggedIn)) return@persistSessionAtomically false
+                            authPrefs.edit()
+                                .putLong("auth_token_expires_at_ms", refreshed.expiresAtMs)
+                                .apply {
+                                    if (refreshed.maxExpiresAtMs > 0L) {
+                                        putLong("auth_token_max_expires_at_ms", refreshed.maxExpiresAtMs)
+                                    }
+                                }
+                                .commit()
+                        }
+                    )
+                }
+                false
+            } else {
+                code == 401
+            }
+        }.getOrDefault(false)
+        if (confirmedInvalid) {
+            clearAuthSession()
+        }
     }
 
     /**
@@ -168,7 +250,7 @@ class CloudSyncManager(context: Context) {
             val body = readResponseBody(conn)
             if (!shouldCommitRefresh(capturedSessionGen, sessionId, isLoggedIn)) return
             if (code == 401) {
-                handleHttpUnauthorized()
+                clearAuthSession()
                 return
             }
             if (code !in 200..299) return
@@ -504,6 +586,227 @@ class CloudSyncManager(context: Context) {
             }
         }
     }
+
+    // ==================== IN-APP TEXT CHAT, PRESENCE & TYPING ====================
+
+    fun getOrCreateChatE2EEKeyPair(username: String): Pair<String, String>? {
+        val key = username.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+        if (key.isEmpty()) return null
+        val pubPref = "chat_e2ee_pub_$key"
+        val privPref = "chat_e2ee_priv_$key"
+        val existingPub = SecureCredentialStore.getSecret(authPrefs, pubPref)
+        val existingPriv = SecureCredentialStore.getSecret(authPrefs, privPref)
+        if (existingPub.isNotBlank() && existingPriv.isNotBlank()) {
+            return existingPub to existingPriv
+        }
+        val (pub, priv) = ChatE2EECrypto.generateKeyPair()
+        val ok1 = SecureCredentialStore.putSecret(authPrefs, pubPref, pub).isSuccess
+        val ok2 = SecureCredentialStore.putSecret(authPrefs, privPref, priv).isSuccess
+        return if (ok1 && ok2) pub to priv else null
+    }
+
+    suspend fun registerFcmToken(fcmToken: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val conn = (URL("$base/api/chat/fcm-token").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                applyAuthHeader(this)
+            }
+            val payload = JSONObject().put("fcmToken", fcmToken.trim().take(512)).toString()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
+                error(msg.ifBlank { "HTTP $code" })
+            }
+        }
+    }
+
+    suspend fun uploadChatPublicKey(publicKey: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isEnabled || publicKey.isBlank()) return@withContext Result.failure(IllegalStateException("Not ready"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val conn = (URL("$base/api/chat/public-key").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 6000
+                readTimeout = 8000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                applyAuthHeader(this)
+            }
+            val payload = JSONObject().put("publicKey", publicKey).toString()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            if (code !in 200..299) error("HTTP $code")
+        }
+    }
+
+    suspend fun fetchPusherConfig(): Result<Triple<Boolean, String, String>> = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val conn = (URL("$base/api/chat/pusher-config").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 8000
+                applyAuthHeader(this)
+            }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            if (code !in 200..299) error("HTTP $code")
+            val obj = JSONObject(body)
+            Triple(
+                obj.optBoolean("enabled", false),
+                obj.optString("key", ""),
+                obj.optString("cluster", "")
+            )
+        }
+    }
+
+    suspend fun authenticatePusherChannel(socketId: String, channelName: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+            runCatching {
+                val base = normalizeBaseUrl(serverUrl)
+                val conn = (URL("$base/api/chat/pusher-auth").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 6000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    applyAuthHeader(this)
+                }
+                val payload = JSONObject().apply {
+                    put("socket_id", socketId)
+                    put("channel_name", channelName)
+                }.toString()
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val body = readResponseBody(conn)
+                if (code == 401) handleHttpUnauthorized()
+                if (code !in 200..299) error("HTTP $code")
+                JSONObject(body).getString("auth")
+            }
+        }
+
+    suspend fun sendChatHeartbeat(typingTo: String? = null): Result<Int> = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val conn = (URL("$base/api/chat/heartbeat").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 6000
+                readTimeout = 8000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                applyAuthHeader(this)
+            }
+            val payload = JSONObject().apply {
+                if (typingTo != null) put("typingTo", typingTo)
+            }.toString()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            if (code !in 200..299) error("HTTP $code")
+            JSONObject(body).optInt("unreadTotal", 0)
+        }
+    }
+
+    suspend fun fetchChatThreads(): Result<Pair<List<ChatThreadSummary>, Int>> = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val conn = (URL("$base/api/chat/threads").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 12000
+                applyAuthHeader(this)
+            }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
+                error(msg.ifBlank { "HTTP $code" })
+            }
+            parseChatThreadsJson(body)
+        }
+    }
+
+    suspend fun fetchChatMessages(withUsername: String, markRead: Boolean = true): Result<ChatMessagesResponse> =
+        withContext(Dispatchers.IO) {
+            if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+            runCatching {
+                val base = normalizeBaseUrl(serverUrl)
+                val encoded = URLEncoder.encode(withUsername, "UTF-8").replace("+", "%20")
+                val markParam = if (markRead) "1" else "0"
+                val conn = (URL("$base/api/chat/messages?with=$encoded&markRead=$markParam").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8000
+                    readTimeout = 12000
+                    applyAuthHeader(this)
+                }
+                val code = conn.responseCode
+                val body = readResponseBody(conn)
+                if (code == 401) handleHttpUnauthorized()
+                if (code !in 200..299) {
+                    val msg = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
+                    error(msg.ifBlank { "HTTP $code" })
+                }
+                parseChatMessagesJson(body)
+            }
+        }
+
+    suspend fun sendChatMessage(toUsername: String, text: String): Result<ChatMessageItem> =
+        withContext(Dispatchers.IO) {
+            if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+            val cleanText = text.trim()
+            if (cleanText.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Empty message"))
+            runCatching {
+                val base = normalizeBaseUrl(serverUrl)
+                val conn = (URL("$base/api/chat/send").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 12000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    applyAuthHeader(this)
+                }
+                val payload = JSONObject().apply {
+                    put("toUsername", toUsername)
+                    put("text", cleanText.take(2000))
+                }.toString()
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val body = readResponseBody(conn)
+                if (code == 401) handleHttpUnauthorized()
+                if (code !in 200..299) {
+                    val msg = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
+                    error(msg.ifBlank { "HTTP $code" })
+                }
+                val m = JSONObject(body).getJSONObject("message")
+                ChatMessageItem(
+                    id = m.optString("id"),
+                    fromUsername = m.optString("fromUsername"),
+                    toUsername = m.optString("toUsername"),
+                    text = m.optString("text"),
+                    fromMe = m.optBoolean("fromMe", true),
+                    isRead = m.optBoolean("isRead", false),
+                    createdAtMs = m.optLong("createdAtMs", System.currentTimeMillis())
+                )
+            }
+        }
 
     suspend fun registerWithCredentials(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanUser = username.trim()
@@ -1615,6 +1918,68 @@ class CloudSyncManager(context: Context) {
                 return Result.failure(IllegalStateException("Failed to save session metadata"))
             }
             return Result.success(Unit)
+        }
+
+        internal fun pusherChannelNameFor(username: String): String =
+            "private-user-${username.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_")}"
+
+        internal fun parseChatThreadsJson(rawJson: String): Pair<List<ChatThreadSummary>, Int> {
+            val root = JSONObject(rawJson)
+            val unreadTotal = root.optInt("unreadTotal", 0)
+            val arr = root.optJSONArray("threads") ?: return emptyList<ChatThreadSummary>() to unreadTotal
+            val threads = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        ChatThreadSummary(
+                            username = o.optString("username", ""),
+                            isAdmin = o.optBoolean("isAdmin", false),
+                            profilePhotoBase64 = o.optString("profilePhotoBase64", "").take(120_000),
+                            chatPublicKey = o.optString("chatPublicKey", ""),
+                            isOnline = o.optBoolean("isOnline", false),
+                            lastSeenMs = o.optLong("lastSeenMs", 0L),
+                            isTyping = o.optBoolean("isTyping", false),
+                            unreadCount = o.optInt("unreadCount", 0),
+                            lastMessage = o.optString("lastMessage", ""),
+                            lastMessageFromMe = o.optBoolean("lastMessageFromMe", false),
+                            lastMessageAtMs = o.optLong("lastMessageAtMs", 0L)
+                        )
+                    )
+                }
+            }
+            return threads to unreadTotal
+        }
+
+        internal fun parseChatMessagesJson(rawJson: String): ChatMessagesResponse {
+            val root = JSONObject(rawJson)
+            val peerObj = root.optJSONObject("peer")
+            val arr = root.optJSONArray("messages")
+            val msgs = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        add(
+                            ChatMessageItem(
+                                id = o.optString("id"),
+                                fromUsername = o.optString("fromUsername"),
+                                toUsername = o.optString("toUsername"),
+                                text = o.optString("text"),
+                                fromMe = o.optBoolean("fromMe", false),
+                                isRead = o.optBoolean("isRead", false),
+                                createdAtMs = o.optLong("createdAtMs", 0L)
+                            )
+                        )
+                    }
+                }
+            }
+            return ChatMessagesResponse(
+                peerUsername = peerObj?.optString("username", "").orEmpty(),
+                peerPublicKey = peerObj?.optString("chatPublicKey", "").orEmpty(),
+                isOnline = peerObj?.optBoolean("isOnline", false) == true,
+                lastSeenMs = peerObj?.optLong("lastSeenMs", 0L) ?: 0L,
+                isTyping = peerObj?.optBoolean("isTyping", false) == true,
+                messages = msgs
+            )
         }
     }
 }

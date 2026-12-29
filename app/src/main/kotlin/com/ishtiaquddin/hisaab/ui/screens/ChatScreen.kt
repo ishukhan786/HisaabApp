@@ -1,0 +1,974 @@
+package com.ishtiaquddin.hisaab.ui.screens
+
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ishtiaquddin.hisaab.data.ChatMessageItem
+import com.ishtiaquddin.hisaab.data.ChatThreadSummary
+import com.ishtiaquddin.hisaab.ui.HisaabViewModel
+import com.ishtiaquddin.hisaab.ui.components.EmptyStateCard
+import com.ishtiaquddin.hisaab.ui.components.HisaabSearchBar
+import com.ishtiaquddin.hisaab.ui.components.LtrText
+import com.ishtiaquddin.hisaab.ui.components.SectionHeader
+import com.ishtiaquddin.hisaab.ui.tr
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@Composable
+fun ChatScreen(
+    viewModel: HisaabViewModel
+) {
+    val threads by viewModel.chatThreads.collectAsState()
+    val activePeer by viewModel.activeChatPeer.collectAsState()
+    val messages by viewModel.chatMessages.collectAsState()
+    val peerOnline by viewModel.chatPeerOnline.collectAsState()
+    val peerTyping by viewModel.chatPeerTyping.collectAsState()
+    val isLoading by viewModel.chatLoading.collectAsState()
+    val isSending by viewModel.chatSending.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshChatThreads()
+    }
+
+    val currentPeer = activePeer
+    if (currentPeer != null) {
+        BackHandler { viewModel.closeChatPeer() }
+        val peerInfo = remember(threads, currentPeer) {
+            threads.find { it.username.equals(currentPeer, ignoreCase = true) }
+        }
+        ChatConversationView(
+            peerUsername = peerInfo?.username ?: currentPeer,
+            peerPhotoBase64 = peerInfo?.profilePhotoBase64.orEmpty(),
+            peerIsAdmin = peerInfo?.isAdmin == true,
+            isOnline = peerOnline,
+            isTyping = peerTyping,
+            messages = messages,
+            isLoading = isLoading,
+            isSending = isSending,
+            onBack = { viewModel.closeChatPeer() },
+            onRefresh = { viewModel.refreshActiveChat() },
+            onTypingChanged = { viewModel.onChatInputChanged(it) },
+            onSend = { viewModel.sendChatMessage(it) }
+        )
+        return
+    }
+
+    var search by remember { mutableStateOf("") }
+    val filteredThreads = remember(threads, search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) threads else threads.filter { it.username.lowercase().contains(q) }
+    }
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val emeraldPrimary = if (isDark) Color(0xFF34D399) else Color(0xFF08745D)
+    val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
+    val onlineCount = remember(threads) { threads.count { it.isOnline } }
+    val unreadTotal = remember(threads) { threads.sumOf { it.unreadCount } }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 1. E2EE Security + Live Presence Summary Pill
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = emeraldSoftBg,
+                border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.22f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = emeraldPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = tr("اینڈ ٹو اینڈ انکرپٹڈ چیٹ", "End-to-End Encrypted Chat"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = emeraldPrimary
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (onlineCount > 0) Color(0xFF16A34A) else Color(0xFF94A3B8))
+                                )
+                                LtrText(
+                                    text = "$onlineCount ${tr("آن لائن", "Online")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        if (unreadTotal > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = emeraldPrimary
+                            ) {
+                                LtrText(
+                                    text = "$unreadTotal ${tr("نئے", "New")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Search + Refresh Bar
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    HisaabSearchBar(
+                        value = search,
+                        onValueChange = { search = it },
+                        placeholder = tr("یوزر تلاش کریں...", "Search user..."),
+                        compact = true
+                    )
+                }
+                Surface(
+                    onClick = { viewModel.refreshChatThreads() },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = emeraldPrimary
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = tr("تازہ کریں", "Refresh"),
+                                tint = emeraldPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionHeader(
+                title = tr("ٹیم ممبرز", "Team Members"),
+                count = filteredThreads.size
+            )
+        }
+
+        if (filteredThreads.isEmpty() && !isLoading) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.AutoMirrored.Filled.Chat,
+                    title = tr("کوئی یوزر موجود نہیں", "No Users Available"),
+                    subtitle = tr("دوسرے یوزرز بننے کے بعد آپ یہاں چیٹ کر سکتے ہیں", "Other registered users will appear here for chat")
+                )
+            }
+        } else {
+            items(filteredThreads, key = { it.username }) { thread ->
+                ChatThreadCard(
+                    thread = thread,
+                    isDark = isDark,
+                    onClick = { viewModel.openChatWith(thread.username) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatThreadCard(
+    thread: ChatThreadSummary,
+    isDark: Boolean,
+    onClick: () -> Unit
+) {
+    val emeraldPrimary = if (isDark) Color(0xFF34D399) else Color(0xFF08745D)
+    val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
+    val amberFg = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val amberBg = if (isDark) Color(0xFF78350F).copy(alpha = 0.40f) else Color(0xFFFEF3C7)
+    val timeLabel = remember(thread.lastMessageAtMs) {
+        if (thread.lastMessageAtMs <= 0L) ""
+        else runCatching {
+            val z = ZoneId.systemDefault()
+            val dt = Instant.ofEpochMilli(thread.lastMessageAtMs).atZone(z)
+            val today = LocalDate.now(z)
+            if (dt.toLocalDate() == today) {
+                dt.format(DateTimeFormatter.ofPattern("hh:mm a"))
+            } else {
+                dt.format(DateTimeFormatter.ofPattern("dd MMM"))
+            }
+        }.getOrDefault("")
+    }
+
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = if (thread.unreadCount > 0) 1.3.dp else 1.dp,
+            color = if (thread.unreadCount > 0) emeraldPrimary.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ChatUserAvatar(
+                username = thread.username,
+                isAdmin = thread.isAdmin,
+                profilePhotoBase64 = thread.profilePhotoBase64,
+                isOnline = thread.isOnline,
+                isDark = isDark,
+                sizeDp = 48
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        LtrText(
+                            text = thread.username,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (thread.isAdmin) amberBg else emeraldSoftBg
+                        ) {
+                            Text(
+                                text = if (thread.isAdmin) tr("ایڈمن", "Admin") else tr("یوزر", "User"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = if (thread.isAdmin) amberFg else emeraldPrimary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    if (timeLabel.isNotBlank()) {
+                        LtrText(
+                            text = timeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            fontWeight = if (thread.unreadCount > 0) FontWeight.Bold else FontWeight.Normal,
+                            color = if (thread.unreadCount > 0) emeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val previewText = when {
+                        thread.isTyping -> tr("ٹائپ کر رہے ہیں...", "typing...")
+                        thread.lastMessage.isNotBlank() -> {
+                            if (thread.lastMessageFromMe) "${tr("آپ:", "You:")} ${thread.lastMessage}"
+                            else thread.lastMessage
+                        }
+                        thread.isOnline -> tr("آن لائن · بات چیت کے لیے تیار", "Online · Available to chat")
+                        else -> tr("پیغام بھیجنے کے لیے کلک کریں", "Tap to start encrypted chat")
+                    }
+                    Text(
+                        text = previewText,
+                        style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
+                        fontWeight = if (thread.isTyping || thread.unreadCount > 0) FontWeight.Bold else FontWeight.Normal,
+                        color = when {
+                            thread.isTyping -> emeraldPrimary
+                            thread.unreadCount > 0 -> MaterialTheme.colorScheme.onSurface
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (thread.unreadCount > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = emeraldPrimary
+                        ) {
+                            LtrText(
+                                text = thread.unreadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatConversationView(
+    peerUsername: String,
+    peerPhotoBase64: String,
+    peerIsAdmin: Boolean,
+    isOnline: Boolean,
+    isTyping: Boolean,
+    messages: List<ChatMessageItem>,
+    isLoading: Boolean,
+    isSending: Boolean,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onTypingChanged: (String) -> Unit,
+    onSend: (String) -> Unit
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val emeraldPrimary = if (isDark) Color(0xFF34D399) else Color(0xFF08745D)
+    val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
+    var inputText by remember(peerUsername) { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    val groupedItems = remember(messages) {
+        val z = ZoneId.systemDefault()
+        val today = LocalDate.now(z)
+        val yesterday = today.minusDays(1)
+        val out = mutableListOf<Any>()
+        var lastDay: LocalDate? = null
+        messages.distinctBy { it.id }.forEach { msg ->
+            val d = Instant.ofEpochMilli(msg.createdAtMs).atZone(z).toLocalDate()
+            if (d != lastDay) {
+                lastDay = d
+                val label = when (d) {
+                    today -> "Today"
+                    yesterday -> "Yesterday"
+                    else -> d.format(DateTimeFormatter.ofPattern("dd MMM yyyy"))
+                }
+                out.add(label)
+            }
+            out.add(msg)
+        }
+        out
+    }
+
+    LaunchedEffect(groupedItems.size, isTyping) {
+        val total = groupedItems.size + if (isTyping) 1 else 0
+        if (total > 0) {
+            runCatching { listState.animateScrollToItem(total - 1) }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // 1. Sleek Peer Header
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 2.dp
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(emeraldSoftBg.copy(alpha = 0.35f))
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = onBack,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = tr("واپس", "Back"),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    ChatUserAvatar(
+                        username = peerUsername,
+                        isAdmin = peerIsAdmin,
+                        profilePhotoBase64 = peerPhotoBase64,
+                        isOnline = isOnline,
+                        isDark = isDark,
+                        sizeDp = 42
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        LtrText(
+                            text = peerUsername,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = emeraldPrimary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            val statusText = when {
+                                isTyping -> tr("ٹائپ کر رہے ہیں...", "typing...")
+                                isOnline -> tr("آن لائن · انکرپٹڈ", "Online · E2EE")
+                                else -> tr("آف لائن · انکرپٹڈ", "Offline · E2EE")
+                            }
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isTyping || isOnline) FontWeight.Bold else FontWeight.Normal,
+                                color = when {
+                                    isTyping -> emeraldPrimary
+                                    isOnline -> Color(0xFF16A34A)
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onRefresh,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.25f)),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = emeraldPrimary
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = tr("تازہ کریں", "Refresh"),
+                                    tint = emeraldPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+            }
+        }
+
+        // 2. Messages Feed with Date Headers & Animated Typing Bubble
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (groupedItems.isEmpty() && !isLoading) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 44.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(emeraldSoftBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = emeraldPrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Text(
+                            text = tr("اینڈ ٹو اینڈ انکرپٹڈ چیٹ", "End-to-End Encrypted"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = tr("آپ کے پیغامات صرف آپ اور $peerUsername پڑھ سکتے ہیں", "Only you and $peerUsername can read these messages"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = groupedItems,
+                    key = { index, item -> if (item is ChatMessageItem) item.id else "day_${index}_$item" }
+                ) { _, item ->
+                    if (item is String) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                            ) {
+                                LtrText(
+                                    text = item,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    } else if (item is ChatMessageItem) {
+                        ChatBubble(msg = item, isDark = isDark)
+                    }
+                }
+            }
+            if (isTyping) {
+                item(key = "typing_indicator") {
+                    AnimatedTypingBubble(emeraldPrimary = emeraldPrimary, emeraldSoftBg = emeraldSoftBg)
+                }
+            }
+        }
+
+        // 3. Modern Floating Pill Composer
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 6.dp
+        ) {
+            Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(
+                            1.dp,
+                            if (inputText.isNotBlank()) emeraldPrimary.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                        )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (inputText.isEmpty()) {
+                                Text(
+                                    text = tr("پیغام لکھیں...", "Type a message..."),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = { next ->
+                                    inputText = next
+                                    onTypingChanged(next)
+                                },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textDirection = TextDirection.Content
+                                ),
+                                maxLines = 4,
+                                cursorBrush = SolidColor(emeraldPrimary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        if (inputText.isNotBlank() && !isSending) {
+                                            val toSend = inputText
+                                            inputText = ""
+                                            onSend(toSend)
+                                        }
+                                    }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    val canSend = inputText.isNotBlank()
+                    val sendBrush = remember {
+                        Brush.linearGradient(listOf(Color(0xFF0A876D), Color(0xFF065F46)))
+                    }
+                    Surface(
+                        onClick = {
+                            if (canSend && !isSending) {
+                                val toSend = inputText
+                                inputText = ""
+                                onSend(toSend)
+                            }
+                        },
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        shadowElevation = if (canSend) 4.dp else 0.dp,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (canSend) Modifier.background(sendBrush)
+                                    else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSending) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = tr("بھیجیں", "Send"),
+                                    tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedTypingBubble(
+    emeraldPrimary: Color,
+    emeraldSoftBg: Color
+) {
+    val transition = rememberInfiniteTransition(label = "typing_dots")
+    val d1 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse),
+        label = "d1"
+    )
+    val d2 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(450, delayMillis = 150), RepeatMode.Reverse),
+        label = "d2"
+    )
+    val d3 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(450, delayMillis = 300), RepeatMode.Reverse),
+        label = "d3"
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp),
+            color = emeraldSoftBg,
+            border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.25f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                listOf(d1, d2, d3).forEach { alphaVal ->
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .alpha(alphaVal)
+                            .clip(CircleShape)
+                            .background(emeraldPrimary)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(
+    msg: ChatMessageItem,
+    isDark: Boolean
+) {
+    val timeLabel = remember(msg.createdAtMs) {
+        runCatching {
+            Instant.ofEpochMilli(msg.createdAtMs)
+                .atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("hh:mm a"))
+        }.getOrDefault("")
+    }
+    val sentBrush = remember {
+        Brush.linearGradient(listOf(Color(0xFF0A876D), Color(0xFF065F46)))
+    }
+    val bubbleShape = RoundedCornerShape(
+        topStart = 18.dp,
+        topEnd = 18.dp,
+        bottomStart = if (msg.fromMe) 18.dp else 4.dp,
+        bottomEnd = if (msg.fromMe) 4.dp else 18.dp
+    )
+    val textColor = if (msg.fromMe) Color.White else MaterialTheme.colorScheme.onSurface
+    val metaColor = if (msg.fromMe) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (msg.fromMe) Arrangement.End else Arrangement.Start
+    ) {
+        Surface(
+            shape = bubbleShape,
+            color = if (msg.fromMe) Color.Transparent else MaterialTheme.colorScheme.surface,
+            border = if (msg.fromMe) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+            shadowElevation = if (isDark) 0.dp else 1.dp,
+            modifier = Modifier.widthIn(max = 290.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .then(if (msg.fromMe) Modifier.background(sentBrush) else Modifier)
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = msg.text,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        lineHeight = 20.sp,
+                        textDirection = TextDirection.Content
+                    ),
+                    color = textColor
+                )
+                Row(
+                    modifier = Modifier.align(Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    LtrText(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = metaColor
+                    )
+                    if (msg.fromMe) {
+                        Icon(
+                            imageVector = if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
+                            contentDescription = null,
+                            tint = if (msg.isRead) Color(0xFF86EFAC) else metaColor,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatUserAvatar(
+    username: String,
+    isAdmin: Boolean,
+    profilePhotoBase64: String,
+    isOnline: Boolean,
+    isDark: Boolean,
+    sizeDp: Int = 44
+) {
+    val initial = username.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "U"
+    val emeraldPrimary = if (isDark) Color(0xFF34D399) else Color(0xFF08745D)
+    val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
+    val amberFg = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val amberBg = if (isDark) Color(0xFF78350F).copy(alpha = 0.40f) else Color(0xFFFEF3C7)
+    val photoBmp = remember(profilePhotoBase64) {
+        if (profilePhotoBase64.isBlank()) null
+        else runCatching {
+            val bytes = Base64.decode(profilePhotoBase64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+
+    Box(modifier = Modifier.size(sizeDp.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(if (isAdmin) amberBg else emeraldSoftBg)
+                .border(1.dp, emeraldPrimary.copy(alpha = 0.25f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (photoBmp != null) {
+                Image(
+                    bitmap = photoBmp,
+                    contentDescription = username,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = initial,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isAdmin) amberFg else emeraldPrimary
+                )
+            }
+        }
+        val statusDotColor = if (isOnline) Color(0xFF16A34A) else Color(0xFF9CA3AF)
+        Box(
+            modifier = Modifier
+                .size(13.dp)
+                .align(Alignment.BottomEnd)
+                .offset(x = 1.dp, y = 1.dp)
+                .clip(CircleShape)
+                .background(statusDotColor)
+                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+        )
+    }
+}

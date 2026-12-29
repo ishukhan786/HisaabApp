@@ -1,6 +1,9 @@
 package com.ishtiaquddin.hisaab
 
+import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -38,6 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Book
@@ -85,12 +89,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ishtiaquddin.hisaab.data.ChatNotificationWorker
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.LocalIsReadOnly
 import com.ishtiaquddin.hisaab.ui.LocalUsePakistaniCommas
 import com.ishtiaquddin.hisaab.ui.MainTab
 import com.ishtiaquddin.hisaab.ui.tr
 import com.ishtiaquddin.hisaab.ui.screens.AdminPanelScreen
+import com.ishtiaquddin.hisaab.ui.screens.ChatScreen
 import com.ishtiaquddin.hisaab.ui.screens.DashboardScreen
 import com.ishtiaquddin.hisaab.ui.screens.JournalScreen
 import com.ishtiaquddin.hisaab.ui.screens.KhataScreen
@@ -105,8 +111,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleChatIntent(intent)
         setContent {
             HisaabAppRoot(viewModel = viewModel)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleChatIntent(intent)
+    }
+
+    private fun handleChatIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(ChatNotificationWorker.EXTRA_OPEN_CHAT, false) == true) {
+            intent.removeExtra(ChatNotificationWorker.EXTRA_OPEN_CHAT)
+            viewModel.selectTab(MainTab.CHAT)
         }
     }
 
@@ -140,7 +160,21 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     val loginError by viewModel.loginError.collectAsState()
     val isEnglish by viewModel.isEnglish.collectAsState()
     val usePakistaniCommas by viewModel.usePakistaniCommas.collectAsState()
+    val chatUnreadTotal by viewModel.chatUnreadTotal.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val context = LocalContext.current
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    LaunchedEffect(isLoggedIn) {
+        if (isLoggedIn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !ChatNotificationWorker.hasNotificationPermission(context)
+        ) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val offlineBackupExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -234,6 +268,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                                             MainTab.JOURNAL -> tr("روزنامچہ", "Journal")
                                             MainTab.KHATA -> tr("کسٹمرز کھاتے", "Customer Khata")
                                             MainTab.ADMIN -> tr("ایڈمن پینل", "Admin Panel")
+                                            MainTab.CHAT -> tr("یوزر چیٹ", "Team Chat")
                                             MainTab.SETTINGS -> tr("بیک اَپ و ترتیبات", "Backup & Settings")
                                         },
                                         style = MaterialTheme.typography.titleMedium,
@@ -249,6 +284,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                                             MainTab.JOURNAL -> tr("روزانہ کیش بُک", "Daily Cash Book") + userTag
                                             MainTab.KHATA -> tr("کسٹمرز کھاتے", "Customer Accounts") + userTag
                                             MainTab.ADMIN -> tr("یوزرز بنائیں اور ڈیٹا دیکھیں", "Manage users & view data")
+                                            MainTab.CHAT -> tr("یوزرز کے ساتھ براہِ راست چیٹ", "Direct messaging with users") + userTag
                                             MainTab.SETTINGS -> tr("اکاؤنٹ، بیک اَپ اور تھیم", "Account, Backup & Theme")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
@@ -257,6 +293,41 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                             }
                         },
                         actions = {
+                            Box(modifier = Modifier.padding(end = 6.dp)) {
+                                Surface(
+                                    onClick = { viewModel.openChatScreen() },
+                                    shape = CircleShape,
+                                    color = if (filters.activeTab == MainTab.CHAT) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                                            contentDescription = tr("چیٹ", "Chat"),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                if (chatUnreadTotal > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFFDC2626),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 2.dp, y = (-2).dp)
+                                    ) {
+                                        Text(
+                                            text = if (chatUnreadTotal > 99) "99+" else chatUnreadTotal.toString(),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Surface(
                                 onClick = { viewModel.syncToMongoNow() },
                                 shape = RoundedCornerShape(20.dp),
@@ -385,6 +456,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                         MainTab.JOURNAL -> JournalScreen(state = state, filters = filters, viewModel = viewModel)
                         MainTab.KHATA -> KhataScreen(state = state, filters = filters, viewModel = viewModel)
                         MainTab.ADMIN -> AdminPanelScreen(viewModel = viewModel)
+                        MainTab.CHAT -> ChatScreen(viewModel = viewModel)
                         MainTab.SETTINGS -> SettingsScreen(state = state, filters = filters, viewModel = viewModel)
                     }
                 }

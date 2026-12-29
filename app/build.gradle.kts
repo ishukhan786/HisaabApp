@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
+  alias(libs.plugins.google.services)
 }
 
 android {
@@ -20,8 +21,8 @@ android {
     applicationId = "com.ishtiaquddin.hisaab.mobile"
     minSdk = 26
     targetSdk = 36
-    versionCode = 138
-    versionName = "2.5.22"
+    versionCode = 147
+    versionName = "2.5.31"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "HISAAB_SERVER_URL", "\"${hisaabProp("hisaab.serverUrl")}\"")
   }
@@ -76,6 +77,13 @@ dependencies {
 
   // Google Sign-In & Drive OAuth
   implementation(libs.play.services.auth)
+  // Real-time WebSocket client (Pusher Channels)
+  implementation("com.squareup.okhttp3:okhttp:4.12.0")
+  // Background chat notification polling when app is closed
+  implementation("androidx.work:work-runtime-ktx:2.10.0")
+  // Instant push notifications (Firebase Cloud Messaging)
+  implementation(platform("com.google.firebase:firebase-bom:33.10.0"))
+  implementation("com.google.firebase:firebase-messaging-ktx")
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
 

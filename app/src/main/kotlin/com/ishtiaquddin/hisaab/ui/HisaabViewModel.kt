@@ -5,10 +5,15 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.messaging.FirebaseMessaging
 import com.ishtiaquddin.hisaab.data.AdminUserSummary
 import com.ishtiaquddin.hisaab.data.AppSettings
 import com.ishtiaquddin.hisaab.data.BackupManager
 import com.ishtiaquddin.hisaab.data.BackupPreview
+import com.ishtiaquddin.hisaab.data.ChatE2EECrypto
+import com.ishtiaquddin.hisaab.data.ChatMessageItem
+import com.ishtiaquddin.hisaab.data.ChatNotificationWorker
+import com.ishtiaquddin.hisaab.data.ChatThreadSummary
 import com.ishtiaquddin.hisaab.data.CloudSyncManager
 import com.ishtiaquddin.hisaab.data.DailySummaryRow
 import com.ishtiaquddin.hisaab.data.DriveAccountInfo
@@ -21,6 +26,7 @@ import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.data.JournalEntry
 import com.ishtiaquddin.hisaab.data.KhataAccount
 import com.ishtiaquddin.hisaab.data.KhataEntry
+import com.ishtiaquddin.hisaab.data.PusherChatSocket
 import com.ishtiaquddin.hisaab.data.RegisterEntry
 import com.ishtiaquddin.hisaab.data.SecureCredentialStore
 import com.ishtiaquddin.hisaab.data.UNASSIGNED_PARTY_KEY
@@ -41,7 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-enum class MainTab { DASHBOARD, REGISTER, JOURNAL, KHATA, ADMIN, SETTINGS }
+enum class MainTab { DASHBOARD, REGISTER, JOURNAL, KHATA, ADMIN, CHAT, SETTINGS }
 enum class DateFilterMode { DAY, RANGE, ALL }
 enum class KhataFilterTab { ALL, RECEIVABLES, PAYABLES, OVERDUE }
 
@@ -426,6 +432,53 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _driveConsentIntent = MutableStateFlow<Intent?>(null)
     val driveConsentIntent: StateFlow<Intent?> = _driveConsentIntent.asStateFlow()
 
+    // --- In-App User-to-User Text Chat State ---
+    private val _chatThreads = MutableStateFlow<List<ChatThreadSummary>>(emptyList())
+    val chatThreads: StateFlow<List<ChatThreadSummary>> = _chatThreads.asStateFlow()
+
+    private val _chatUnreadTotal = MutableStateFlow(0)
+    val chatUnreadTotal: StateFlow<Int> = _chatUnreadTotal.asStateFlow()
+
+    private val _activeChatPeer = MutableStateFlow<String?>(null)
+    val activeChatPeer: StateFlow<String?> = _activeChatPeer.asStateFlow()
+
+    private val _chatMessages = MutableStateFlow<List<ChatMessageItem>>(emptyList())
+    val chatMessages: StateFlow<List<ChatMessageItem>> = _chatMessages.asStateFlow()
+
+    private val _chatPeerOnline = MutableStateFlow(false)
+    val chatPeerOnline: StateFlow<Boolean> = _chatPeerOnline.asStateFlow()
+
+    private val _chatPeerTyping = MutableStateFlow(false)
+    val chatPeerTyping: StateFlow<Boolean> = _chatPeerTyping.asStateFlow()
+
+    private val _chatLoading = MutableStateFlow(false)
+    val chatLoading: StateFlow<Boolean> = _chatLoading.asStateFlow()
+
+    private val _chatSending = MutableStateFlow(false)
+    val chatSending: StateFlow<Boolean> = _chatSending.asStateFlow()
+
+    private var chatPollJob: Job? = null
+    private var typingClearJob: Job? = null
+    private var lastTypingHeartbeatMs = 0L
+    private var chatKeyUploadedForUser: String = ""
+    private val _chatPeerPublicKey = MutableStateFlow("")
+
+    private val pusherSocket = PusherChatSocket(
+        scope = viewModelScope,
+        authenticateChannel = { socketId, channelName ->
+            cloudSync.authenticatePusherChannel(socketId, channelName)
+        },
+        onNewMessage = { fromUsername, rawMsg ->
+            handleRealtimeMessage(fromUsername, rawMsg)
+        },
+        onTyping = { fromUsername, isTyping ->
+            handleRealtimeTyping(fromUsername, isTyping)
+        },
+        onMessagesRead = { byUsername ->
+            handleRealtimeMessagesRead(byUsername)
+        }
+    )
+
     private var autoPushJob: Job? = null
     private var pollJob: Job? = null
     private val cashCountDebouncer = PerDateDebouncer(viewModelScope, CASH_COUNT_DEBOUNCE_MS)
@@ -459,6 +512,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             _needsReLogin.value = cloudSync.needsReLogin
             if (_isLoggedIn.value && cloudSync.isEnabled) {
                 startBackgroundSyncLoop()
+                startChatPollingLoop()
             }
         }
     }
@@ -493,6 +547,320 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun decryptChatText(raw: String, peerUsername: String, peerPublicKey: String): String {
+        if (!ChatE2EECrypto.isEncryptedPayload(raw)) return raw
+        val me = _loggedInUsername.value
+        val myKeys = cloudSync.getOrCreateChatE2EEKeyPair(me)
+        if (myKeys == null || peerPublicKey.isBlank()) {
+            return msg("🔒 انکرپٹڈ پیغام", "🔒 Encrypted message")
+        }
+        return ChatE2EECrypto.decrypt(
+            payload = raw,
+            myPrivBase64 = myKeys.second,
+            peerPubBase64 = peerPublicKey,
+            userA = me,
+            userB = peerUsername
+        ).getOrElse {
+            msg("🔒 پرانی چابی سے انکرپٹڈ پیغام", "🔒 Encrypted with a different device key")
+        }
+    }
+
+    private fun decryptThreadList(threads: List<ChatThreadSummary>): List<ChatThreadSummary> =
+        threads.map { t ->
+            if (ChatE2EECrypto.isEncryptedPayload(t.lastMessage)) {
+                t.copy(lastMessage = decryptChatText(t.lastMessage, t.username, t.chatPublicKey))
+            } else {
+                t
+            }
+        }
+
+    private fun decryptMessageList(
+        messages: List<ChatMessageItem>,
+        peerUsername: String,
+        peerPublicKey: String
+    ): List<ChatMessageItem> =
+        messages.map { m ->
+            if (ChatE2EECrypto.isEncryptedPayload(m.text)) {
+                m.copy(text = decryptChatText(m.text, peerUsername, peerPublicKey))
+            } else {
+                m
+            }
+        }
+
+    private suspend fun ensureAndUploadChatKey() {
+        val me = _loggedInUsername.value
+        if (me.isBlank() || !cloudSync.isEnabled) return
+        if (chatKeyUploadedForUser.equals(me, ignoreCase = true)) return
+        val kp = withContext(Dispatchers.IO) { cloudSync.getOrCreateChatE2EEKeyPair(me) } ?: return
+        cloudSync.uploadChatPublicKey(kp.first).onSuccess {
+            chatKeyUploadedForUser = me
+        }
+    }
+
+    private fun handleRealtimeMessage(fromUsername: String, rawMsg: ChatMessageItem) {
+        viewModelScope.launch {
+            val activePeer = _activeChatPeer.value
+            val threadPeerPub = _chatThreads.value
+                .find { it.username.equals(fromUsername, ignoreCase = true) }
+                ?.chatPublicKey.orEmpty()
+            val peerPub = if (activePeer != null && activePeer.equals(fromUsername, ignoreCase = true) && _chatPeerPublicKey.value.isNotBlank()) {
+                _chatPeerPublicKey.value
+            } else {
+                threadPeerPub
+            }
+            val decryptedText = decryptChatText(rawMsg.text, fromUsername, peerPub)
+            val decryptedMsg = rawMsg.copy(text = decryptedText, fromMe = false)
+
+            if (activePeer != null && activePeer.equals(fromUsername, ignoreCase = true) && _filters.value.activeTab == MainTab.CHAT) {
+                _chatPeerTyping.value = false
+                _chatMessages.update { list ->
+                    if (list.any { it.id == decryptedMsg.id }) list else list + decryptedMsg
+                }
+                // Acknowledge read receipt on server immediately
+                cloudSync.fetchChatMessages(activePeer, markRead = true)
+            } else {
+                _chatUnreadTotal.update { it + 1 }
+                refreshChatThreads()
+            }
+        }
+    }
+
+    private fun handleRealtimeTyping(fromUsername: String, isTyping: Boolean) {
+        val activePeer = _activeChatPeer.value
+        if (activePeer != null && activePeer.equals(fromUsername, ignoreCase = true)) {
+            _chatPeerTyping.value = isTyping
+            typingClearJob?.cancel()
+            if (isTyping) {
+                typingClearJob = viewModelScope.launch {
+                    delay(5_000L)
+                    _chatPeerTyping.value = false
+                }
+            }
+        }
+        _chatThreads.update { list ->
+            list.map { t ->
+                if (t.username.equals(fromUsername, ignoreCase = true)) t.copy(isTyping = isTyping)
+                else t
+            }
+        }
+    }
+
+    private fun handleRealtimeMessagesRead(byUsername: String) {
+        val activePeer = _activeChatPeer.value
+        if (activePeer != null && activePeer.equals(byUsername, ignoreCase = true)) {
+            _chatMessages.update { list ->
+                list.map { m -> if (m.fromMe && !m.isRead) m.copy(isRead = true) else m }
+            }
+        }
+    }
+
+    private suspend fun connectPusherIfConfigured() {
+        val me = _loggedInUsername.value
+        if (me.isBlank() || !cloudSync.isEnabled || !inForeground.value) return
+        cloudSync.fetchPusherConfig().onSuccess { (enabled, key, cluster) ->
+            if (enabled && key.isNotBlank() && cluster.isNotBlank()) {
+                pusherSocket.connect(
+                    key = key,
+                    cluster = cluster,
+                    channelName = CloudSyncManager.pusherChannelNameFor(me)
+                )
+            }
+        }
+    }
+
+    private fun syncFcmTokenToServer() {
+        if (!cloudSync.isEnabled) return
+        runCatching {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank() && cloudSync.isEnabled) {
+                    viewModelScope.launch { cloudSync.registerFcmToken(token) }
+                }
+            }
+        }
+    }
+
+    private fun startChatPollingLoop() {
+        if (!cloudSync.isEnabled) return
+        ChatNotificationWorker.schedule(getApplication())
+        syncFcmTokenToServer()
+        chatPollJob?.cancel()
+        chatPollJob = viewModelScope.launch {
+            ensureAndUploadChatKey()
+            connectPusherIfConfigured()
+            while (isActive) {
+                inForeground.first { it }
+                if (!_isLoggedIn.value || !cloudSync.isEnabled) break
+                connectPusherIfConfigured()
+                val tab = _filters.value.activeTab
+                val peer = _activeChatPeer.value
+                when {
+                    tab == MainTab.CHAT && peer != null -> {
+                        cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
+                            if (resp.peerPublicKey.isNotBlank()) _chatPeerPublicKey.value = resp.peerPublicKey
+                            _chatMessages.value = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
+                            _chatPeerOnline.value = resp.isOnline
+                            _chatPeerTyping.value = resp.isTyping
+                        }
+                        delay(2_500L)
+                    }
+                    tab == MainTab.CHAT -> {
+                        cloudSync.fetchChatThreads().onSuccess { (threads, unread) ->
+                            _chatThreads.value = decryptThreadList(threads)
+                            _chatUnreadTotal.value = unread
+                        }
+                        delay(4_000L)
+                    }
+                    else -> {
+                        cloudSync.sendChatHeartbeat().onSuccess { unread ->
+                            _chatUnreadTotal.value = unread
+                        }
+                        delay(12_000L)
+                    }
+                }
+            }
+        }
+    }
+
+    fun openChatScreen() {
+        selectTab(MainTab.CHAT)
+        refreshChatThreads()
+    }
+
+    fun refreshChatThreads() {
+        if (!cloudSync.isEnabled) return
+        launchSafely {
+            _chatLoading.value = true
+            try {
+                ensureAndUploadChatKey()
+                cloudSync.fetchChatThreads().onSuccess { (threads, unread) ->
+                    _chatThreads.value = decryptThreadList(threads)
+                    _chatUnreadTotal.value = unread
+                }
+            } finally {
+                _chatLoading.value = false
+            }
+        }
+    }
+
+    fun openChatWith(username: String) {
+        _activeChatPeer.value = username
+        _chatPeerPublicKey.value = _chatThreads.value
+            .find { it.username.equals(username, ignoreCase = true) }
+            ?.chatPublicKey.orEmpty()
+        _chatMessages.value = emptyList()
+        _chatPeerTyping.value = false
+        refreshActiveChat()
+    }
+
+    fun closeChatPeer() {
+        val hadPeer = _activeChatPeer.value != null
+        _activeChatPeer.value = null
+        _chatPeerPublicKey.value = ""
+        _chatPeerTyping.value = false
+        if (hadPeer) {
+            lastTypingHeartbeatMs = 0L
+            viewModelScope.launch { cloudSync.sendChatHeartbeat(typingTo = "") }
+            refreshChatThreads()
+        }
+    }
+
+    fun refreshActiveChat() {
+        val peer = _activeChatPeer.value ?: return
+        if (!cloudSync.isEnabled) return
+        launchSafely {
+            _chatLoading.value = true
+            try {
+                ensureAndUploadChatKey()
+                cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
+                    if (resp.peerPublicKey.isNotBlank()) _chatPeerPublicKey.value = resp.peerPublicKey
+                    _chatMessages.value = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
+                    _chatPeerOnline.value = resp.isOnline
+                    _chatPeerTyping.value = resp.isTyping
+                    _chatThreads.update { list ->
+                        list.map {
+                            if (it.username.equals(peer, ignoreCase = true)) it.copy(unreadCount = 0)
+                            else it
+                        }
+                    }
+                    _chatUnreadTotal.value = _chatThreads.value.sumOf { it.unreadCount }
+                }
+            } finally {
+                _chatLoading.value = false
+            }
+        }
+    }
+
+    fun onChatInputChanged(text: String) {
+        val peer = _activeChatPeer.value ?: return
+        if (!cloudSync.isEnabled) return
+        val now = System.currentTimeMillis()
+        if (text.isBlank()) {
+            lastTypingHeartbeatMs = 0L
+            viewModelScope.launch { cloudSync.sendChatHeartbeat(typingTo = "") }
+        } else if (now - lastTypingHeartbeatMs >= 2_500L) {
+            lastTypingHeartbeatMs = now
+            viewModelScope.launch { cloudSync.sendChatHeartbeat(typingTo = peer) }
+        }
+    }
+
+    fun sendChatMessage(rawText: String) {
+        val peer = _activeChatPeer.value ?: return
+        val clean = rawText.trim()
+        if (clean.isEmpty() || _chatSending.value) return
+        if (!cloudSync.isEnabled) {
+            showMessage(msg("چیٹ کے لیے انٹرنیٹ اور لاگ ان ضروری ہے", "Internet & sign-in required for chat"))
+            return
+        }
+        launchSafely {
+            _chatSending.value = true
+            try {
+                ensureAndUploadChatKey()
+                val me = _loggedInUsername.value
+                val myKeys = withContext(Dispatchers.IO) { cloudSync.getOrCreateChatE2EEKeyPair(me) }
+                var peerPub = _chatPeerPublicKey.value
+                if (peerPub.isBlank()) {
+                    cloudSync.fetchChatMessages(peer, markRead = false).onSuccess { resp ->
+                        if (resp.peerPublicKey.isNotBlank()) {
+                            peerPub = resp.peerPublicKey
+                            _chatPeerPublicKey.value = peerPub
+                        }
+                    }
+                }
+                if (myKeys == null || peerPub.isBlank()) {
+                    showMessage(
+                        msg(
+                            "اینڈ ٹو اینڈ انکرپشن کے لیے دوسرے یوزر کا نیا ورژن کھولنا ضروری ہے",
+                            "Waiting for $peer to open the updated app to activate End-to-End Encryption"
+                        )
+                    )
+                    return@launchSafely
+                }
+                val encryptedPayload = withContext(Dispatchers.Default) {
+                    ChatE2EECrypto.encrypt(
+                        plaintext = clean,
+                        myPrivBase64 = myKeys.second,
+                        peerPubBase64 = peerPub,
+                        userA = me,
+                        userB = peer
+                    )
+                }
+                lastTypingHeartbeatMs = 0L
+                cloudSync.sendChatMessage(peer, encryptedPayload).fold(
+                    onSuccess = { sent ->
+                        _chatMessages.update { list ->
+                            if (list.any { it.id == sent.id }) list else list + sent.copy(text = clean)
+                        }
+                    },
+                    onFailure = { err ->
+                        showMessage(err.message ?: msg("پیغام نہیں بھیجا جا سکا", "Could not send message"))
+                    }
+                )
+            } finally {
+                _chatSending.value = false
+            }
+        }
+    }
+
     /** Called from the activity's onStart/onStop. */
     fun onAppForeground(foreground: Boolean) {
         inForeground.value = foreground
@@ -500,8 +868,13 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             if (_isLoggedIn.value && cloudSync.needsReLogin) {
                 _needsReLogin.value = true
             }
+            if (_isLoggedIn.value && cloudSync.isEnabled) {
+                ChatNotificationWorker.clearNotification(getApplication())
+                viewModelScope.launch { connectPusherIfConfigured() }
+            }
             maybeRunAutoDriveBackup()
         } else {
+            pusherSocket.disconnect()
             flushPendingDriveBackupOnClose()
         }
     }
@@ -533,6 +906,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         if (cloudSync.isEnabled) {
                             startBackgroundSyncLoop()
+                            startChatPollingLoop()
                             viewModelScope.launch { cloudSync.syncNow(repository) }
                         }
                     },
@@ -564,6 +938,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         syncDriveUserState(createdUser)
                         if (cloudSync.isEnabled) {
                             startBackgroundSyncLoop()
+                            startChatPollingLoop()
                         }
                     },
                     onFailure = { err ->
@@ -614,6 +989,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     },
                     clearLocalAndSignOut = {
                         pollJob?.cancel()
+                        chatPollJob?.cancel()
+                        typingClearJob?.cancel()
+                        pusherSocket.disconnect()
+                        ChatNotificationWorker.cancel(getApplication())
+                        detachedBackupScope.launch { runCatching { cloudSync.registerFcmToken("") } }
                         autoPushJob?.cancel()
                         autoDriveBackupJob?.cancel()
                         cashCountDebouncer.cancelAll()
@@ -636,6 +1016,12 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         syncDriveUserState("")
                         _adminUsers.value = emptyList()
                         _inspectedUser.value = null
+                        _chatThreads.value = emptyList()
+                        _chatUnreadTotal.value = 0
+                        _activeChatPeer.value = null
+                        _chatPeerPublicKey.value = ""
+                        chatKeyUploadedForUser = ""
+                        _chatMessages.value = emptyList()
                         _loginError.value = null
                     }
                 )
@@ -907,6 +1293,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val f = _filters.value
         if (f.activeTab == MainTab.KHATA && f.selectedKhataId != null) {
             _filters.update { it.copy(selectedKhataId = null) }
+            return true
+        }
+        if (f.activeTab == MainTab.CHAT && _activeChatPeer.value != null) {
+            closeChatPeer()
             return true
         }
         val prevTab = tabBackStack.popBack() ?: return false

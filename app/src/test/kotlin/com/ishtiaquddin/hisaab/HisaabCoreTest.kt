@@ -4,6 +4,7 @@ import com.ishtiaquddin.hisaab.data.AppSettings
 import com.ishtiaquddin.hisaab.data.AtomicTrashCoordinator
 import com.ishtiaquddin.hisaab.data.BackupManager
 import com.ishtiaquddin.hisaab.data.CashBalanceTimeline
+import com.ishtiaquddin.hisaab.data.ChatE2EECrypto
 import com.ishtiaquddin.hisaab.data.CloudSyncManager
 import com.ishtiaquddin.hisaab.data.DriveBackupFile
 import com.ishtiaquddin.hisaab.data.DriveDirtyTracker
@@ -1491,5 +1492,141 @@ class HisaabCoreTest {
 
         // Logged-out blank user MUST NOT expose any Gmail
         assertEquals(null, GoogleDriveBackupManager.getAccountFromMap(store, ""))
+    }
+
+    @Test
+    fun v2523_chatThreadsAndMessagesParsePresenceTypingAndUnread() {
+        val threadsJson = """
+            {
+              "status": "ok",
+              "unreadTotal": 2,
+              "threads": [
+                {
+                  "username": "wahab",
+                  "isAdmin": false,
+                  "isOnline": true,
+                  "isTyping": true,
+                  "unreadCount": 2,
+                  "lastMessage": "Salam",
+                  "lastMessageFromMe": false,
+                  "lastMessageAtMs": 1735400000000
+                }
+              ]
+            }
+        """.trimIndent()
+        val (threads, unread) = CloudSyncManager.parseChatThreadsJson(threadsJson)
+        assertEquals(2, unread)
+        assertEquals(1, threads.size)
+        assertTrue(threads[0].isOnline)
+        assertTrue(threads[0].isTyping)
+        assertEquals("wahab", threads[0].username)
+
+        val msgsJson = """
+            {
+              "status": "ok",
+              "peer": { "username": "wahab", "isOnline": true, "lastSeenMs": 1735400000000, "isTyping": false },
+              "messages": [
+                { "id": "m1", "fromUsername": "admin", "toUsername": "wahab", "text": "Hi", "fromMe": true, "isRead": true, "createdAtMs": 1735400000000 }
+              ]
+            }
+        """.trimIndent()
+        val resp = CloudSyncManager.parseChatMessagesJson(msgsJson)
+        assertTrue(resp.isOnline)
+        assertFalse(resp.isTyping)
+        assertEquals(1, resp.messages.size)
+        assertEquals("Hi", resp.messages[0].text)
+        assertTrue(resp.messages[0].isRead)
+    }
+
+    @Test
+    fun v2524_chatE2eeEncryptsDecryptsAndRejectsWrongKey() {
+        val (pubA, privA) = ChatE2EECrypto.generateKeyPair()
+        val (pubB, privB) = ChatE2EECrypto.generateKeyPair()
+        val (_, privC) = ChatE2EECrypto.generateKeyPair()
+
+        val secretMsg = "Hisaab 25,000 PKR jama ho gaya"
+        val encrypted = ChatE2EECrypto.encrypt(
+            plaintext = secretMsg,
+            myPrivBase64 = privA,
+            peerPubBase64 = pubB,
+            userA = "admin",
+            userB = "wahab"
+        )
+
+        // Ciphertext stored on server must NOT contain plaintext
+        assertTrue(ChatE2EECrypto.isEncryptedPayload(encrypted))
+        assertFalse(encrypted.contains("25,000"))
+        assertFalse(encrypted.contains("Hisaab"))
+
+        // Receiver B decrypts with privB + pubA
+        val decryptedByB = ChatE2EECrypto.decrypt(encrypted, privB, pubA, "wahab", "admin")
+        assertTrue(decryptedByB.isSuccess)
+        assertEquals(secretMsg, decryptedByB.getOrThrow())
+
+        // Sender A can also decrypt their own sent message with privA + pubB
+        val decryptedByA = ChatE2EECrypto.decrypt(encrypted, privA, pubB, "admin", "wahab")
+        assertEquals(secretMsg, decryptedByA.getOrThrow())
+
+        // A third party C (or server) CANNOT decrypt it
+        val decryptedByC = ChatE2EECrypto.decrypt(encrypted, privC, pubA, "admin", "wahab")
+        assertTrue("Unauthorized key must fail AES-GCM authentication", decryptedByC.isFailure)
+    }
+
+    @Test
+    fun v2526_pusherChannelNameAndEventParsingWork() {
+        assertEquals("private-user-ishu_khan", CloudSyncManager.pusherChannelNameFor("Ishu Khan"))
+        val newMsgRaw = """
+            {
+              "fromUsername": "wahab",
+              "message": {
+                "id": "m99",
+                "fromUsername": "wahab",
+                "toUsername": "admin",
+                "text": "E2EE1:abc:xyz",
+                "fromMe": false,
+                "isRead": false,
+                "createdAtMs": 1735400001000
+              }
+            }
+        """.trimIndent()
+        val parsedMsg = com.ishtiaquddin.hisaab.data.PusherChatSocket.parseNewMessageEvent(newMsgRaw)
+        assertTrue(parsedMsg != null)
+        assertEquals("wahab", parsedMsg!!.first)
+        assertEquals("E2EE1:abc:xyz", parsedMsg.second.text)
+
+        val typingRaw = """{"fromUsername":"wahab","isTyping":true}"""
+        val parsedTyping = com.ishtiaquddin.hisaab.data.PusherChatSocket.parseTypingEvent(typingRaw)
+        assertEquals("wahab" to true, parsedTyping)
+    }
+
+    @Test
+    fun v2528_chatNotificationWorkerFingerprintAndFormattingHideCiphertext() {
+        val t1 = com.ishtiaquddin.hisaab.data.ChatThreadSummary(
+            username = "wahab",
+            isAdmin = false,
+            unreadCount = 1,
+            lastMessage = "E2EE1:abc:secretcipher",
+            lastMessageAtMs = 1000L
+        )
+        val t2 = com.ishtiaquddin.hisaab.data.ChatThreadSummary(
+            username = "ali",
+            isAdmin = false,
+            unreadCount = 2,
+            lastMessage = "E2EE1:def:secretcipher2",
+            lastMessageAtMs = 2000L
+        )
+        val fpA = com.ishtiaquddin.hisaab.data.ChatNotificationWorker.computeUnreadFingerprint(listOf(t1, t2))
+        val fpB = com.ishtiaquddin.hisaab.data.ChatNotificationWorker.computeUnreadFingerprint(listOf(t2, t1))
+        assertEquals(fpA, fpB)
+        assertTrue(fpA.isNotBlank())
+
+        val (singleTitle, singleBody) = com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(t1))
+        assertEquals("wahab", singleTitle)
+        assertFalse(singleBody.contains("E2EE1:"))
+        assertEquals("New encrypted message", singleBody)
+
+        val (multiTitle, multiBody) = com.ishtiaquddin.hisaab.data.ChatNotificationWorker.formatNotificationContent(listOf(t1, t2))
+        assertEquals("Hisaab Chat (3)", multiTitle)
+        assertTrue(multiBody.contains("wahab") && multiBody.contains("ali"))
     }
 }
