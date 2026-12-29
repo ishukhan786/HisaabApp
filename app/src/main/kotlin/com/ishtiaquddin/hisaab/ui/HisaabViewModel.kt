@@ -571,6 +571,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         onMessagesRead = { byUsername ->
             handleRealtimeMessagesRead(byUsername)
         },
+        onMessagesDelivered = { byUsername ->
+            handleRealtimeMessagesDelivered(byUsername)
+        },
         onMessageDeleted = { messageId ->
             _chatMessages.update { list -> list.filterNot { it.id == messageId } }
         }
@@ -732,6 +735,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 chatSounds.playIncomingMessage()
                 _chatUnreadTotal.update { it + 1 }
+                cloudSync.ackChatDelivered(fromUsername)
                 refreshChatThreads()
             }
         }
@@ -761,7 +765,16 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val activePeer = _activeChatPeer.value
         if (activePeer != null && activePeer.equals(byUsername, ignoreCase = true)) {
             _chatMessages.update { list ->
-                list.map { m -> if (m.fromMe && !m.isRead) m.copy(isRead = true) else m }
+                list.map { m -> if (m.fromMe && (!m.isRead || !m.isDelivered)) m.copy(isRead = true, isDelivered = true) else m }
+            }
+        }
+    }
+
+    private fun handleRealtimeMessagesDelivered(byUsername: String) {
+        val activePeer = _activeChatPeer.value
+        if (activePeer != null && activePeer.equals(byUsername, ignoreCase = true)) {
+            _chatMessages.update { list ->
+                list.map { m -> if (m.fromMe && !m.isDelivered) m.copy(isDelivered = true) else m }
             }
         }
     }

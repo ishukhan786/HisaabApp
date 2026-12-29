@@ -27,9 +27,14 @@ class HisaabFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+        val fromUsername = message.data["fromUsername"].orEmpty().trim()
+        // Immediately acknowledge delivery so the sender sees 2 gray ticks even while our app is closed
+        val cloudSync = CloudSyncManager(applicationContext)
+        if (cloudSync.isEnabled && fromUsername.isNotBlank()) {
+            serviceScope.launch { cloudSync.ackChatDelivered(fromUsername) }
+        }
         // When app is already open in foreground, Pusher + ChatSoundPlayer handle incoming messages cleanly.
         if (ChatNotificationWorker.isAppInForeground) return
-        val fromUsername = message.data["fromUsername"].orEmpty().trim()
         val notifTitle = message.data["title"]?.takeIf { it.isNotBlank() }
             ?: message.notification?.title?.takeIf { it.isNotBlank() }
             ?: fromUsername.ifBlank { "Hisaab Chat" }

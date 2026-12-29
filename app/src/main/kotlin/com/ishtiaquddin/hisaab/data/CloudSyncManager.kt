@@ -50,7 +50,8 @@ data class ChatMessageItem(
     val text: String,
     val fromMe: Boolean,
     val isRead: Boolean,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val isDelivered: Boolean = isRead
 )
 
 data class ChatMessagesResponse(
@@ -893,6 +894,29 @@ class CloudSyncManager(context: Context) {
                 readTimeout = 10000
                 applyAuthHeader(this)
             }
+            val code = conn.responseCode
+            readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            Unit
+        }
+    }
+
+    suspend fun ackChatDelivered(fromUsername: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val conn = (URL("$base/api/chat/delivered").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                applyAuthHeader(this)
+            }
+            val payload = JSONObject().apply {
+                if (!fromUsername.isNullOrBlank()) put("fromUsername", fromUsername.trim())
+            }.toString()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             readResponseBody(conn)
             if (code == 401) handleHttpUnauthorized()
@@ -2167,7 +2191,8 @@ class CloudSyncManager(context: Context) {
                                 text = o.optString("text"),
                                 fromMe = o.optBoolean("fromMe", false),
                                 isRead = o.optBoolean("isRead", false),
-                                createdAtMs = o.optLong("createdAtMs", 0L)
+                                createdAtMs = o.optLong("createdAtMs", 0L),
+                                isDelivered = o.optBoolean("isDelivered", o.optBoolean("isRead", false))
                             )
                         )
                     }

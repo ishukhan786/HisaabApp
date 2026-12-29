@@ -25,6 +25,7 @@ class PusherChatSocket(
     private val onNewMessage: (fromUsername: String, message: ChatMessageItem) -> Unit,
     private val onTyping: (fromUsername: String, isTyping: Boolean) -> Unit,
     private val onMessagesRead: (byUsername: String) -> Unit,
+    private val onMessagesDelivered: (byUsername: String) -> Unit = {},
     private val onMessageDeleted: (messageId: String) -> Unit = {}
 ) {
     private val client = OkHttpClient.Builder()
@@ -139,6 +140,10 @@ class PusherChatSocket(
                 "messages-read" -> {
                     val byUser = JSONObject(dataRaw).optString("byUsername", "")
                     if (byUser.isNotBlank()) onMessagesRead(byUser)
+                }
+                "messages-delivered" -> {
+                    val byUser = JSONObject(dataRaw).optString("byUsername", "")
+                    if (byUser.isNotBlank()) onMessagesDelivered(byUser)
                 }
                 "message-deleted" -> {
                     val msgId = JSONObject(dataRaw).optString("messageId", "")

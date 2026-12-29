@@ -1454,11 +1454,17 @@ private fun ChatBubble(
                         color = metaColor
                     )
                     if (msg.fromMe) {
+                        val tickIcon = if (msg.isRead || msg.isDelivered) Icons.Default.DoneAll else Icons.Default.Done
+                        val tickTint = if (msg.isRead) Color(0xFF38BDF8) else Color(0xFFD1D5DB)
                         Icon(
-                            imageVector = if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
-                            contentDescription = null,
-                            tint = if (msg.isRead) Color(0xFF86EFAC) else metaColor,
-                            modifier = Modifier.size(13.dp)
+                            imageVector = tickIcon,
+                            contentDescription = when {
+                                msg.isRead -> tr("دیکھ لیا گیا", "Seen")
+                                msg.isDelivered -> tr("پہنچ گیا", "Delivered")
+                                else -> tr("بھیج دیا گیا", "Sent")
+                            },
+                            tint = tickTint,
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
