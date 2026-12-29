@@ -31,22 +31,68 @@ sealed class ChatDecryptionResult {
  * The server/MongoDB only ever stores `"E2EE1:<ivB64>:<cipherB64>"` and never sees plaintext.
  */
 object ChatE2EECrypto {
+    const val PROTOCOL_VERSION = 1
     private const val PREFIX = "E2EE1:"
+    private val VERSIONED_PREFIX_REGEX = Regex("^E2EE(\\d+):.*")
     private const val MEDIA_PREFIX = "MEDIA1:"
     private const val GCM_IV_LEN = 12
     private const val GCM_TAG_LEN_BYTES = 16
     private const val GCM_TAG_BITS = 128
+    const val MAX_MEDIA_BYTES = 2 * 1024 * 1024 // 2 MiB hard upper bound for encrypted chat media
     private val secureRandom = SecureRandom()
 
     fun isEncryptedPayload(text: String): Boolean = text.startsWith(PREFIX)
+
+    fun hasAnyVersionedEncryptionPrefix(text: String): Boolean = VERSIONED_PREFIX_REGEX.matches(text)
 
     fun isValidPublicKey(pubBase64: String): Boolean {
         if (pubBase64.isBlank()) return false
         return runCatching {
             val decoded = Base64.getDecoder().decode(pubBase64.trim())
-            KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decoded))
-            true
+            val pub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decoded))
+            val ecPub = pub as? java.security.interfaces.ECPublicKey ?: return@runCatching false
+            // Enforce NIST P-256 (secp256r1): 256-bit prime field & non-identity affine point
+            val fieldBits = ecPub.params?.curve?.field?.fieldSize ?: return@runCatching false
+            val point = ecPub.w ?: return@runCatching false
+            fieldBits == 256 && point.affineX != null && point.affineY != null
         }.getOrDefault(false)
+    }
+
+    /**
+     * Compact QR / shareable verification payload encoding both sorted participants and their
+     * 60-digit Safety Number.
+     */
+    fun safetyNumberSharePayload(
+        myPubBase64: String,
+        peerPubBase64: String,
+        userA: String,
+        userB: String
+    ): String {
+        val sn = safetyNumber(myPubBase64, peerPubBase64, userA, userB)
+        if (sn.isBlank()) return ""
+        val pair = listOf(userA.trim().lowercase(), userB.trim().lowercase()).sorted()
+        val compactDigits = sn.filter { it.isDigit() }
+        return "HISAAB-E2EE-SN1:${pair[0]}:${pair[1]}:$compactDigits"
+    }
+
+    /**
+     * Compares a user-entered or pasted/scanned Safety Number (or share payload) against
+     * the locally computed Safety Number using constant-time byte comparison.
+     */
+    fun matchesSafetyNumber(expectedSafetyNumber: String, candidateInput: String): Boolean {
+        val expectedDigits = expectedSafetyNumber.filter { it.isDigit() }
+        if (expectedDigits.length != 60) return false
+        val rawCandidate = candidateInput.trim()
+        val candidateDigits = if (rawCandidate.startsWith("HISAAB-E2EE-SN1:")) {
+            rawCandidate.substringAfterLast(':').filter { it.isDigit() }
+        } else {
+            rawCandidate.filter { it.isDigit() }
+        }
+        if (candidateDigits.length != 60) return false
+        return MessageDigest.isEqual(
+            expectedDigits.toByteArray(Charsets.UTF_8),
+            candidateDigits.toByteArray(Charsets.UTF_8)
+        )
     }
 
     /**
@@ -159,6 +205,8 @@ object ChatE2EECrypto {
         userA: String,
         userB: String
     ): String {
+        require(plainBytes.size <= MAX_MEDIA_BYTES) { "Payload exceeds maximum allowed size (${MAX_MEDIA_BYTES} bytes)" }
+        require(isValidPublicKey(peerPubBase64)) { "Invalid peer public key" }
         val aesKey = deriveSharedAesKey(myPrivBase64, peerPubBase64, userA, userB)
         val iv = ByteArray(GCM_IV_LEN).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -174,25 +222,61 @@ object ChatE2EECrypto {
         peerPubBase64: String,
         userA: String,
         userB: String,
-        allowLegacyPlaintext: Boolean = true
+        mode: ChatEncryptionMode = ChatEncryptionMode.STRICT_E2EE
     ): ChatDecryptionResult {
         if (payload.startsWith(MEDIA_PREFIX)) {
             return ChatDecryptionResult.MediaMarker(payload)
         }
+        // Reject unsupported encryption protocol versions (e.g. E2EE2:...) in ALL modes — never fall back to plaintext.
+        if (hasAnyVersionedEncryptionPrefix(payload) && !isEncryptedPayload(payload)) {
+            return ChatDecryptionResult.Failed("Unsupported encryption version")
+        }
         if (!isEncryptedPayload(payload)) {
-            return if (allowLegacyPlaintext) {
-                ChatDecryptionResult.LegacyPlaintext(payload)
-            } else {
-                ChatDecryptionResult.Failed("Unencrypted message rejected")
+            return when (mode) {
+                ChatEncryptionMode.LEGACY_COMPAT -> ChatDecryptionResult.LegacyPlaintext(payload)
+                ChatEncryptionMode.STRICT_E2EE -> ChatDecryptionResult.Failed("Unencrypted message rejected in strict E2EE mode")
             }
         }
         if (myPrivBase64.isBlank() || peerPubBase64.isBlank()) {
             return ChatDecryptionResult.Failed("Peer encryption key unavailable")
         }
+        if (!isValidPublicKey(peerPubBase64)) {
+            return ChatDecryptionResult.Failed("Invalid peer public key")
+        }
         return decryptBytes(payload, myPrivBase64, peerPubBase64, userA, userB).fold(
             onSuccess = { bytes -> ChatDecryptionResult.Encrypted(String(bytes, Charsets.UTF_8)) },
-            onFailure = { ChatDecryptionResult.Failed("Encrypted message could not be verified") }
+            onFailure = { err -> ChatDecryptionResult.Failed(err.message ?: "Encrypted message could not be verified") }
         )
+    }
+
+    fun decryptWithStatus(
+        payload: String,
+        myPrivBase64: String,
+        peerPubBase64: String,
+        userA: String,
+        userB: String,
+        allowLegacyPlaintext: Boolean
+    ): ChatDecryptionResult = decryptWithStatus(
+        payload = payload,
+        myPrivBase64 = myPrivBase64,
+        peerPubBase64 = peerPubBase64,
+        userA = userA,
+        userB = userB,
+        mode = if (allowLegacyPlaintext) ChatEncryptionMode.LEGACY_COMPAT else ChatEncryptionMode.STRICT_E2EE
+    )
+
+    fun decrypt(
+        payload: String,
+        myPrivBase64: String,
+        peerPubBase64: String,
+        userA: String,
+        userB: String,
+        mode: ChatEncryptionMode = ChatEncryptionMode.STRICT_E2EE
+    ): Result<String> = when (val res = decryptWithStatus(payload, myPrivBase64, peerPubBase64, userA, userB, mode)) {
+        is ChatDecryptionResult.Encrypted -> Result.success(res.plaintext)
+        is ChatDecryptionResult.LegacyPlaintext -> Result.success(res.plaintext)
+        is ChatDecryptionResult.MediaMarker -> Result.success(res.marker)
+        is ChatDecryptionResult.Failed -> Result.failure(SecurityException(res.reason))
     }
 
     fun decrypt(
@@ -201,22 +285,30 @@ object ChatE2EECrypto {
         peerPubBase64: String,
         userA: String,
         userB: String,
-        allowLegacyPlaintext: Boolean = true
-    ): Result<String> = when (val res = decryptWithStatus(payload, myPrivBase64, peerPubBase64, userA, userB, allowLegacyPlaintext)) {
-        is ChatDecryptionResult.Encrypted -> Result.success(res.plaintext)
-        is ChatDecryptionResult.LegacyPlaintext -> Result.success(res.plaintext)
-        is ChatDecryptionResult.MediaMarker -> Result.success(res.marker)
-        is ChatDecryptionResult.Failed -> Result.failure(SecurityException(res.reason))
-    }
+        allowLegacyPlaintext: Boolean
+    ): Result<String> = decrypt(
+        payload = payload,
+        myPrivBase64 = myPrivBase64,
+        peerPubBase64 = peerPubBase64,
+        userA = userA,
+        userB = userB,
+        mode = if (allowLegacyPlaintext) ChatEncryptionMode.LEGACY_COMPAT else ChatEncryptionMode.STRICT_E2EE
+    )
 
     fun decryptBytes(
         payload: String,
         myPrivBase64: String,
         peerPubBase64: String,
         userA: String,
-        userB: String
+        userB: String,
+        maxPlainBytes: Int = MAX_MEDIA_BYTES
     ): Result<ByteArray> = runCatching {
+        if (hasAnyVersionedEncryptionPrefix(payload) && !isEncryptedPayload(payload)) {
+            throw SecurityException("Unsupported encryption version")
+        }
         require(isEncryptedPayload(payload)) { "Payload is not encrypted" }
+        require(myPrivBase64.isNotBlank() && peerPubBase64.isNotBlank()) { "Encryption keys unavailable" }
+        require(isValidPublicKey(peerPubBase64)) { "Invalid peer public key" }
         val rest = payload.removePrefix(PREFIX)
         val parts = rest.split(':')
         require(parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) { "Malformed encrypted payload" }
@@ -225,6 +317,7 @@ object ChatE2EECrypto {
         val ct = dec.decode(parts[1])
         require(iv.size == GCM_IV_LEN) { "Invalid GCM IV length" }
         require(ct.size >= GCM_TAG_LEN_BYTES) { "Truncated GCM authentication tag" }
+        require(ct.size - GCM_TAG_LEN_BYTES <= maxPlainBytes) { "Encrypted payload exceeds maximum allowed size" }
         val aesKey = deriveSharedAesKey(myPrivBase64, peerPubBase64, userA, userB)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
