@@ -111,6 +111,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ishtiaquddin.hisaab.data.ChatMessageItem
 import com.ishtiaquddin.hisaab.data.ChatThreadSummary
+import com.ishtiaquddin.hisaab.data.PeerKeyPinStatus
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
 import com.ishtiaquddin.hisaab.ui.components.EmptyStateCard
 import com.ishtiaquddin.hisaab.ui.components.HisaabSearchBar
@@ -136,6 +137,8 @@ fun ChatScreen(
     val isSending by viewModel.chatSending.collectAsState()
     val mediaPaths by viewModel.chatMediaPaths.collectAsState()
     val unavailableMediaIds by viewModel.chatMediaUnavailable.collectAsState()
+    val peerKeyWarning by viewModel.chatPeerKeyWarning.collectAsState()
+    val safetyNumber by viewModel.chatSafetyNumber.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.refreshChatThreads()
@@ -157,6 +160,9 @@ fun ChatScreen(
             messages = messages,
             mediaPaths = mediaPaths,
             unavailableMediaIds = unavailableMediaIds,
+            peerKeyWarning = peerKeyWarning,
+            safetyNumber = safetyNumber,
+            onTrustNewKey = { viewModel.trustChangedPeerKey() },
             isLoading = isLoading,
             isSending = isSending,
             onBack = { viewModel.closeChatPeer() },
@@ -509,6 +515,9 @@ private fun ChatConversationView(
     messages: List<ChatMessageItem>,
     mediaPaths: Map<String, String>,
     unavailableMediaIds: Set<String>,
+    peerKeyWarning: PeerKeyPinStatus.KeyChanged?,
+    safetyNumber: String,
+    onTrustNewKey: () -> Unit,
     isLoading: Boolean,
     isSending: Boolean,
     onBack: () -> Unit,
@@ -531,6 +540,7 @@ private fun ChatConversationView(
     var inputText by remember(peerUsername) { mutableStateOf("") }
     var previewPhotoPath by remember { mutableStateOf<String?>(null) }
     var deleteCandidate by remember { mutableStateOf<ChatMessageItem?>(null) }
+    var showSafetyDialog by remember { mutableStateOf(false) }
     var isRecordingVoice by remember { mutableStateOf(false) }
     var isLockedRecording by remember { mutableStateOf(false) }
     var slideCancelHint by remember { mutableStateOf(false) }
@@ -711,7 +721,11 @@ private fun ChatConversationView(
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.combinedClickable(
+                                onClick = { if (safetyNumber.isNotBlank()) showSafetyDialog = true },
+                                onLongClick = { if (safetyNumber.isNotBlank()) showSafetyDialog = true }
+                            )
                         ) {
                             Icon(
                                 Icons.Default.Lock,
@@ -763,6 +777,42 @@ private fun ChatConversationView(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                if (peerKeyWarning != null) {
+                    Surface(
+                        color = Color(0xFFFEF3C7),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = tr(
+                                    "⚠️ ${peerKeyWarning.peerUsername} کی انکرپشن کی تبدیل ہو گئی ہے",
+                                    "⚠️ Encryption key changed for ${peerKeyWarning.peerUsername}"
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF92400E)
+                            )
+                            Text(
+                                text = "Old: ${peerKeyWarning.oldFingerprint}\nNew: ${peerKeyWarning.newFingerprint}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF78350F)
+                            )
+                            TextButton(
+                                onClick = onTrustNewKey,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    tr("نئی کی کی تصدیق کریں", "Verify & Trust New Key"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF065F46)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1179,6 +1229,43 @@ private fun ChatConversationView(
                 }
             }
         }
+    }
+
+    if (showSafetyDialog && safetyNumber.isNotBlank()) {
+        AlertDialog(
+            onDismissRequest = { showSafetyDialog = false },
+            icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = emeraldPrimary) },
+            title = { Text(tr("سیکیورٹی کوڈ کی تصدیق", "Verify Security Code")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = tr(
+                            "اینڈ ٹو اینڈ انکرپشن کی تصدیق کے لیے یہ کوڈ $peerUsername کے فون پر موجود کوڈ سے ملائیں:",
+                            "Compare this Safety Number with $peerUsername's device to verify End-to-End Encryption:"
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        LtrText(
+                            text = safetyNumber,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSafetyDialog = false }) {
+                    Text(tr("بند کریں", "Close"))
+                }
+            }
+        )
     }
 
     val pendingDelete = deleteCandidate

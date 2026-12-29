@@ -1838,4 +1838,84 @@ class HisaabCoreTest {
         assertEquals(10_000L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.remainingLockoutMs(lockoutUntil3, now + 5_000L))
         assertEquals(0L, com.ishtiaquddin.hisaab.ui.PinAttemptLimiter.remainingLockoutMs(lockoutUntil3, now + 20_000L))
     }
+
+    @Test
+    fun hardening_e2eeFingerprintAndSafetyNumberAreDeterministicAndDetectKeySubstitution() {
+        val alice = ChatE2EECrypto.generateKeyPair()
+        val bob = ChatE2EECrypto.generateKeyPair()
+        val mallory = ChatE2EECrypto.generateKeyPair()
+
+        assertTrue(ChatE2EECrypto.isValidPublicKey(alice.first))
+        assertFalse(ChatE2EECrypto.isValidPublicKey("not-a-valid-key"))
+
+        val fpBob = ChatE2EECrypto.publicKeyFingerprint(bob.first)
+        val fpMallory = ChatE2EECrypto.publicKeyFingerprint(mallory.first)
+        assertTrue(fpBob.isNotBlank())
+        assertTrue("Substituted key must produce a different fingerprint", fpBob != fpMallory)
+
+        val safetyAliceView = ChatE2EECrypto.safetyNumber(alice.first, bob.first, "Alice", "Bob")
+        val safetyBobView = ChatE2EECrypto.safetyNumber(bob.first, alice.first, "bob", "alice")
+        assertEquals("Both peers must see the exact same 60-digit safety number", safetyAliceView, safetyBobView)
+
+        val safetyMitm = ChatE2EECrypto.safetyNumber(alice.first, mallory.first, "Alice", "Bob")
+        assertTrue("MITM key substitution must change the safety number", safetyAliceView != safetyMitm)
+    }
+
+    @Test
+    fun hardening_e2eePreventsDowngradeAndRejectsMalformedCiphertext() {
+        val alice = ChatE2EECrypto.generateKeyPair()
+        val bob = ChatE2EECrypto.generateKeyPair()
+
+        val encrypted = ChatE2EECrypto.encrypt("Salam 5000", alice.second, bob.first, "alice", "bob")
+        val ok = ChatE2EECrypto.decryptWithStatus(encrypted, bob.second, alice.first, "bob", "alice", allowLegacyPlaintext = false)
+        assertTrue(ok is com.ishtiaquddin.hisaab.data.ChatDecryptionResult.Encrypted)
+        assertEquals("Salam 5000", (ok as com.ishtiaquddin.hisaab.data.ChatDecryptionResult.Encrypted).plaintext)
+
+        // Legacy plaintext is explicitly distinguished (not reported as Encrypted)
+        val legacy = ChatE2EECrypto.decryptWithStatus("Old message", bob.second, alice.first, "bob", "alice", allowLegacyPlaintext = true)
+        assertTrue(legacy is com.ishtiaquddin.hisaab.data.ChatDecryptionResult.LegacyPlaintext)
+
+        // Strict mode rejects unencrypted downgrade payloads
+        val downgraded = ChatE2EECrypto.decryptWithStatus("Downgraded plain", bob.second, alice.first, "bob", "alice", allowLegacyPlaintext = false)
+        assertTrue(downgraded is com.ishtiaquddin.hisaab.data.ChatDecryptionResult.Failed)
+
+        // Malformed or tampered E2EE1 payload is always rejected
+        val malformed = ChatE2EECrypto.decryptWithStatus("E2EE1:bad:cipher", bob.second, alice.first, "bob", "alice", allowLegacyPlaintext = true)
+        assertTrue(malformed is com.ishtiaquddin.hisaab.data.ChatDecryptionResult.Failed)
+    }
+
+    @Test
+    fun hardening_accountingRegressionRealisticMultiCurrencyDataset() {
+        val state = HisaabState(
+            settings = AppSettings(title = "Production Ledger", auditRate = "75.50", auditFee = "10", lockedDates = setOf("2026-12-28")),
+            parties = listOf(Party("Peshawar", "pkr", 0), Party("Kabul", "afn", 1)),
+            registerEntries = listOf(
+                RegisterEntry("r1", 0, "2026-12-28", sender = "Ali", branch = "Peshawar", aed = "100.50", pkr = "7550"),
+                RegisterEntry("r2", 1, "2026-12-29", sender = "Khan", branch = "Kabul", aed = "200.25", pkr = "15000")
+            ),
+            journalEntries = listOf(
+                JournalEntry("j1", 0, "2026-12-29", detail = "Opening", credit = "50000"),
+                JournalEntry("j2", 1, "2026-12-29", detail = "Expense", debit = "12500")
+            ),
+            khataAccounts = listOf(
+                KhataAccount("k1", 0, "2026-001", "Peshawar Trader", currency = "pkr"),
+                KhataAccount("k2", 1, "2026-002", "Dubai Gold", currency = "aed")
+            ),
+            khataEntries = listOf(
+                KhataEntry("ke1", "k1", 0, "2026-12-28", "09:00", "Sale", debit = "100000"),
+                KhataEntry("ke2", "k1", 1, "2026-12-29", "10:00", "Payment", credit = "35000"),
+                KhataEntry("ke3", "k2", 2, "2026-12-29", "11:00", "AED invoice", debit = "1250.75")
+            )
+        )
+        // Verify BigDecimal precision & backup round-trip
+        val pkrBal = UrduUtils.parseAmountBigDecimal("100000").subtract(UrduUtils.parseAmountBigDecimal("35000"))
+        assertEquals(0, BigDecimal("65000").compareTo(pkrBal))
+
+        val json = BackupManager.exportToDesktopV4Json(state, "2026-12-29")
+        val (restored, _) = BackupManager.parseDesktopV4Json(json)
+        assertEquals(2, restored.khataAccounts.size)
+        assertEquals(3, restored.khataEntries.size)
+        assertEquals("1250.75", restored.khataEntries.first { it.id == "ke3" }.debit)
+        assertEquals(setOf("2026-12-28"), restored.settings.lockedDates)
+    }
 }

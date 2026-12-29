@@ -10,12 +10,14 @@ import com.ishtiaquddin.hisaab.data.AdminUserSummary
 import com.ishtiaquddin.hisaab.data.AppSettings
 import com.ishtiaquddin.hisaab.data.BackupManager
 import com.ishtiaquddin.hisaab.data.BackupPreview
+import com.ishtiaquddin.hisaab.data.ChatDecryptionResult
 import com.ishtiaquddin.hisaab.data.ChatE2EECrypto
 import com.ishtiaquddin.hisaab.data.ChatMessageItem
 import com.ishtiaquddin.hisaab.data.ChatNotificationWorker
 import com.ishtiaquddin.hisaab.data.ChatSoundPlayer
 import com.ishtiaquddin.hisaab.data.ChatThreadSummary
 import com.ishtiaquddin.hisaab.data.CloudSyncManager
+import com.ishtiaquddin.hisaab.data.PeerKeyPinStatus
 import com.ishtiaquddin.hisaab.data.DailySummaryRow
 import com.ishtiaquddin.hisaab.data.DriveAccountInfo
 import com.ishtiaquddin.hisaab.data.DriveBackupFile
@@ -556,6 +558,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private var lastTypingHeartbeatMs = 0L
     private var chatKeyUploadedForUser: String = ""
     private val _chatPeerPublicKey = MutableStateFlow("")
+    private val _chatPeerKeyWarning = MutableStateFlow<PeerKeyPinStatus.KeyChanged?>(null)
+    val chatPeerKeyWarning: StateFlow<PeerKeyPinStatus.KeyChanged?> = _chatPeerKeyWarning.asStateFlow()
+    private val _chatSafetyNumber = MutableStateFlow("")
+    val chatSafetyNumber: StateFlow<String> = _chatSafetyNumber.asStateFlow()
 
     private val pusherSocket = PusherChatSocket(
         scope = viewModelScope,
@@ -656,21 +662,62 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun decryptChatText(raw: String, peerUsername: String, peerPublicKey: String): String {
-        if (!ChatE2EECrypto.isEncryptedPayload(raw)) return raw
+    private fun applyVerifiedPeerPublicKey(peer: String, serverPubKey: String) {
+        if (serverPubKey.isBlank()) return
         val me = _loggedInUsername.value
         val myKeys = cloudSync.getOrCreateChatE2EEKeyPair(me)
-        if (myKeys == null || peerPublicKey.isBlank()) {
-            return msg("🔒 انکرپٹڈ پیغام", "🔒 Encrypted message")
+        when (val status = cloudSync.verifyOrPinPeerPublicKey(me, peer, serverPubKey)) {
+            is PeerKeyPinStatus.Trusted -> {
+                _chatPeerPublicKey.value = serverPubKey.trim()
+                _chatPeerKeyWarning.value = null
+                _chatSafetyNumber.value = if (myKeys != null) {
+                    ChatE2EECrypto.safetyNumber(myKeys.first, serverPubKey.trim(), me, peer)
+                } else ""
+            }
+            is PeerKeyPinStatus.KeyChanged -> {
+                // Never silently trust a replacement key; warn user and pause sending until confirmed
+                _chatPeerKeyWarning.value = status
+            }
+            PeerKeyPinStatus.Missing -> Unit
         }
-        return ChatE2EECrypto.decrypt(
+    }
+
+    fun trustChangedPeerKey() {
+        val warning = _chatPeerKeyWarning.value ?: return
+        val me = _loggedInUsername.value
+        if (cloudSync.acceptChangedPeerPublicKey(me, warning.peerUsername, warning.newPublicKey)) {
+            _chatPeerPublicKey.value = warning.newPublicKey
+            _chatPeerKeyWarning.value = null
+            val myKeys = cloudSync.getOrCreateChatE2EEKeyPair(me)
+            _chatSafetyNumber.value = if (myKeys != null) {
+                ChatE2EECrypto.safetyNumber(myKeys.first, warning.newPublicKey, me, warning.peerUsername)
+            } else ""
+            showMessage(msg("✓ نئی انکرپشن کی کی تصدیق ہو گئی", "✓ New encryption key verified and trusted"))
+            refreshActiveChat()
+        }
+    }
+
+    private fun decryptChatText(raw: String, peerUsername: String, peerPublicKey: String): String {
+        val me = _loggedInUsername.value
+        val myKeys = cloudSync.getOrCreateChatE2EEKeyPair(me)
+        return when (val res = ChatE2EECrypto.decryptWithStatus(
             payload = raw,
-            myPrivBase64 = myKeys.second,
+            myPrivBase64 = myKeys?.second.orEmpty(),
             peerPubBase64 = peerPublicKey,
             userA = me,
-            userB = peerUsername
-        ).getOrElse {
-            msg("🔒 پرانی چابی سے انکرپٹڈ پیغام", "🔒 Encrypted with a different device key")
+            userB = peerUsername,
+            allowLegacyPlaintext = true
+        )) {
+            is ChatDecryptionResult.Encrypted -> res.plaintext
+            is ChatDecryptionResult.MediaMarker -> res.marker
+            is ChatDecryptionResult.LegacyPlaintext -> res.plaintext
+            is ChatDecryptionResult.Failed -> {
+                if (peerPublicKey.isBlank() || myKeys == null) {
+                    msg("🔒 انکرپٹڈ پیغام", "🔒 Encrypted message")
+                } else {
+                    msg("🔒 پرانی چابی سے انکرپٹڈ پیغام", "🔒 Encrypted with a different device key")
+                }
+            }
         }
     }
 
@@ -821,7 +868,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 when {
                     tab == MainTab.CHAT && peer != null -> {
                         cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
-                            if (resp.peerPublicKey.isNotBlank()) _chatPeerPublicKey.value = resp.peerPublicKey
+                            if (resp.peerPublicKey.isNotBlank()) applyVerifiedPeerPublicKey(peer, resp.peerPublicKey)
                             val hidden = getHiddenMessageIds()
                             _chatMessages.value = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
                                 .filterNot { it.id in hidden }
@@ -873,7 +920,12 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun openChatWith(username: String) {
         _activeChatPeer.value = username
         val thread = _chatThreads.value.find { it.username.equals(username, ignoreCase = true) }
-        _chatPeerPublicKey.value = thread?.chatPublicKey.orEmpty()
+        _chatPeerPublicKey.value = ""
+        _chatPeerKeyWarning.value = null
+        _chatSafetyNumber.value = ""
+        thread?.chatPublicKey?.takeIf { it.isNotBlank() }?.let { peerKey ->
+            applyVerifiedPeerPublicKey(username, peerKey)
+        }
         _chatPeerOnline.value = thread?.isOnline == true
         _chatPeerLastSeenMs.value = thread?.lastSeenMs ?: 0L
         _chatMessages.value = emptyList()
@@ -885,6 +937,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val hadPeer = _activeChatPeer.value != null
         _activeChatPeer.value = null
         _chatPeerPublicKey.value = ""
+        _chatPeerKeyWarning.value = null
+        _chatSafetyNumber.value = ""
         _chatPeerLastSeenMs.value = 0L
         _chatPeerTyping.value = false
         if (hadPeer) {
@@ -902,7 +956,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 ensureAndUploadChatKey()
                 cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
-                    if (resp.peerPublicKey.isNotBlank()) _chatPeerPublicKey.value = resp.peerPublicKey
+                    if (resp.peerPublicKey.isNotBlank()) applyVerifiedPeerPublicKey(peer, resp.peerPublicKey)
                     val hidden = getHiddenMessageIds()
                     _chatMessages.value = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
                         .filterNot { it.id in hidden }
@@ -966,6 +1020,15 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             showMessage(msg("چیٹ کے لیے انٹرنیٹ اور لاگ ان ضروری ہے", "Internet & sign-in required for chat"))
             return
         }
+        if (_chatPeerKeyWarning.value != null) {
+            showMessage(
+                msg(
+                    "اس یوزر کی سیکیورٹی کی بدل گئی ہے — پہلے نئی کی کی تصدیق کریں",
+                    "Security key changed for $peer — verify and trust the new key first"
+                )
+            )
+            return
+        }
         launchSafely {
             _chatSending.value = true
             try {
@@ -1021,6 +1084,15 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         if (_chatSending.value) return
         if (!cloudSync.isEnabled) {
             showMessage(msg("چیٹ کے لیے انٹرنیٹ اور لاگ ان ضروری ہے", "Internet & sign-in required for chat"))
+            return
+        }
+        if (_chatPeerKeyWarning.value != null) {
+            showMessage(
+                msg(
+                    "اس یوزر کی سیکیورٹی کی بدل گئی ہے — پہلے نئی کی کی تصدیق کریں",
+                    "Security key changed for $peer — verify and trust the new key first"
+                )
+            )
             return
         }
         launchSafely {

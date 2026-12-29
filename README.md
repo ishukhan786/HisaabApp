@@ -1,6 +1,6 @@
 # HisaabApp — Mobile Accounting, Customer Khata & Encrypted Team Chat
 
-**Current Version:** `v2.5.37` (`versionCode: 153`)  
+**Current Version:** `v2.5.41` (`versionCode: 157`)  
 **Platform:** Android (Kotlin, Jetpack Compose, Material 3)  
 **Languages:** Urdu (RTL) & English (LTR) with Light & Dark Mode
 
@@ -37,14 +37,14 @@
 - **Configurable Number Formatting:** Switch between Pakistani (`1,00,000`) and American (`100,000`) comma formats in Settings.
 
 ### 5. Offline-First SQLite, Cloud Sync & Google Drive Backup
-- **Offline SQLite (`DB_VERSION = 8`):** Fast WAL-mode local database with performance indexes for large ledgers (10k–100k+ records) and non-destructive schema upgrades.
+- **Offline SQLite (`DB_VERSION = 9`):** Fast WAL-mode local database with transactional non-destructive migrations, performance indexes for large ledgers (10k–100k+ records), and synced recycle-bin tombstones.
 - **Multi-Device Cloud Sync:** 3-way merge across devices with conflict/orphan protection, gzip payload compression with automatic plain-text fallback, and server-verified revision checks.
 - **Per-User Google Drive Auto-Backup:** Each logged-in user connects their own Google account independently; supports auto-backup on app close, versioned retention, exponential retry backoff, and safe restore preview with checksum verification.
 - **JSON & CSV Import/Export:** Full local backup export/import with integrity validation and restore safety warnings.
 
 ### 6. End-to-End Encrypted (E2EE) Team Chat
-- **True E2EE (`E2EE1:`):** User-to-user messaging secured with ECDH (`secp256r1`) + HKDF-SHA256 + AES-256-GCM; private keys never leave the device.
-- **Real-Time WebSocket (Pusher Channels):** Instant message delivery, live typing indicator (`typing...`), online/offline green/gray status dots, last-seen timestamps, and read receipts (`✓` / `✓✓`).
+- **True E2EE (`E2EE1:`):** User-to-user messaging secured with ECDH (`secp256r1`) + HKDF-SHA256 + AES-256-GCM, TOFU peer public-key pinning with key-change warnings, and 60-digit Safety Number verification; private keys never leave the device.
+- **Real-Time WebSocket (Pusher Channels):** Instant message delivery, live typing indicator (`typing...`), online/offline green/gray status dots, last-seen timestamps, and 3-state WhatsApp ticks (1 gray Sent, 2 gray Delivered, 2 blue Seen).
 - **Photo & Voice Note Messaging (Zero Permanent Cloud Media):**
   - Send compressed E2EE photos with full-screen preview and one-tap **Save to Gallery** (`Pictures/HisaabChat`).
   - WhatsApp-style **Voice Recording**: **Soft tap** for hands-free recording or **Long-press & hold** (slide left to cancel, release to send).
@@ -56,7 +56,7 @@
 ### 7. Security & Multi-User Administration
 - **Encrypted Credential Storage:** Session Bearer tokens, admin flags, and App Lock PINs are encrypted with **AndroidKeyStore** (`SecureCredentialStore`).
 - **Expiring Sliding Sessions:** Per-user Bearer tokens with sliding 24h refresh, 7-day hard cap, graceful handling of transient server blips, and offline read-only mode when re-login is needed.
-- **App Lock PIN:** Optional 4–8 digit PIN lock on app open.
+- **App Lock PIN:** Optional 4–8 digit PIN lock that re-locks on background return (preserving rotation and file-picker/sign-in flows) with persistent escalating lockout delays after failed attempts.
 - **Safe Logout:** Syncs to Cloud and backs up to Google Drive before clearing local data; cleans local chat state and cached media files on sign-out.
 - **Admin Controls & User Inspection:** Server-enforced Admin role for managing users, updating credentials, and inspecting user Khata/Journal/Register reports.
 - **User Profile:** View profile details, update username/password, and upload a custom profile photo synced across chat and admin views.

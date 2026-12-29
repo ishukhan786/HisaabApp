@@ -129,23 +129,58 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) createSyncedIdsTable(db)
-        if (oldVersion < 3) createKhataTrashTable(db)
-        if (oldVersion < 4) {
-            runCatching { db.execSQL("ALTER TABLE khata_entries ADD COLUMN entry_time TEXT NOT NULL DEFAULT ''") }
-            runCatching { db.execSQL("ALTER TABLE khata_trash ADD COLUMN entry_time TEXT NOT NULL DEFAULT ''") }
+        val ownTransaction = !db.inTransaction()
+        if (ownTransaction) db.beginTransaction()
+        try {
+            if (oldVersion < 2) createSyncedIdsTable(db)
+            if (oldVersion < 3) createKhataTrashTable(db)
+            if (oldVersion < 4) {
+                addColumnIfMissing(db, "khata_entries", "entry_time", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "khata_trash", "entry_time", "TEXT NOT NULL DEFAULT ''")
+            }
+            if (oldVersion < 5) createKhataAccountTrashTable(db)
+            if (oldVersion < 6) createPerformanceIndexes(db)
+            if (oldVersion < 7) {
+                addColumnIfMissing(db, "app_settings", "profile_photo", "TEXT NOT NULL DEFAULT ''")
+            }
+            if (oldVersion < 8) {
+                createChatMediaTable(db)
+            }
+            if (oldVersion < 9) {
+                createTrashTombstonesTable(db)
+            }
+            if (ownTransaction) db.setTransactionSuccessful()
+        } finally {
+            if (ownTransaction) db.endTransaction()
         }
-        if (oldVersion < 5) createKhataAccountTrashTable(db)
-        if (oldVersion < 6) createPerformanceIndexes(db)
-        if (oldVersion < 7) {
-            runCatching { db.execSQL("ALTER TABLE app_settings ADD COLUMN profile_photo TEXT NOT NULL DEFAULT ''") }
+    }
+
+    /** Explicitly checks PRAGMA table_info before ALTER TABLE — never swallows real SQLite failures. */
+    internal fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean {
+        db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            if (nameIdx < 0) return false
+            while (c.moveToNext()) {
+                if (c.getString(nameIdx).equals(column, ignoreCase = true)) return true
+            }
         }
-        if (oldVersion < 8) {
-            createChatMediaTable(db)
+        return false
+    }
+
+    private fun addColumnIfMissing(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        if (!hasColumn(db, table, column)) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
         }
-        if (oldVersion < 9) {
-            createTrashTombstonesTable(db)
+    }
+
+    /** Verifies SQLite schema & foreign-key integrity without modifying any user records. */
+    fun verifyDatabaseIntegrity(db: SQLiteDatabase = readableDatabase): Boolean {
+        val integrityOk = db.rawQuery("PRAGMA integrity_check", null).use { c ->
+            c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)
         }
+        if (!integrityOk) return false
+        val fkViolations = db.rawQuery("PRAGMA foreign_key_check", null).use { c -> c.count }
+        return fkViolations == 0
     }
 
     private fun createTrashTombstonesTable(db: SQLiteDatabase) {

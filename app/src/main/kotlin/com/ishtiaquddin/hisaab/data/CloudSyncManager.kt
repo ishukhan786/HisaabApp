@@ -43,6 +43,17 @@ data class ChatThreadSummary(
     val lastMessageAtMs: Long = 0L
 )
 
+sealed class PeerKeyPinStatus {
+    data class Trusted(val fingerprint: String) : PeerKeyPinStatus()
+    data class KeyChanged(
+        val peerUsername: String,
+        val oldFingerprint: String,
+        val newFingerprint: String,
+        val newPublicKey: String
+    ) : PeerKeyPinStatus()
+    object Missing : PeerKeyPinStatus()
+}
+
 data class ChatMessageItem(
     val id: String,
     val fromUsername: String,
@@ -236,7 +247,7 @@ class CloudSyncManager(context: Context) {
         if (!isEnabled) return
         if (!shouldRefreshToken(nowMs, authTokenExpiresAtMs, authTokenMaxExpiresAtMs)) return
         val capturedSessionGen = sessionId
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/auth/refresh").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -288,7 +299,7 @@ class CloudSyncManager(context: Context) {
             if (serverUrl.isEmpty()) {
                 return@withContext Result.failure(IllegalStateException("Server URL is not configured."))
             }
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/auth/login").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -386,7 +397,7 @@ class CloudSyncManager(context: Context) {
                 IllegalArgumentException("نیا پاس ورڈ کم از کم $MIN_NEW_PASSWORD_LENGTH حروف/ہندسوں کا ہونا چاہیے (حروف اور ہندسے دونوں استعمال کر سکتے ہیں)")
             )
         }
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/auth/change-password").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -434,7 +445,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun fetchAdminUsers(): Result<List<AdminUserSummary>> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Session expired or sync not configured"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/admin/users").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -449,7 +460,7 @@ class CloudSyncManager(context: Context) {
                 val msg = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
                 error(msg.ifBlank { "HTTP $code" })
             }
-            val arr = JSONObject(body).optJSONArray("users") ?: return@runCatching emptyList()
+            val arr = JSONObject(body).optJSONArray("users") ?: return@runCatchingNonFatal emptyList()
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
@@ -472,7 +483,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun createAdminUser(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Session expired or sync not configured"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/admin/users").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -500,7 +511,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun fetchAdminUserState(username: String): Result<HisaabState?> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Session expired or sync not configured"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val encoded = URLEncoder.encode(username, "UTF-8").replace("+", "%20")
             val conn = (URL("$base/api/admin/user-state/$encoded").openConnection() as HttpURLConnection).apply {
@@ -517,7 +528,7 @@ class CloudSyncManager(context: Context) {
                 error(msg.ifBlank { "HTTP $code" })
             }
             val root = JSONObject(body)
-            val stObj = root.optJSONObject("state") ?: return@runCatching null
+            val stObj = root.optJSONObject("state") ?: return@runCatchingNonFatal null
             BackupManager.parseDesktopV4Json(stObj.toString(), AppSettings()).first
         }
     }
@@ -536,7 +547,7 @@ class CloudSyncManager(context: Context) {
         if (cleanNewPass.isNotEmpty() && cleanNewPass.length < MIN_NEW_PASSWORD_LENGTH) {
             return@withContext Result.failure(IllegalArgumentException("Password must be at least $MIN_NEW_PASSWORD_LENGTH characters."))
         }
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val encoded = URLEncoder.encode(targetUsername, "UTF-8").replace("+", "%20")
             val conn = (URL("$base/api/admin/users/$encoded").openConnection() as HttpURLConnection).apply {
@@ -560,7 +571,7 @@ class CloudSyncManager(context: Context) {
                 val msg = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
                 error(msg.ifBlank { "HTTP $code" })
             }
-            runCatching { JSONObject(body).optString("username") }
+            runCatchingNonFatal { JSONObject(body).optString("username") }
                 .getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: cleanNewUser.ifBlank { targetUsername }
@@ -569,7 +580,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun deleteAdminUser(username: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Session expired or sync not configured"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val encoded = URLEncoder.encode(username, "UTF-8").replace("+", "%20")
             val conn = (URL("$base/api/admin/users/$encoded").openConnection() as HttpURLConnection).apply {
@@ -606,9 +617,59 @@ class CloudSyncManager(context: Context) {
         return if (ok1 && ok2) pub to priv else null
     }
 
+    /**
+     * Trust-On-First-Use (TOFU) peer public key pinning stored encrypted in [SecureCredentialStore].
+     * Never silently replaces an already-pinned peer key when the server returns a different key.
+     */
+    fun verifyOrPinPeerPublicKey(
+        myUsername: String,
+        peerUsername: String,
+        serverPeerPublicKey: String
+    ): PeerKeyPinStatus {
+        val cleanKey = serverPeerPublicKey.trim()
+        if (cleanKey.isBlank() || !ChatE2EECrypto.isValidPublicKey(cleanKey)) {
+            return PeerKeyPinStatus.Missing
+        }
+        val meSlug = myUsername.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+        val peerSlug = peerUsername.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+        if (meSlug.isEmpty() || peerSlug.isEmpty()) return PeerKeyPinStatus.Missing
+        val pinPrefKey = "chat_pin_${meSlug}_$peerSlug"
+        val pinned = SecureCredentialStore.getSecret(authPrefs, pinPrefKey).trim()
+        val newFp = ChatE2EECrypto.publicKeyFingerprint(cleanKey)
+        if (pinned.isBlank()) {
+            SecureCredentialStore.putSecret(authPrefs, pinPrefKey, cleanKey)
+            return PeerKeyPinStatus.Trusted(newFp)
+        }
+        if (pinned == cleanKey) {
+            return PeerKeyPinStatus.Trusted(newFp)
+        }
+        val oldFp = ChatE2EECrypto.publicKeyFingerprint(pinned)
+        return PeerKeyPinStatus.KeyChanged(
+            peerUsername = peerUsername,
+            oldFingerprint = oldFp,
+            newFingerprint = newFp,
+            newPublicKey = cleanKey
+        )
+    }
+
+    /** Explicitly trusts a rotated/changed peer public key after user verification. */
+    fun acceptChangedPeerPublicKey(
+        myUsername: String,
+        peerUsername: String,
+        newPublicKey: String
+    ): Boolean {
+        val cleanKey = newPublicKey.trim()
+        if (!ChatE2EECrypto.isValidPublicKey(cleanKey)) return false
+        val meSlug = myUsername.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+        val peerSlug = peerUsername.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+        if (meSlug.isEmpty() || peerSlug.isEmpty()) return false
+        val pinPrefKey = "chat_pin_${meSlug}_$peerSlug"
+        return SecureCredentialStore.putSecret(authPrefs, pinPrefKey, cleanKey).isSuccess
+    }
+
     suspend fun registerFcmToken(fcmToken: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/chat/fcm-token").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -632,7 +693,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun uploadChatPublicKey(publicKey: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isEnabled || publicKey.isBlank()) return@withContext Result.failure(IllegalStateException("Not ready"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/chat/public-key").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -653,7 +714,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun fetchPusherConfig(): Result<Triple<Boolean, String, String>> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/chat/pusher-config").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -677,7 +738,7 @@ class CloudSyncManager(context: Context) {
     suspend fun authenticatePusherChannel(socketId: String, channelName: String): Result<String> =
         withContext(Dispatchers.IO) {
             if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-            runCatching {
+            runCatchingNonFatal {
                 val base = normalizeBaseUrl(serverUrl)
                 val conn = (URL("$base/api/chat/pusher-auth").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
@@ -702,7 +763,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun sendChatHeartbeat(typingTo: String? = null): Result<Int> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/chat/heartbeat").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -726,7 +787,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun fetchChatThreads(): Result<Pair<List<ChatThreadSummary>, Int>> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/chat/threads").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -748,7 +809,7 @@ class CloudSyncManager(context: Context) {
     suspend fun fetchChatMessages(withUsername: String, markRead: Boolean = true): Result<ChatMessagesResponse> =
         withContext(Dispatchers.IO) {
             if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-            runCatching {
+            runCatchingNonFatal {
                 val base = normalizeBaseUrl(serverUrl)
                 val encoded = URLEncoder.encode(withUsername, "UTF-8").replace("+", "%20")
                 val markParam = if (markRead) "1" else "0"
@@ -774,7 +835,7 @@ class CloudSyncManager(context: Context) {
             if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
             val cleanText = text.trim()
             if (cleanText.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Empty message"))
-            runCatching {
+            runCatchingNonFatal {
                 val base = normalizeBaseUrl(serverUrl)
                 val conn = (URL("$base/api/chat/send").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
@@ -816,7 +877,7 @@ class CloudSyncManager(context: Context) {
         encryptedPayload: String
     ): Result<Pair<String, ChatMessageItem>> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/chat/send-media").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -858,7 +919,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun fetchChatMedia(mediaId: String): Result<Triple<String, Long, String>> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val encoded = URLEncoder.encode(mediaId, "UTF-8")
             val conn = (URL("$base/api/chat/media/$encoded").openConnection() as HttpURLConnection).apply {
@@ -885,7 +946,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun ackDeleteChatMedia(mediaId: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val encoded = URLEncoder.encode(mediaId, "UTF-8")
             val conn = (URL("$base/api/chat/media/$encoded").openConnection() as HttpURLConnection).apply {
@@ -903,7 +964,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun ackChatDelivered(fromUsername: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/chat/delivered").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -926,7 +987,7 @@ class CloudSyncManager(context: Context) {
 
     suspend fun deleteChatMessage(messageId: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val encoded = URLEncoder.encode(messageId, "UTF-8")
             val conn = (URL("$base/api/chat/message/$encoded").openConnection() as HttpURLConnection).apply {
@@ -957,7 +1018,7 @@ class CloudSyncManager(context: Context) {
         if (serverUrl.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("Server URL is not configured."))
         }
-        runCatching {
+        runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/auth/register").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -1383,7 +1444,7 @@ class CloudSyncManager(context: Context) {
             if (raw.isBlank()) {
                 emptyMap()
             } else {
-                runCatching {
+                runCatchingNonFatal {
                     val obj = JSONObject(raw)
                     val map = LinkedHashMap<String, String>()
                     obj.keys().forEach { k -> map[k] = obj.optString(k, "") }
@@ -1524,7 +1585,7 @@ class CloudSyncManager(context: Context) {
                 val serverRev = root.optLong("serverRevision", 0L)
                 val serverStateObj = root.optJSONObject("serverState")
                 val parsedServer = serverStateObj?.let {
-                    runCatching { BackupManager.parseDesktopV4Json(it.toString(), settings).first }.getOrNull()
+                    runCatchingNonFatal { BackupManager.parseDesktopV4Json(it.toString(), settings).first }.getOrNull()
                 }
                 return PushOutcome.Conflict(serverRevision = serverRev, serverState = parsedServer)
             }
@@ -1537,13 +1598,45 @@ class CloudSyncManager(context: Context) {
         }
     }
 
+    /**
+     * Reads an HTTP response body with a strict upper bound ([MAX_RESPONSE_BYTES]) to prevent OOM
+     * from oversized/malformed responses, and always disconnects the underlying [HttpURLConnection].
+     */
     private fun readResponseBody(conn: HttpURLConnection): String {
-        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-        if (stream == null) return ""
-        return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+        return try {
+            val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+            if (stream == null) return ""
+            stream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_RESPONSE_BYTES) {
+                        throw IllegalStateException("Server response exceeded maximum allowed size")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
+        } finally {
+            runCatchingNonFatal { conn.disconnect() }
+        }
+    }
+
+    /** Coroutine-safe equivalent of [runCatching] that never swallows [CancellationException]. */
+    private inline fun <T> runCatchingNonFatal(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     companion object {
+        private const val MAX_RESPONSE_BYTES = 16 * 1024 * 1024 // 16 MB safety ceiling
         private const val MAX_SYNC_PASSES = 3
         private const val SESSION_CHANGED_MESSAGE = "لاگ اِن سیشن بدل گیا — دوبارہ سنک دبائیں"
         private const val PARTIES = "parties"

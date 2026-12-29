@@ -191,8 +191,10 @@ class ChatNotificationWorker(
                 .build()
 
             if (hasNotificationPermission(appCtx)) {
-                runCatching {
+                try {
                     NotificationManagerCompat.from(appCtx).notify(NOTIFICATION_ID, notification)
+                } catch (_: SecurityException) {
+                    // Permission revoked concurrently on Android 13+; ignore safely.
                 }
             }
         }
