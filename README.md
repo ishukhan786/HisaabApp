@@ -1,6 +1,6 @@
 # HisaabApp — Mobile Accounting, Customer Khata & Encrypted Team Chat
 
-**Current Version:** `v2.5.42` (`versionCode: 158`)  
+**Current Version:** `v2.5.43` (`versionCode: 159`)  
 **Platform:** Android (Kotlin, Jetpack Compose, Material 3)  
 **Languages:** Urdu (RTL) & English (LTR) with Light & Dark Mode
 
@@ -60,6 +60,17 @@
 - **Safe Logout:** Syncs to Cloud and backs up to Google Drive before clearing local data; cleans local chat state and cached media files on sign-out.
 - **Admin Controls & User Inspection:** Server-enforced Admin role for managing users, updating credentials, and inspecting user Khata/Journal/Register reports.
 - **User Profile:** View profile details, update username/password, and upload a custom profile photo synced across chat and admin views.
+
+### 8. E2EE Trust Model, Safety Numbers & Known Backend Limitations
+- **`FirstTimeTrusted` (Trusted on Device · Unverified):** When you chat with a contact for the first time, their NIST P-256 (`secp256r1`) public key is pinned locally in Android Keystore-backed storage (Trust-On-First-Use). This protects against later silent key swaps, but the identity has **not** yet been independently verified out-of-band.
+- **`Verified` (Independently Verified):** A contact's key becomes `Verified` **only** after you enter/paste their exact 60-digit Safety Number (or `HISAAB-E2EE-SN1:` share code) obtained out-of-band (in person or via voice call) and the ViewModel/trust manager confirms a constant-time (`MessageDigest.isEqual`) match against the locally recalculated Safety Number. Blank, whitespace-only, non-digit, wrong-length, or mismatched inputs are always rejected.
+- **Safety Number Verification Procedure:**
+  1. Open the chat with the contact and tap the E2EE status line under their name in the header.
+  2. Share or read your 60-digit Safety Number (or tap **Copy Code**) over an independent channel (in person / phone call).
+  3. Paste or enter the contact's 60-digit Safety Number into the verification input and tap **Verify** (or **Verify & Accept** after a key change).
+- **Changed-Key & Corrupted-Pin Warning Behavior:** If the server returns a different public key than the pinned key (`KeyChanged`), or if the local pin is unreadable (`CorruptedPin`), sending text, photos, and voice notes is **blocked immediately**. You can either compare Safety Numbers and choose **Verify & Accept** (`Verified`), or explicitly choose **Accept Without Verification** (`FirstTimeTrusted`, which clears any prior `Verified` badge).
+- **Strict E2EE & Legacy Compatibility:** All new and key-pinned conversations default to **`STRICT_E2EE`** and reject unencrypted plaintext payloads. Historical pre-E2EE conversations are isolated behind an explicit `LEGACY_COMPAT` mode; once a conversation is in `STRICT_E2EE`, it cannot be silently downgraded. Malformed `E2EE1:` envelopes, AES-GCM authentication failures, and unsupported protocol versions (e.g., `E2EE2:`) are rejected in **all** modes.
+- **Known Backend Security Limitations:** Client-side E2EE hardening in this repository does not by itself audit or guarantee backend authorization, server-side key-change audit logging / key transparency, or server-side rate limiting and media TTL enforcement. Complete end-to-end security requires an independent security review of the separate `hisaab-backend` service.
 
 ---
 

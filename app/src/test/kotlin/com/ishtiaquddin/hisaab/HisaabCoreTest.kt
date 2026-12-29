@@ -1944,8 +1944,10 @@ class HisaabCoreTest {
     fun v2542_peerKeyPinningFirstTimeMatchChangedInvalidAndCorrupted() {
         val store = InMemoryPinStore()
         val trust = com.ishtiaquddin.hisaab.data.ChatKeyTrustManager(store)
+        val aliceKey = ChatE2EECrypto.generateKeyPair().first
         val bobKey1 = ChatE2EECrypto.generateKeyPair().first
         val bobKey2 = ChatE2EECrypto.generateKeyPair().first
+        val snBob1 = ChatE2EECrypto.safetyNumber(aliceKey, bobKey1, "alice", "bob")
 
         // 1. First-time pinning returns FirstTimeTrusted (NOT Verified)
         val s1 = trust.verifyOrPinPeerPublicKey("alice", "bob", bobKey1)
@@ -1957,8 +1959,8 @@ class HisaabCoreTest {
         val s2 = trust.verifyOrPinPeerPublicKey("alice", "bob", bobKey1)
         assertTrue(s2 is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
 
-        // 3. Explicit Safety Number verification upgrades to Verified
-        val v1 = trust.markPeerKeyVerified("alice", "bob", bobKey1)
+        // 3. Explicit Safety Number verification with matching 60-digit code upgrades to Verified
+        val v1 = trust.verifyPinnedPeerKey("alice", "bob", aliceKey, bobKey1, snBob1)
         assertTrue(v1 is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
         val s3 = trust.verifyOrPinPeerPublicKey("alice", "bob", bobKey1)
         assertTrue(s3 is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
@@ -1993,7 +1995,9 @@ class HisaabCoreTest {
     fun v2542_secureKeyPinStorageFailureNeverReportsTrusted() {
         val store = InMemoryPinStore(failWrites = true)
         val trust = com.ishtiaquddin.hisaab.data.ChatKeyTrustManager(store)
+        val aliceKey = ChatE2EECrypto.generateKeyPair().first
         val bobKey = ChatE2EECrypto.generateKeyPair().first
+        val sn = ChatE2EECrypto.safetyNumber(aliceKey, bobKey, "alice", "bob")
 
         // First-time pin write failure MUST return StorageFailure and block sending
         val status = trust.verifyOrPinPeerPublicKey("alice", "bob", bobKey)
@@ -2001,17 +2005,21 @@ class HisaabCoreTest {
         assertFalse(status.isUsableForEncryption)
         assertEquals(null, status.verifiedPublicKeyOrNull)
 
-        // Accept changed key write failure MUST also return StorageFailure
-        val acceptStatus = trust.acceptChangedPeerPublicKey("alice", "bob", bobKey, markVerified = true)
-        assertTrue(acceptStatus is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.StorageFailure)
-        assertFalse(acceptStatus.isUsableForEncryption)
+        // Accept changed key (verified or unverified) write failure MUST return StorageFailure
+        val acceptVerifiedStatus = trust.verifyAndAcceptChangedPeerPublicKey("alice", "bob", aliceKey, bobKey, sn)
+        assertTrue(acceptVerifiedStatus is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.StorageFailure)
+        assertFalse(acceptVerifiedStatus.isUsableForEncryption)
+        val acceptUnverifiedStatus = trust.acceptChangedPeerPublicKeyUnverified("alice", "bob", bobKey)
+        assertTrue(acceptUnverifiedStatus is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.StorageFailure)
+        assertFalse(acceptUnverifiedStatus.isUsableForEncryption)
 
         // Now allow initial pin, then fail verification write
         store.failWrites = false
         assertTrue(trust.verifyOrPinPeerPublicKey("alice", "bob", bobKey) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
         store.failWrites = true
-        val verifyStatus = trust.markPeerKeyVerified("alice", "bob", bobKey)
+        val verifyStatus = trust.verifyPinnedPeerKey("alice", "bob", aliceKey, bobKey, sn)
         assertTrue(verifyStatus is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.StorageFailure)
+        assertFalse(verifyStatus.isUsableForEncryption)
     }
 
     @Test
@@ -2117,16 +2125,126 @@ class HisaabCoreTest {
     fun v2542_accountSwitchingIsolatesPeerKeyPinsAndVerification() {
         val store = InMemoryPinStore()
         val trust = com.ishtiaquddin.hisaab.data.ChatKeyTrustManager(store)
+        val userAKey = ChatE2EECrypto.generateKeyPair().first
         val peerKeyForUserA = ChatE2EECrypto.generateKeyPair().first
         val peerKeyForUserB = ChatE2EECrypto.generateKeyPair().first
+        val snA = ChatE2EECrypto.safetyNumber(userAKey, peerKeyForUserA, "userA", "supplier")
 
         // User A pins & verifies peer "supplier"
         assertTrue(trust.verifyOrPinPeerPublicKey("userA", "supplier", peerKeyForUserA) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
-        assertTrue(trust.markPeerKeyVerified("userA", "supplier", peerKeyForUserA) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
+        assertTrue(trust.verifyPinnedPeerKey("userA", "supplier", userAKey, peerKeyForUserA, snA) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
 
         // Switching to User B must NOT inherit User A's pin or Verified badge for "supplier"
         val userBStatus = trust.verifyOrPinPeerPublicKey("userB", "supplier", peerKeyForUserB)
         assertTrue(userBStatus is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
         assertTrue(trust.verifyOrPinPeerPublicKey("userA", "supplier", peerKeyForUserA) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
+    }
+
+    @Test
+    fun v2543_safetyNumberBlankWhitespaceInvalidLengthNonDigitAndMismatchAllRejected() {
+        val store = InMemoryPinStore()
+        val trust = com.ishtiaquddin.hisaab.data.ChatKeyTrustManager(store)
+        val alice = ChatE2EECrypto.generateKeyPair()
+        val bob1 = ChatE2EECrypto.generateKeyPair()
+        val bob2 = ChatE2EECrypto.generateKeyPair()
+
+        // Pin initial key
+        assertTrue(trust.verifyOrPinPeerPublicKey("alice", "bob", bob1.first) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
+        val correctSn1 = ChatE2EECrypto.safetyNumber(alice.first, bob1.first, "alice", "bob")
+        val correctSn2 = ChatE2EECrypto.safetyNumber(alice.first, bob2.first, "alice", "bob")
+        val wrongSn = correctSn1.filter { it in '0'..'9' }.dropLast(1) + if (correctSn1.last() == '0') '1' else '0'
+        val nonDigit60 = "A" + correctSn1.filter { it in '0'..'9' }
+        val shortSn = "12345 67890"
+        val longSn = correctSn1.filter { it in '0'..'9' } + "9"
+
+        val invalidCandidates = listOf("", "   \n\t  ", shortSn, longSn, "abcdef", nonDigit60, wrongSn)
+
+        // None of the invalid/blank/mismatched inputs can verify a pinned key
+        for (bad in invalidCandidates) {
+            assertFalse("Input '$bad' must NOT match Safety Number", ChatE2EECrypto.matchesSafetyNumber(correctSn1, bad))
+            val res = trust.verifyPinnedPeerKey("alice", "bob", alice.first, bob1.first, bad)
+            assertTrue("Input '$bad' must return VerificationFailed", res is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.VerificationFailed)
+            // Pin remains FirstTimeTrusted (NOT Verified)
+            assertTrue(trust.verifyOrPinPeerPublicKey("alice", "bob", bob1.first) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
+        }
+
+        // Exact matching Safety Number DOES verify the pinned key
+        val verified1 = trust.verifyPinnedPeerKey("alice", "bob", alice.first, bob1.first, correctSn1)
+        assertTrue(verified1 is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
+        assertTrue(trust.verifyOrPinPeerPublicKey("alice", "bob", bob1.first) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
+
+        // Now Bob's key changes — old verification MUST NOT authorize bob2
+        val changed = trust.verifyOrPinPeerPublicKey("alice", "bob", bob2.first)
+        assertTrue(changed is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.KeyChanged)
+        assertFalse(changed.isUsableForEncryption)
+
+        // Blank, whitespace, invalid, or old Safety Number MUST NOT accept or verify bob2
+        for (bad in invalidCandidates + correctSn1) {
+            val res = trust.verifyAndAcceptChangedPeerPublicKey("alice", "bob", alice.first, bob2.first, bad)
+            assertTrue("Changed-key reject failed for '$bad'", res is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.VerificationFailed)
+            // Stored pin must remain bob1 (untouched!)
+            assertTrue(trust.verifyOrPinPeerPublicKey("alice", "bob", bob1.first) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
+        }
+
+        // Accepting bob2 WITHOUT comparison MUST result in FirstTimeTrusted (NOT Verified) and clear prior Verified
+        val unverifiedAccept = trust.acceptChangedPeerPublicKeyUnverified("alice", "bob", bob2.first)
+        assertTrue(unverifiedAccept is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
+        assertTrue(trust.verifyOrPinPeerPublicKey("alice", "bob", bob2.first) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.FirstTimeTrusted)
+
+        // Verifying bob2 with exact matching Safety Number (or share payload) marks it Verified
+        val payload2 = ChatE2EECrypto.safetyNumberSharePayload(bob2.first, alice.first, "bob", "alice")
+        val verified2 = trust.verifyAndAcceptChangedPeerPublicKey("alice", "bob", alice.first, bob2.first, payload2)
+        assertTrue(verified2 is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
+        assertTrue(trust.verifyOrPinPeerPublicKey("alice", "bob", bob2.first) is com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Verified)
+    }
+
+    @Test
+    fun v2543_exactP256CurveValidationRejectsOtherCurvesAndMalformedKeys() {
+        // 1. Valid secp256r1 / NIST P-256 key is accepted
+        val p256 = ChatE2EECrypto.generateKeyPair()
+        assertTrue(ChatE2EECrypto.isValidPublicKey(p256.first))
+
+        // 2. Non-P-256 EC curves (secp384r1, secp521r1) are rejected
+        for (curve in listOf("secp384r1", "secp521r1")) {
+            val kpg = java.security.KeyPairGenerator.getInstance("EC").apply {
+                initialize(java.security.spec.ECGenParameterSpec(curve))
+            }
+            val b64 = java.util.Base64.getEncoder().encodeToString(kpg.generateKeyPair().public.encoded)
+            assertFalse("Curve $curve must be rejected", ChatE2EECrypto.isValidPublicKey(b64))
+        }
+
+        // 3. RSA key (non-EC) is rejected
+        val rsaKey = java.security.KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair().public
+        val rsaB64 = java.util.Base64.getEncoder().encodeToString(rsaKey.encoded)
+        assertFalse("RSA key must be rejected", ChatE2EECrypto.isValidPublicKey(rsaB64))
+
+        // 4. Malformed / truncated / garbage Base64 keys are rejected
+        assertFalse(ChatE2EECrypto.isValidPublicKey(""))
+        assertFalse(ChatE2EECrypto.isValidPublicKey("   "))
+        assertFalse(ChatE2EECrypto.isValidPublicKey("!!!not-base64!!!"))
+        assertFalse(ChatE2EECrypto.isValidPublicKey(java.util.Base64.getEncoder().encodeToString(ByteArray(64) { 0x42 })))
+        // Truncated valid P-256 key
+        val rawP256 = java.util.Base64.getDecoder().decode(p256.first)
+        assertFalse(ChatE2EECrypto.isValidPublicKey(java.util.Base64.getEncoder().encodeToString(rawP256.copyOf(rawP256.size - 4))))
+    }
+
+    @Test
+    fun v2543_untrustedStatusesBlockBothTextAndMediaEncryption() {
+        val alice = ChatE2EECrypto.generateKeyPair()
+        val untrustedStates = listOf(
+            com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.Missing,
+            com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.InvalidKey("bad"),
+            com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.StorageFailure("io"),
+            com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.VerificationFailed("mismatch"),
+            com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.KeyChanged("bob", "OLD", "NEW", alice.first),
+            com.ishtiaquddin.hisaab.data.PeerKeyPinStatus.CorruptedPin("bob", "NEW", alice.first, "corrupt")
+        )
+        for (st in untrustedStates) {
+            assertFalse("Untrusted status $st must block sending", st.isUsableForEncryption)
+            assertEquals("Untrusted status $st must not expose a usable key", null, st.verifiedPublicKeyOrNull)
+        }
+        // Direct encryption with empty/invalid peer key also fails closed for both text and media
+        assertTrue(runCatching { ChatE2EECrypto.encrypt("hi", alice.second, "", "alice", "bob") }.isFailure)
+        assertTrue(runCatching { ChatE2EECrypto.encryptBytes(byteArrayOf(1, 2, 3), alice.second, "invalid", "alice", "bob") }.isFailure)
     }
 }

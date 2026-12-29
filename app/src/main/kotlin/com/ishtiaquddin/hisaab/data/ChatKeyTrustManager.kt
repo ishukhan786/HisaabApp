@@ -53,6 +53,9 @@ sealed class PeerKeyPinStatus {
     /** Persisting the key pin to Keystore-backed storage failed. Never treated as trusted. */
     data class StorageFailure(val reason: String) : PeerKeyPinStatus()
 
+    /** Explicit Safety Number verification failed (blank, malformed, or mismatched candidate). */
+    data class VerificationFailed(val reason: String) : PeerKeyPinStatus()
+
     /** Peer has no public key registered yet. */
     object Missing : PeerKeyPinStatus()
 
@@ -195,15 +198,14 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
     }
 
     /**
-     * Explicitly accepts a rotated/changed (or corrupted) peer public key after user confirmation.
-     * Clears any prior Safety Number verification unless [markVerified] is true (e.g., user compared Safety Numbers).
-     * Never succeeds if persistent storage fails.
+     * Explicitly accepts a rotated/changed (or corrupted) peer public key WITHOUT Safety Number verification.
+     * Always clears any prior Verified state and results in [PeerKeyPinStatus.FirstTimeTrusted]
+     * (never [PeerKeyPinStatus.Verified]). Fails closed with [PeerKeyPinStatus.StorageFailure] on write error.
      */
-    fun acceptChangedPeerPublicKey(
+    fun acceptChangedPeerPublicKeyUnverified(
         myUsername: String,
         peerUsername: String,
-        newPublicKey: String,
-        markVerified: Boolean = false
+        newPublicKey: String
     ): PeerKeyPinStatus {
         val cleanKey = newPublicKey.trim()
         if (cleanKey.isBlank()) return PeerKeyPinStatus.Missing
@@ -226,32 +228,84 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
             )
         }
 
-        val verifyValue = if (markVerified) newFp else ""
-        val saveVerify = store.putSecret(vKey, verifyValue)
-        if (saveVerify.isFailure) {
+        // Accepting without comparison MUST clear any prior verification flag.
+        val clearVerify = store.putSecret(vKey, "")
+        if (clearVerify.isFailure) {
             return PeerKeyPinStatus.StorageFailure(
-                saveVerify.exceptionOrNull()?.message ?: "Failed to update verification state"
+                clearVerify.exceptionOrNull()?.message ?: "Failed to clear prior verification state"
             )
         }
 
         ensureStrictModeRecorded(meSlug, peerSlug)
-        return if (markVerified) {
-            PeerKeyPinStatus.Verified(publicKey = cleanKey, fingerprint = newFp)
-        } else {
-            PeerKeyPinStatus.FirstTimeTrusted(publicKey = cleanKey, fingerprint = newFp)
-        }
+        return PeerKeyPinStatus.FirstTimeTrusted(publicKey = cleanKey, fingerprint = newFp)
     }
 
     /**
-     * Marks the currently pinned peer key as out-of-band verified after comparing Safety Numbers.
+     * Independently recalculates the 60-digit Safety Number for ([myPublicKey], [newPublicKey]),
+     * compares [candidateSafetyNumber] in constant time, and ONLY on exact match persists the
+     * replacement key as [PeerKeyPinStatus.Verified].
+     * On blank, invalid, or mismatched input, returns [PeerKeyPinStatus.VerificationFailed]
+     * and leaves existing pin & verification storage untouched.
      */
-    fun markPeerKeyVerified(
+    fun verifyAndAcceptChangedPeerPublicKey(
         myUsername: String,
         peerUsername: String,
-        expectedPublicKey: String
+        myPublicKey: String,
+        newPublicKey: String,
+        candidateSafetyNumber: String
     ): PeerKeyPinStatus {
-        val cleanKey = expectedPublicKey.trim()
-        if (!ChatE2EECrypto.isValidPublicKey(cleanKey)) {
+        val cleanMyKey = myPublicKey.trim()
+        val cleanNewKey = newPublicKey.trim()
+        if (cleanMyKey.isBlank() || cleanNewKey.isBlank()) {
+            return PeerKeyPinStatus.VerificationFailed("Missing local or peer public key")
+        }
+        if (!ChatE2EECrypto.isValidPublicKey(cleanMyKey) || !ChatE2EECrypto.isValidPublicKey(cleanNewKey)) {
+            return PeerKeyPinStatus.InvalidKey("Invalid P-256 public key")
+        }
+        val meSlug = slug(myUsername)
+        val peerSlug = slug(peerUsername)
+        if (meSlug.isEmpty() || peerSlug.isEmpty()) {
+            return PeerKeyPinStatus.InvalidKey("Invalid participant username")
+        }
+        val expectedSn = ChatE2EECrypto.safetyNumber(cleanMyKey, cleanNewKey, myUsername, peerUsername)
+        if (!ChatE2EECrypto.matchesSafetyNumber(expectedSn, candidateSafetyNumber)) {
+            return PeerKeyPinStatus.VerificationFailed("Safety Number is blank, malformed, or does not match")
+        }
+
+        val newFp = ChatE2EECrypto.publicKeyFingerprint(cleanNewKey)
+        val savePin = store.putSecret(pinKey(meSlug, peerSlug), cleanNewKey)
+        if (savePin.isFailure) {
+            return PeerKeyPinStatus.StorageFailure(
+                savePin.exceptionOrNull()?.message ?: "Failed to save updated peer key pin"
+            )
+        }
+        val saveVerify = store.putSecret(verifiedKey(meSlug, peerSlug), newFp)
+        if (saveVerify.isFailure) {
+            return PeerKeyPinStatus.StorageFailure(
+                saveVerify.exceptionOrNull()?.message ?: "Failed to persist verification state"
+            )
+        }
+        ensureStrictModeRecorded(meSlug, peerSlug)
+        return PeerKeyPinStatus.Verified(publicKey = cleanNewKey, fingerprint = newFp)
+    }
+
+    /**
+     * Independently verifies [candidateSafetyNumber] against the locally recalculated Safety Number
+     * for the currently pinned [expectedPublicKey]. Never accepts blank, malformed, or mismatched input.
+     */
+    fun verifyPinnedPeerKey(
+        myUsername: String,
+        peerUsername: String,
+        myPublicKey: String,
+        expectedPublicKey: String,
+        candidateSafetyNumber: String
+    ): PeerKeyPinStatus {
+        val cleanMyKey = myPublicKey.trim()
+        val cleanExpectedKey = expectedPublicKey.trim()
+        if (cleanMyKey.isBlank() || cleanExpectedKey.isBlank()) {
+            return PeerKeyPinStatus.VerificationFailed("Missing local or peer public key")
+        }
+        if (!ChatE2EECrypto.isValidPublicKey(cleanMyKey) || !ChatE2EECrypto.isValidPublicKey(cleanExpectedKey)) {
             return PeerKeyPinStatus.InvalidKey("Cannot verify invalid public key")
         }
         val meSlug = slug(myUsername)
@@ -260,18 +314,22 @@ class ChatKeyTrustManager(private val store: PinSecretStore) {
             return PeerKeyPinStatus.InvalidKey("Invalid participant username")
         }
         val pKey = pinKey(meSlug, peerSlug)
-        val pinned = store.getSecret(pKey).orEmpty().trim()
-        if (pinned != cleanKey) {
-            return PeerKeyPinStatus.InvalidKey("Pinned key does not match key being verified")
+        val stored = store.getSecret(pKey)
+        if (stored == null || stored.trim() != cleanExpectedKey) {
+            return PeerKeyPinStatus.VerificationFailed("Pinned key does not match key being verified")
         }
-        val fp = ChatE2EECrypto.publicKeyFingerprint(cleanKey)
+        val expectedSn = ChatE2EECrypto.safetyNumber(cleanMyKey, cleanExpectedKey, myUsername, peerUsername)
+        if (!ChatE2EECrypto.matchesSafetyNumber(expectedSn, candidateSafetyNumber)) {
+            return PeerKeyPinStatus.VerificationFailed("Safety Number is blank, malformed, or does not match")
+        }
+        val fp = ChatE2EECrypto.publicKeyFingerprint(cleanExpectedKey)
         val save = store.putSecret(verifiedKey(meSlug, peerSlug), fp)
         if (save.isFailure) {
             return PeerKeyPinStatus.StorageFailure(
                 save.exceptionOrNull()?.message ?: "Failed to persist verification state"
             )
         }
-        return PeerKeyPinStatus.Verified(publicKey = cleanKey, fingerprint = fp)
+        return PeerKeyPinStatus.Verified(publicKey = cleanExpectedKey, fingerprint = fp)
     }
 
     /**

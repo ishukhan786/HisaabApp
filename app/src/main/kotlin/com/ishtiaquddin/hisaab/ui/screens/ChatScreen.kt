@@ -171,7 +171,8 @@ fun ChatScreen(
             peerTrustStatus = peerTrustStatus,
             safetyNumber = safetyNumber,
             safetyNumberPayload = safetyNumberPayload,
-            onTrustNewKey = { compared -> viewModel.trustChangedPeerKey(comparedSafetyNumber = compared) },
+            onAcceptNewKeyUnverified = { viewModel.acceptChangedPeerKeyUnverified() },
+            onVerifyAndAcceptNewKey = { candidate -> viewModel.verifyAndAcceptChangedPeerKey(candidate) },
             onVerifySafetyNumber = { candidate -> viewModel.verifyCurrentPeerSafetyNumber(candidate) },
             isLoading = isLoading,
             isSending = isSending,
@@ -529,8 +530,9 @@ private fun ChatConversationView(
     peerTrustStatus: PeerKeyPinStatus,
     safetyNumber: String,
     safetyNumberPayload: String,
-    onTrustNewKey: (comparedSafetyNumber: Boolean) -> Unit,
-    onVerifySafetyNumber: (pastedCandidate: String?) -> Boolean,
+    onAcceptNewKeyUnverified: () -> Unit,
+    onVerifyAndAcceptNewKey: (candidateSafetyNumber: String) -> Boolean,
+    onVerifySafetyNumber: (candidateSafetyNumber: String) -> Boolean,
     isLoading: Boolean,
     isSending: Boolean,
     onBack: () -> Unit,
@@ -747,11 +749,12 @@ private fun ChatConversationView(
                                 modifier = Modifier.size(11.dp)
                             )
                             val trustTag = when (peerTrustStatus) {
-                                is PeerKeyPinStatus.Verified -> tr("تصدیق شدہ", "Verified")
-                                is PeerKeyPinStatus.FirstTimeTrusted -> tr("انکرپٹڈ (غیر تصدیق شدہ)", "E2EE · Unverified")
+                                is PeerKeyPinStatus.Verified -> tr("✓ تصدیق شدہ", "✓ Verified")
+                                is PeerKeyPinStatus.FirstTimeTrusted -> tr("اس ڈیوائس پر محفوظ · غیر تصدیق شدہ", "Trusted on device · Unverified")
                                 is PeerKeyPinStatus.KeyChanged -> tr("⚠️ چابی بدل گئی", "⚠️ Key Changed")
                                 is PeerKeyPinStatus.CorruptedPin -> tr("⚠️ چابی خراب", "⚠️ Pin Corrupted")
                                 is PeerKeyPinStatus.StorageFailure -> tr("⚠️ سٹوریج خرابی", "⚠️ Key Storage Error")
+                                is PeerKeyPinStatus.VerificationFailed -> tr("⚠️ تصدیق ناکام", "⚠️ Verification Failed")
                                 is PeerKeyPinStatus.InvalidKey -> tr("⚠️ غلط چابی", "⚠️ Invalid Key")
                                 PeerKeyPinStatus.Missing -> tr("انکرپشن زیر التواء", "E2EE Pending")
                             }
@@ -836,11 +839,11 @@ private fun ChatConversationView(
                                             )
                                         }
                                         TextButton(
-                                            onClick = { onTrustNewKey(false) },
+                                            onClick = { onAcceptNewKeyUnverified() },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
                                             Text(
-                                                tr("بغیر تصدیق قبول کریں", "Accept Unverified"),
+                                                tr("بغیر تصدیق قبول کریں", "Accept Without Verification"),
                                                 color = Color(0xFF92400E)
                                             )
                                         }
@@ -861,15 +864,26 @@ private fun ChatConversationView(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xFF78350F)
                                     )
-                                    TextButton(
-                                        onClick = { showSafetyDialog = true },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            tr("سیفٹی نمبر ملا کر دوبارہ محفوظ کریں", "Verify & Re-pin Key"),
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF065F46)
-                                        )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            onClick = { showSafetyDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                tr("سیفٹی نمبر ملائیں", "Compare Safety Number"),
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF065F46)
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { onAcceptNewKeyUnverified() },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                tr("بغیر تصدیق قبول کریں", "Accept Without Verification"),
+                                                color = Color(0xFF92400E)
+                                            )
+                                        }
                                     }
                                 }
                                 peerTrustStatus is PeerKeyPinStatus.StorageFailure -> {
@@ -1308,8 +1322,18 @@ private fun ChatConversationView(
     if (showSafetyDialog && safetyNumber.isNotBlank()) {
         var compareInput by remember { mutableStateOf("") }
         var copiedNotice by remember { mutableStateOf(false) }
+        var verifyErrorNotice by remember { mutableStateOf<String?>(null) }
         val isPendingKeyReplacement = peerKeyWarning != null || peerTrustStatus is PeerKeyPinStatus.CorruptedPin
         val isAlreadyVerified = peerTrustStatus is PeerKeyPinStatus.Verified
+        val isInputSyntacticallyValid = ChatE2EECrypto.isSyntacticallyValidSafetyNumberInput(compareInput)
+        val mismatchReplaceErrorText = tr(
+            "⚠️ سیفٹی نمبر میچ نہیں ہوا! ممکنہ سیکیورٹی خطرہ — نئی کی قبول نہیں کی گئی۔",
+            "⚠️ Safety Number does NOT match! Replacement key was NOT accepted."
+        )
+        val mismatchVerifyErrorText = tr(
+            "⚠️ سیفٹی نمبر میچ نہیں ہوا! شناخت تصدیق شدہ نہیں کی گئی۔",
+            "⚠️ Safety Number does NOT match! Identity was NOT marked Verified."
+        )
         AlertDialog(
             onDismissRequest = { showSafetyDialog = false },
             icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = emeraldPrimary) },
@@ -1318,8 +1342,8 @@ private fun ChatConversationView(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val statusBanner = when (peerTrustStatus) {
                         is PeerKeyPinStatus.Verified -> tr("✓ شناخت تصدیق شدہ ہے (Verified)", "✓ Identity Verified")
-                        is PeerKeyPinStatus.FirstTimeTrusted -> tr("پہلی بار محفوظ کردہ کی — ابھی تصدیق نہیں ہوئی", "First-time pinned key (Not yet verified)")
-                        is PeerKeyPinStatus.KeyChanged -> tr("⚠️ چابی بدل گئی — تصدیق سے پہلے پیغام نہ بھیجیں", "⚠️ Key changed — compare before trusting")
+                        is PeerKeyPinStatus.FirstTimeTrusted -> tr("اس ڈیوائس پر محفوظ — ابھی آزادانہ تصدیق نہیں ہوئی", "Trusted on this device (Not independently verified)")
+                        is PeerKeyPinStatus.KeyChanged -> tr("⚠️ چابی بدل گئی — تصدیق سے پہلے پیغام نہ بھیجیں", "⚠️ Key changed — compare Safety Number before trusting")
                         is PeerKeyPinStatus.CorruptedPin -> tr("⚠️ محفوظ شدہ کی خراب — سیفٹی نمبر ملائیں", "⚠️ Stored pin corrupted — compare Safety Number")
                         else -> tr("غیر تصدیق شدہ", "Unverified")
                     }
@@ -1331,8 +1355,8 @@ private fun ChatConversationView(
                     )
                     Text(
                         text = tr(
-                            "اینڈ ٹو اینڈ انکرپشن کی تصدیق کے لیے یہ کوڈ $peerUsername کے فون پر موجود کوڈ سے ملائیں:",
-                            "Compare this 60-digit Safety Number with $peerUsername's device (in person or via call):"
+                            "اینڈ ٹو اینڈ انکرپشن کی تصدیق کے لیے $peerUsername کا 60 ہندسوں کا سیفٹی نمبر نیچے درج کریں:",
+                            "Enter or paste $peerUsername's 60-digit Safety Number below to verify End-to-End Encryption:"
                         ),
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -1349,13 +1373,34 @@ private fun ChatConversationView(
                             modifier = Modifier.padding(14.dp)
                         )
                     }
-                    OutlinedTextField(
-                        value = compareInput,
-                        onValueChange = { compareInput = it },
-                        singleLine = true,
-                        label = { Text(tr("دوسرے فون کا کوڈ چیک کرنے کے لیے پیسٹ کریں (اختیاری)", "Paste peer's Safety Number to check (optional)")) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (!isAlreadyVerified || isPendingKeyReplacement) {
+                        OutlinedTextField(
+                            value = compareInput,
+                            onValueChange = {
+                                compareInput = it
+                                verifyErrorNotice = null
+                            },
+                            singleLine = true,
+                            isError = verifyErrorNotice != null,
+                            label = {
+                                Text(
+                                    tr(
+                                        "دوسرے فون کا 60 ہندسوں کا کوڈ درج کریں (لازمی)",
+                                        "Enter peer's 60-digit Safety Number (required)"
+                                    )
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (verifyErrorNotice != null) {
+                        Text(
+                            text = verifyErrorNotice.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFDC2626)
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
                             onClick = {
@@ -1370,32 +1415,48 @@ private fun ChatConversationView(
                                 else tr("کوڈ کاپی کریں", "Copy Code")
                             )
                         }
+                        if (isPendingKeyReplacement) {
+                            TextButton(
+                                onClick = {
+                                    onAcceptNewKeyUnverified()
+                                    showSafetyDialog = false
+                                }
+                            ) {
+                                Text(
+                                    tr("بغیر تصدیق قبول کریں", "Accept Without Verification"),
+                                    color = Color(0xFF92400E)
+                                )
+                            }
+                        }
                     }
                 }
             },
             confirmButton = {
                 if (isPendingKeyReplacement) {
                     TextButton(
+                        enabled = isInputSyntacticallyValid,
                         onClick = {
-                            if (compareInput.isNotBlank() && !ChatE2EECrypto.matchesSafetyNumber(safetyNumber, compareInput)) {
-                                onVerifySafetyNumber(compareInput)
-                            } else {
-                                onTrustNewKey(true)
+                            if (onVerifyAndAcceptNewKey(compareInput)) {
                                 showSafetyDialog = false
+                            } else {
+                                verifyErrorNotice = mismatchReplaceErrorText
                             }
                         }
                     ) {
-                        Text(tr("کوڈ مل گیا — نئی کی تصدیق کریں", "Code Matches — Verify & Trust"))
+                        Text(tr("تصدیق کر کے قبول کریں", "Verify & Accept"))
                     }
                 } else if (!isAlreadyVerified) {
                     TextButton(
+                        enabled = isInputSyntacticallyValid,
                         onClick = {
-                            if (onVerifySafetyNumber(compareInput.ifBlank { null })) {
+                            if (onVerifySafetyNumber(compareInput)) {
                                 showSafetyDialog = false
+                            } else {
+                                verifyErrorNotice = mismatchVerifyErrorText
                             }
                         }
                     ) {
-                        Text(tr("تصدیق شدہ نشان زد کریں", "Mark as Verified"))
+                        Text(tr("تصدیق کریں", "Verify"))
                     }
                 } else {
                     TextButton(onClick = { showSafetyDialog = false }) {

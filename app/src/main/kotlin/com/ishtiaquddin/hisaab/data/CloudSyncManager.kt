@@ -622,20 +622,42 @@ class CloudSyncManager(context: Context) {
         serverPeerPublicKey: String
     ): PeerKeyPinStatus = chatKeyTrust.verifyOrPinPeerPublicKey(myUsername, peerUsername, serverPeerPublicKey)
 
-    /** Explicitly trusts a rotated/changed (or corrupted) peer public key after user confirmation. */
-    fun acceptChangedPeerPublicKey(
+    /** Explicitly accepts a rotated/changed (or corrupted) peer key WITHOUT Safety Number verification (results in FirstTimeTrusted). */
+    fun acceptChangedPeerPublicKeyUnverified(
         myUsername: String,
         peerUsername: String,
-        newPublicKey: String,
-        markVerified: Boolean = false
-    ): PeerKeyPinStatus = chatKeyTrust.acceptChangedPeerPublicKey(myUsername, peerUsername, newPublicKey, markVerified)
+        newPublicKey: String
+    ): PeerKeyPinStatus = chatKeyTrust.acceptChangedPeerPublicKeyUnverified(myUsername, peerUsername, newPublicKey)
 
-    /** Marks the currently pinned peer key as explicitly verified after comparing Safety Numbers. */
-    fun markPeerKeyVerified(
+    /** Independently verifies [candidateSafetyNumber] against the recalculated Safety Number before accepting a replacement key as Verified. */
+    fun verifyAndAcceptChangedPeerPublicKey(
         myUsername: String,
         peerUsername: String,
-        expectedPublicKey: String
-    ): PeerKeyPinStatus = chatKeyTrust.markPeerKeyVerified(myUsername, peerUsername, expectedPublicKey)
+        myPublicKey: String,
+        newPublicKey: String,
+        candidateSafetyNumber: String
+    ): PeerKeyPinStatus = chatKeyTrust.verifyAndAcceptChangedPeerPublicKey(
+        myUsername = myUsername,
+        peerUsername = peerUsername,
+        myPublicKey = myPublicKey,
+        newPublicKey = newPublicKey,
+        candidateSafetyNumber = candidateSafetyNumber
+    )
+
+    /** Independently verifies [candidateSafetyNumber] against the recalculated Safety Number for the currently pinned peer key. */
+    fun verifyPinnedPeerKey(
+        myUsername: String,
+        peerUsername: String,
+        myPublicKey: String,
+        expectedPublicKey: String,
+        candidateSafetyNumber: String
+    ): PeerKeyPinStatus = chatKeyTrust.verifyPinnedPeerKey(
+        myUsername = myUsername,
+        peerUsername = peerUsername,
+        myPublicKey = myPublicKey,
+        expectedPublicKey = expectedPublicKey,
+        candidateSafetyNumber = candidateSafetyNumber
+    )
 
     fun getConversationEncryptionMode(myUsername: String, peerUsername: String): ChatEncryptionMode =
         chatKeyTrust.getConversationMode(myUsername, peerUsername)
