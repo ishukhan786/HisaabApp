@@ -900,6 +900,27 @@ class CloudSyncManager(context: Context) {
         }
     }
 
+    suspend fun deleteChatMessage(messageId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext Result.failure(IllegalStateException("Not logged in"))
+        runCatching {
+            val base = normalizeBaseUrl(serverUrl)
+            val encoded = URLEncoder.encode(messageId, "UTF-8")
+            val conn = (URL("$base/api/chat/message/$encoded").openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 8000
+                readTimeout = 10000
+                applyAuthHeader(this)
+            }
+            val code = conn.responseCode
+            val body = readResponseBody(conn)
+            if (code == 401) handleHttpUnauthorized()
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(body).optString("message") }.getOrNull().orEmpty()
+                error(msg.ifBlank { "HTTP $code" })
+            }
+        }
+    }
+
     suspend fun registerWithCredentials(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanUser = username.trim()
         val cleanPass = password.trim()

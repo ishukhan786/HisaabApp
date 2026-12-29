@@ -46,6 +46,8 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -124,6 +126,7 @@ fun SettingsScreen(
     val driveConsentIntent by viewModel.driveConsentIntent.collectAsState()
     val isLoggingOut by viewModel.isLoggingOut.collectAsState()
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
+    val chatSoundsMuted by viewModel.chatSoundsMuted.collectAsState()
     val isReadOnly = LocalIsReadOnly.current
     var showAppLockPinDialog by remember { mutableStateOf(false) }
     var showProfilePhotoDialog by remember { mutableStateOf(false) }
@@ -884,6 +887,43 @@ fun SettingsScreen(
                         Switch(
                             checked = state.settings.darkTheme,
                             onCheckedChange = { viewModel.toggleDarkTheme() }
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (chatSoundsMuted) Icons.Default.NotificationsOff else Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = if (chatSoundsMuted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    tr("چیٹ اور نوٹیفیکیشن ساؤنڈ", "Chat & Notification Tones"),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    if (chatSoundsMuted) tr("تمام چیٹ اور وائس ٹونز سائلنٹ ہیں", "All chat, voice & notification tones are muted")
+                                    else tr("پیغام، وائس اور نوٹیفیکیشن ٹونز آن ہیں", "Message, voice & notification tones enabled"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = !chatSoundsMuted,
+                            onCheckedChange = { enabled -> viewModel.toggleChatSoundsMuted(!enabled) }
                         )
                     }
 

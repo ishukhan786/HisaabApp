@@ -18,9 +18,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,22 +51,33 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -117,10 +130,12 @@ fun ChatScreen(
     val activePeer by viewModel.activeChatPeer.collectAsState()
     val messages by viewModel.chatMessages.collectAsState()
     val peerOnline by viewModel.chatPeerOnline.collectAsState()
+    val peerLastSeenMs by viewModel.chatPeerLastSeenMs.collectAsState()
     val peerTyping by viewModel.chatPeerTyping.collectAsState()
     val isLoading by viewModel.chatLoading.collectAsState()
     val isSending by viewModel.chatSending.collectAsState()
     val mediaPaths by viewModel.chatMediaPaths.collectAsState()
+    val unavailableMediaIds by viewModel.chatMediaUnavailable.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.refreshChatThreads()
@@ -137,9 +152,11 @@ fun ChatScreen(
             peerPhotoBase64 = peerInfo?.profilePhotoBase64.orEmpty(),
             peerIsAdmin = peerInfo?.isAdmin == true,
             isOnline = peerOnline,
+            lastSeenMs = peerLastSeenMs,
             isTyping = peerTyping,
             messages = messages,
             mediaPaths = mediaPaths,
+            unavailableMediaIds = unavailableMediaIds,
             isLoading = isLoading,
             isSending = isSending,
             onBack = { viewModel.closeChatPeer() },
@@ -148,6 +165,10 @@ fun ChatScreen(
             onSend = { viewModel.sendChatMessage(it) },
             onSendPhoto = { uri -> viewModel.sendChatPhoto(uri) },
             onSendVoice = { file, durationMs -> viewModel.sendChatVoice(file, durationMs) },
+            onPlayVoiceStartTone = { viewModel.playVoiceStartTone() },
+            onPlayVoiceSendTone = { viewModel.playVoiceSendTone() },
+            onDeleteMessage = { msg, forEveryone -> viewModel.deleteChatMessage(msg, forEveryone) },
+            onSavePhotoToGallery = { path -> viewModel.saveChatPhotoToGallery(path) },
             onEnsureMediaLoaded = { mediaId, mediaType, durationMs, fromMe ->
                 viewModel.ensureChatMediaLoaded(
                     mediaId = mediaId,
@@ -439,6 +460,7 @@ private fun ChatThreadCard(
                             else thread.lastMessage
                         }
                         thread.isOnline -> tr("آن لائن · بات چیت کے لیے تیار", "Online · Available to chat")
+                        thread.lastSeenMs > 0L -> formatChatLastSeen(thread.lastSeenMs)
                         else -> tr("پیغام بھیجنے کے لیے کلک کریں", "Tap to start encrypted chat")
                     }
                     Text(
@@ -481,9 +503,11 @@ private fun ChatConversationView(
     peerPhotoBase64: String,
     peerIsAdmin: Boolean,
     isOnline: Boolean,
+    lastSeenMs: Long,
     isTyping: Boolean,
     messages: List<ChatMessageItem>,
     mediaPaths: Map<String, String>,
+    unavailableMediaIds: Set<String>,
     isLoading: Boolean,
     isSending: Boolean,
     onBack: () -> Unit,
@@ -492,6 +516,10 @@ private fun ChatConversationView(
     onSend: (String) -> Unit,
     onSendPhoto: (Uri) -> Unit,
     onSendVoice: (File, Long) -> Unit,
+    onPlayVoiceStartTone: () -> Unit,
+    onPlayVoiceSendTone: () -> Unit,
+    onDeleteMessage: (ChatMessageItem, Boolean) -> Unit,
+    onSavePhotoToGallery: (String) -> Unit,
     onEnsureMediaLoaded: (mediaId: String, mediaType: String, durationMs: Long, fromMe: Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -500,12 +528,18 @@ private fun ChatConversationView(
     val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
     var inputText by remember(peerUsername) { mutableStateOf("") }
     var previewPhotoPath by remember { mutableStateOf<String?>(null) }
+    var deleteCandidate by remember { mutableStateOf<ChatMessageItem?>(null) }
     var isRecordingVoice by remember { mutableStateOf(false) }
+    var isLockedRecording by remember { mutableStateOf(false) }
+    var slideCancelHint by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableStateOf(0) }
     var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var activeRecordingFile by remember { mutableStateOf<File?>(null) }
     var recordingStartMs by remember { mutableStateOf(0L) }
     val listState = rememberLazyListState()
+    val latestIsSending by rememberUpdatedState(isSending)
+    val latestIsRecording by rememberUpdatedState(isRecordingVoice)
+    val latestIsLocked by rememberUpdatedState(isLockedRecording)
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -515,6 +549,7 @@ private fun ChatConversationView(
 
     fun startVoiceRecording() {
         runCatching {
+            onPlayVoiceStartTone()
             val outFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
@@ -553,9 +588,11 @@ private fun ChatConversationView(
         activeRecorder = null
         activeRecordingFile = null
         isRecordingVoice = false
+        isLockedRecording = false
         runCatching { rec?.stop() }
         runCatching { rec?.release() }
         if (send && file != null && file.exists() && file.length() > 0L) {
+            onPlayVoiceSendTone()
             onSendVoice(file, elapsedMs)
         } else {
             runCatching { file?.delete() }
@@ -683,6 +720,7 @@ private fun ChatConversationView(
                             val statusText = when {
                                 isTyping -> tr("ٹائپ کر رہے ہیں...", "typing...")
                                 isOnline -> tr("آن لائن · انکرپٹڈ", "Online · E2EE")
+                                lastSeenMs > 0L -> formatChatLastSeen(lastSeenMs)
                                 else -> tr("آف لائن · انکرپٹڈ", "Offline · E2EE")
                             }
                             Text(
@@ -774,7 +812,8 @@ private fun ChatConversationView(
             } else {
                 itemsIndexed(
                     items = groupedItems,
-                    key = { index, item -> if (item is ChatMessageItem) item.id else "day_${index}_$item" }
+                    key = { index, item -> if (item is ChatMessageItem) item.id else "day_${index}_$item" },
+                    contentType = { _, item -> if (item is ChatMessageItem) "msg" else "day" }
                 ) { _, item ->
                     if (item is String) {
                         Box(
@@ -801,8 +840,11 @@ private fun ChatConversationView(
                             msg = item,
                             isDark = isDark,
                             mediaPaths = mediaPaths,
+                            unavailableMediaIds = unavailableMediaIds,
                             onEnsureMediaLoaded = onEnsureMediaLoaded,
-                            onOpenPhoto = { path -> previewPhotoPath = path }
+                            onOpenPhoto = { path -> previewPhotoPath = path },
+                            onSavePhotoToGallery = onSavePhotoToGallery,
+                            onLongPress = { deleteCandidate = item }
                         )
                     }
                 }
@@ -856,133 +898,202 @@ private fun ChatConversationView(
                                     val mins = recordingSeconds / 60
                                     val secs = recordingSeconds % 60
                                     Text(
-                                        text = "${tr("ریکارڈنگ", "Recording")} ${String.format("%d:%02d", mins, secs)}",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        text = when {
+                                            slideCancelHint -> tr("منسوخ کرنے کے لیے چھوڑیں", "Release to cancel")
+                                            isLockedRecording -> "${String.format("%d:%02d", mins, secs)} · ${tr("بھیجنے کے لیے مائیک دبائیں", "Tap Send to finish")}"
+                                            else -> "${String.format("%d:%02d", mins, secs)} · ${tr("بائیں سلائیڈ = منسوخ", "Slide left to cancel")}"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Color(0xFF991B1B)
                                     )
                                 }
-                                IconButton(
-                                    onClick = { stopVoiceRecording(send = false) },
-                                    modifier = Modifier.size(28.dp)
+                                if (isLockedRecording) {
+                                    IconButton(
+                                        onClick = { stopVoiceRecording(send = false) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = tr("منسوخ", "Cancel"),
+                                            tint = Color(0xFF991B1B),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconButton(
+                                onClick = { if (!isSending) photoPickerLauncher.launch("image/*") },
+                                enabled = !isSending,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Image,
+                                    contentDescription = tr("تصویر بھیجیں", "Send photo"),
+                                    tint = emeraldPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (inputText.isNotBlank()) emeraldPrimary.copy(alpha = 0.5f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                                    contentAlignment = Alignment.CenterStart
                                 ) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = tr("منسوخ", "Cancel"),
-                                        tint = Color(0xFF991B1B),
-                                        modifier = Modifier.size(18.dp)
+                                    if (inputText.isEmpty()) {
+                                        Text(
+                                            text = tr("پیغام لکھیں...", "Type a message..."),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = inputText,
+                                        onValueChange = { next ->
+                                            inputText = next
+                                            onTypingChanged(next)
+                                        },
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            textDirection = TextDirection.Content
+                                        ),
+                                        maxLines = 4,
+                                        cursorBrush = SolidColor(emeraldPrimary),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                        keyboardActions = KeyboardActions(
+                                            onSend = {
+                                                if (inputText.isNotBlank() && !isSending) {
+                                                    val toSend = inputText
+                                                    inputText = ""
+                                                    onSend(toSend)
+                                                }
+                                            }
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
                         }
+                    }
+
+                    val canSend = inputText.isNotBlank() && !isRecordingVoice
+                    val whatsappBrush = remember {
+                        Brush.linearGradient(listOf(Color(0xFF128C7E), Color(0xFF075E54)))
+                    }
+                    if (canSend) {
                         Surface(
-                            onClick = { stopVoiceRecording(send = true) },
+                            onClick = {
+                                if (!isSending) {
+                                    val toSend = inputText
+                                    inputText = ""
+                                    onSend(toSend)
+                                }
+                            },
                             shape = CircleShape,
-                            color = emeraldPrimary,
+                            color = Color.Transparent,
                             shadowElevation = 4.dp,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(46.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = tr("بھیجیں", "Send"),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(whatsappBrush),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSending) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = tr("بھیجیں", "Send"),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     } else {
-                        IconButton(
-                            onClick = { if (!isSending) photoPickerLauncher.launch("image/*") },
-                            enabled = !isSending,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Image,
-                                contentDescription = tr("تصویر بھیجیں", "Send photo"),
-                                tint = emeraldPrimary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.background,
-                        border = BorderStroke(
-                            1.dp,
-                            if (inputText.isNotBlank()) emeraldPrimary.copy(alpha = 0.5f)
-                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                        )
-                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (inputText.isEmpty()) {
-                                Text(
-                                    text = tr("پیغام لکھیں...", "Type a message..."),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isRecordingVoice) Brush.linearGradient(listOf(Color(0xFFDC2626), Color(0xFFB91C1C)))
+                                    else whatsappBrush
                                 )
-                            }
-                            BasicTextField(
-                                value = inputText,
-                                onValueChange = { next ->
-                                    inputText = next
-                                    onTypingChanged(next)
-                                },
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    textDirection = TextDirection.Content
-                                ),
-                                maxLines = 4,
-                                cursorBrush = SolidColor(emeraldPrimary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(
-                                    onSend = {
-                                        if (inputText.isNotBlank() && !isSending) {
-                                            val toSend = inputText
-                                            inputText = ""
-                                            onSend(toSend)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        if (latestIsSending) return@awaitEachGesture
+                                        if (latestIsRecording && latestIsLocked) {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                    ?: break
+                                                if (!change.pressed) break
+                                            }
+                                            stopVoiceRecording(send = true)
+                                            return@awaitEachGesture
+                                        }
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (!granted) {
+                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            return@awaitEachGesture
+                                        }
+                                        slideCancelHint = false
+                                        isLockedRecording = false
+                                        startVoiceRecording()
+                                        val downTimeMs = System.currentTimeMillis()
+                                        val startX = down.position.x
+                                        var cancelled = false
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            if (!change.pressed) break
+                                            val dx = change.position.x - startX
+                                            cancelled = dx < -120f
+                                            slideCancelHint = cancelled
+                                        }
+                                        slideCancelHint = false
+                                        val holdMs = System.currentTimeMillis() - downTimeMs
+                                        if (cancelled) {
+                                            stopVoiceRecording(send = false)
+                                        } else if (holdMs < 350L) {
+                                            // Soft tap: keep recording hands-free until user taps again
+                                            isLockedRecording = true
+                                        } else {
+                                            // Long press & release: send recorded voice note
+                                            stopVoiceRecording(send = true)
                                         }
                                     }
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    val canSend = inputText.isNotBlank()
-                    val sendBrush = remember {
-                        Brush.linearGradient(listOf(Color(0xFF0A876D), Color(0xFF065F46)))
-                    }
-                    Surface(
-                        onClick = {
-                            if (isSending) return@Surface
-                            if (canSend) {
-                                val toSend = inputText
-                                inputText = ""
-                                onSend(toSend)
-                            } else {
-                                val granted = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) startVoiceRecording()
-                                else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        },
-                        shape = CircleShape,
-                        color = Color.Transparent,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(sendBrush),
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             if (isSending) {
@@ -993,14 +1104,13 @@ private fun ChatConversationView(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = if (canSend) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic,
-                                    contentDescription = if (canSend) tr("بھیجیں", "Send") else tr("وائس ریکارڈ کریں", "Record voice"),
+                                    imageVector = if (isRecordingVoice && isLockedRecording) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic,
+                                    contentDescription = tr("دبا کر وائس ریکارڈ کریں", "Tap or hold to record voice"),
                                     tint = Color.White,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
-                    }
                     }
                 }
             }
@@ -1009,8 +1119,10 @@ private fun ChatConversationView(
 
     val openPath = previewPhotoPath
     if (openPath != null) {
-        val fullBmp = remember(openPath) {
-            runCatching { BitmapFactory.decodeFile(openPath)?.asImageBitmap() }.getOrNull()
+        val fullBmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, openPath) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeFile(openPath)?.asImageBitmap() }.getOrNull()
+            }
         }
         Dialog(
             onDismissRequest = { previewPhotoPath = null },
@@ -1024,7 +1136,7 @@ private fun ChatConversationView(
             ) {
                 if (fullBmp != null) {
                     Image(
-                        bitmap = fullBmp,
+                        bitmap = fullBmp!!,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -1032,20 +1144,78 @@ private fun ChatConversationView(
                             .padding(16.dp)
                     )
                 }
-                IconButton(
-                    onClick = { previewPhotoPath = null },
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(16.dp)
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = tr("بند کریں", "Close"),
-                        tint = Color.White
-                    )
+                    IconButton(
+                        onClick = { onSavePhotoToGallery(openPath) }
+                    ) {
+                        Icon(
+                            Icons.Default.Download,
+                            contentDescription = tr("گیلری میں محفوظ کریں", "Save to gallery"),
+                            tint = Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = { previewPhotoPath = null }
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = tr("بند کریں", "Close"),
+                            tint = Color.White
+                        )
+                    }
                 }
             }
         }
+    }
+
+    val pendingDelete = deleteCandidate
+    if (pendingDelete != null) {
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            icon = { Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFDC2626)) },
+            title = { Text(tr("پیغام حذف کریں؟", "Delete message?")) },
+            text = {
+                Text(
+                    if (pendingDelete.fromMe) {
+                        tr("آپ یہ پیغام صرف اپنے لیے یا سب کے لیے حذف کر سکتے ہیں۔", "Delete this message for yourself only or for everyone.")
+                    } else {
+                        tr("کیا آپ یہ پیغام اپنے فون سے حذف کرنا چاہتے ہیں؟", "Delete this message from your device?")
+                    }
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            onDeleteMessage(pendingDelete, false)
+                            deleteCandidate = null
+                        }
+                    ) {
+                        Text(tr("میرے لیے حذف", "Delete for me"))
+                    }
+                    if (pendingDelete.fromMe) {
+                        TextButton(
+                            onClick = {
+                                onDeleteMessage(pendingDelete, true)
+                                deleteCandidate = null
+                            }
+                        ) {
+                            Text(tr("سب کے لیے حذف", "Delete for everyone"), color = Color(0xFFDC2626))
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidate = null }) {
+                    Text(tr("منسوخ", "Cancel"))
+                }
+            }
+        )
     }
 }
 
@@ -1101,13 +1271,17 @@ private fun AnimatedTypingBubble(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatBubble(
     msg: ChatMessageItem,
     isDark: Boolean,
     mediaPaths: Map<String, String>,
+    unavailableMediaIds: Set<String>,
     onEnsureMediaLoaded: (mediaId: String, mediaType: String, durationMs: Long, fromMe: Boolean) -> Unit,
-    onOpenPhoto: (String) -> Unit
+    onOpenPhoto: (String) -> Unit,
+    onSavePhotoToGallery: (String) -> Unit,
+    onLongPress: () -> Unit
 ) {
     val parsedMedia = remember(msg.text) {
         if (msg.text.startsWith("MEDIA1:")) {
@@ -1150,7 +1324,13 @@ private fun ChatBubble(
             color = if (msg.fromMe) Color.Transparent else MaterialTheme.colorScheme.surface,
             border = if (msg.fromMe) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
             shadowElevation = if (isDark) 0.dp else 1.dp,
-            modifier = Modifier.widthIn(max = 290.dp)
+            modifier = Modifier
+                .widthIn(max = 290.dp)
+                .clip(bubbleShape)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = onLongPress
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -1162,26 +1342,54 @@ private fun ChatBubble(
                     val (mediaType, mediaId, durationMs) = parsedMedia
                     val localPath = mediaPaths[mediaId]
                     if (mediaType == "image") {
-                        val thumbBmp = remember(localPath) {
-                            if (localPath.isNullOrBlank()) null
-                            else runCatching { BitmapFactory.decodeFile(localPath)?.asImageBitmap() }.getOrNull()
+                        val thumbBmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, localPath) {
+                            value = if (localPath.isNullOrBlank()) null
+                            else withContext(Dispatchers.IO) {
+                                runCatching { BitmapFactory.decodeFile(localPath)?.asImageBitmap() }.getOrNull()
+                            }
                         }
                         if (thumbBmp != null && localPath != null) {
-                            Surface(
-                                onClick = { onOpenPhoto(localPath) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color.Transparent
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(min = 160.dp, max = 230.dp)
+                                    .height(180.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .combinedClickable(
+                                        onClick = { onOpenPhoto(localPath) },
+                                        onLongClick = onLongPress
+                                    )
                             ) {
                                 Image(
-                                    bitmap = thumbBmp,
+                                    bitmap = thumbBmp!!,
                                     contentDescription = tr("تصویر", "Photo"),
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .widthIn(min = 160.dp, max = 230.dp)
-                                        .height(180.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                    modifier = Modifier.fillMaxSize()
                                 )
+                                Surface(
+                                    onClick = { onSavePhotoToGallery(localPath) },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(6.dp)
+                                        .size(30.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Default.Download,
+                                            contentDescription = tr("ڈاؤن لوڈ", "Download"),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
+                        } else if (mediaId in unavailableMediaIds) {
+                            Text(
+                                text = tr("تصویر دستیاب نہیں", "Photo expired or unavailable"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = metaColor
+                            )
                         } else {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1201,13 +1409,21 @@ private fun ChatBubble(
                             }
                         }
                     } else if (mediaType == "voice") {
-                        VoiceMessagePlayerRow(
-                            localPath = localPath,
-                            durationMs = durationMs,
-                            fromMe = msg.fromMe,
-                            textColor = textColor,
-                            metaColor = metaColor
-                        )
+                        if (localPath.isNullOrBlank() && mediaId in unavailableMediaIds) {
+                            Text(
+                                text = tr("وائس میسج دستیاب نہیں", "Voice message expired or unavailable"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = metaColor
+                            )
+                        } else {
+                            VoiceMessagePlayerRow(
+                                localPath = localPath,
+                                durationMs = durationMs,
+                                fromMe = msg.fromMe,
+                                textColor = textColor,
+                                metaColor = metaColor
+                            )
+                        }
                     }
                 } else {
                     Text(
@@ -1366,12 +1582,14 @@ private fun ChatUserAvatar(
     val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
     val amberFg = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
     val amberBg = if (isDark) Color(0xFF78350F).copy(alpha = 0.40f) else Color(0xFFFEF3C7)
-    val photoBmp = remember(profilePhotoBase64) {
-        if (profilePhotoBase64.isBlank()) null
-        else runCatching {
-            val bytes = Base64.decode(profilePhotoBase64, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+    val photoBmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, profilePhotoBase64) {
+        value = if (profilePhotoBase64.isBlank()) null
+        else withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = Base64.decode(profilePhotoBase64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
     }
 
     Box(modifier = Modifier.size(sizeDp.dp)) {
@@ -1383,9 +1601,10 @@ private fun ChatUserAvatar(
                 .border(1.dp, emeraldPrimary.copy(alpha = 0.25f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            if (photoBmp != null) {
+            val bmp = photoBmp
+            if (bmp != null) {
                 Image(
-                    bitmap = photoBmp,
+                    bitmap = bmp,
                     contentDescription = username,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1409,5 +1628,22 @@ private fun ChatUserAvatar(
                 .background(statusDotColor)
                 .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
         )
+    }
+}
+
+@Composable
+private fun formatChatLastSeen(lastSeenMs: Long): String {
+    val z = ZoneId.systemDefault()
+    val dt = runCatching { Instant.ofEpochMilli(lastSeenMs).atZone(z) }.getOrNull() ?: return tr("آف لائن", "Offline")
+    val today = LocalDate.now(z)
+    val d = dt.toLocalDate()
+    val timeStr = dt.format(DateTimeFormatter.ofPattern("hh:mm a"))
+    return when (d) {
+        today -> tr("آخری بار آج $timeStr", "Last seen today at $timeStr")
+        today.minusDays(1) -> tr("آخری بار کل $timeStr", "Last seen yesterday at $timeStr")
+        else -> {
+            val dateStr = d.format(DateTimeFormatter.ofPattern("dd MMM"))
+            tr("آخری بار $dateStr · $timeStr", "Last seen $dateStr at $timeStr")
+        }
     }
 }

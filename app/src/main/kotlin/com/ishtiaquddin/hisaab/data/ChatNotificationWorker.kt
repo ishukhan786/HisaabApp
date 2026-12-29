@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -66,11 +68,14 @@ class ChatNotificationWorker(
 
     companion object {
         const val UNIQUE_WORK_NAME = "hisaab_chat_unread_check"
-        const val CHANNEL_ID = "hisaab_chat_messages"
+        const val CHANNEL_ID = "hisaab_chat_messages_v2"
         const val NOTIFICATION_ID = 4102
         const val EXTRA_OPEN_CHAT = "extra_open_chat"
         private const val PREFS_NAME = "hisaab_chat_notif_prefs"
         private const val KEY_FINGERPRINT = "last_notified_fingerprint"
+
+        @Volatile
+        var isAppInForeground: Boolean = false
 
         fun schedule(context: Context) {
             val constraints = Constraints.Builder()
@@ -139,15 +144,22 @@ class ChatNotificationWorker(
             return title to body
         }
 
-        private fun ensureChannel(context: Context) {
+        fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                val soundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.tone_notification}")
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
                 val channel = NotificationChannel(
                     CHANNEL_ID,
                     "Chat Messages",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     description = "Notifications for new encrypted chat messages"
+                    setSound(soundUri, audioAttrs)
+                    enableVibration(true)
                 }
                 nm.createNotificationChannel(channel)
             }
@@ -156,6 +168,7 @@ class ChatNotificationWorker(
         fun showNotification(context: Context, title: String, body: String) {
             val appCtx = context.applicationContext
             ensureChannel(appCtx)
+            val soundUri = Uri.parse("android.resource://${appCtx.packageName}/${R.raw.tone_notification}")
             val intent = Intent(appCtx, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_OPEN_CHAT, true)
@@ -163,10 +176,15 @@ class ChatNotificationWorker(
             val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val pendingIntent = PendingIntent.getActivity(appCtx, NOTIFICATION_ID, intent, pendingFlags)
 
+            val isMuted = ChatSoundPlayer.isMuted(appCtx)
             val notification = NotificationCompat.Builder(appCtx, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(body)
+                .apply {
+                    if (isMuted) setSilent(true)
+                    else setSound(soundUri)
+                }
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)

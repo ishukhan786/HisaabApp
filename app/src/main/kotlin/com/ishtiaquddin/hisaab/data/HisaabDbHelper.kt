@@ -1002,6 +1002,19 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
+    fun deleteChatMedia(mediaId: String) {
+        val path = getChatMediaPath(mediaId)
+        writableDatabase.delete("chat_media", "id = ?", arrayOf(mediaId))
+        if (!path.isNullOrBlank()) {
+            runCatching { java.io.File(path).delete() }
+        }
+    }
+
+    fun clearAllChatMedia(filesDir: java.io.File) {
+        runCatching { writableDatabase.delete("chat_media", null, null) }
+        runCatching { java.io.File(filesDir, "chat_media").deleteRecursively() }
+    }
+
     companion object {
         private const val DB_NAME = "hisaab_mobile.db"
         const val DB_VERSION = 8

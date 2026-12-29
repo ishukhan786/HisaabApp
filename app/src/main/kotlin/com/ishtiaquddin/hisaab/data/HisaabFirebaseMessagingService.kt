@@ -27,10 +27,15 @@ class HisaabFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+        // When app is already open in foreground, Pusher + ChatSoundPlayer handle incoming messages cleanly.
+        if (ChatNotificationWorker.isAppInForeground) return
         val fromUsername = message.data["fromUsername"].orEmpty().trim()
-        val notifTitle = message.notification?.title?.takeIf { it.isNotBlank() }
+        val notifTitle = message.data["title"]?.takeIf { it.isNotBlank() }
+            ?: message.notification?.title?.takeIf { it.isNotBlank() }
             ?: fromUsername.ifBlank { "Hisaab Chat" }
-        val notifBody = message.notification?.body?.takeIf { it.isNotBlank() && !it.startsWith("E2EE1:") }
+        val rawBody = message.data["body"]?.takeIf { it.isNotBlank() }
+            ?: message.notification?.body
+        val notifBody = rawBody?.takeIf { it.isNotBlank() && !it.startsWith("E2EE1:") }
             ?: "New encrypted message"
         ChatNotificationWorker.showNotification(applicationContext, notifTitle, notifBody)
     }

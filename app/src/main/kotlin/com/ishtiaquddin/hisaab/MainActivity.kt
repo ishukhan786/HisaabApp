@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        ChatNotificationWorker.ensureChannel(applicationContext)
         handleChatIntent(intent)
         setContent {
             HisaabAppRoot(viewModel = viewModel)

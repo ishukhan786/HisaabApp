@@ -13,6 +13,7 @@ import com.ishtiaquddin.hisaab.data.BackupPreview
 import com.ishtiaquddin.hisaab.data.ChatE2EECrypto
 import com.ishtiaquddin.hisaab.data.ChatMessageItem
 import com.ishtiaquddin.hisaab.data.ChatNotificationWorker
+import com.ishtiaquddin.hisaab.data.ChatSoundPlayer
 import com.ishtiaquddin.hisaab.data.ChatThreadSummary
 import com.ishtiaquddin.hisaab.data.CloudSyncManager
 import com.ishtiaquddin.hisaab.data.DailySummaryRow
@@ -449,6 +450,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _chatPeerOnline = MutableStateFlow(false)
     val chatPeerOnline: StateFlow<Boolean> = _chatPeerOnline.asStateFlow()
 
+    private val _chatPeerLastSeenMs = MutableStateFlow(0L)
+    val chatPeerLastSeenMs: StateFlow<Long> = _chatPeerLastSeenMs.asStateFlow()
+
     private val _chatPeerTyping = MutableStateFlow(false)
     val chatPeerTyping: StateFlow<Boolean> = _chatPeerTyping.asStateFlow()
 
@@ -459,8 +463,14 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     val chatSending: StateFlow<Boolean> = _chatSending.asStateFlow()
 
     private val chatMediaDb by lazy { HisaabDbHelper(getApplication()) }
+    private val chatSounds by lazy { ChatSoundPlayer(getApplication()) }
+    private val _chatSoundsMuted = MutableStateFlow(ChatSoundPlayer.isMuted(getApplication()))
+    val chatSoundsMuted: StateFlow<Boolean> = _chatSoundsMuted.asStateFlow()
     private val _chatMediaPaths = MutableStateFlow<Map<String, String>>(emptyMap())
     val chatMediaPaths: StateFlow<Map<String, String>> = _chatMediaPaths.asStateFlow()
+
+    private val _chatMediaUnavailable = MutableStateFlow<Set<String>>(emptySet())
+    val chatMediaUnavailable: StateFlow<Set<String>> = _chatMediaUnavailable.asStateFlow()
 
     private var chatPollJob: Job? = null
     private var typingClearJob: Job? = null
@@ -481,8 +491,20 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         },
         onMessagesRead = { byUsername ->
             handleRealtimeMessagesRead(byUsername)
+        },
+        onMessageDeleted = { messageId ->
+            _chatMessages.update { list -> list.filterNot { it.id == messageId } }
         }
     )
+
+    private val chatHiddenPrefs = application.getSharedPreferences("hisaab_chat_hidden", android.content.Context.MODE_PRIVATE)
+    private fun hiddenMsgKey(): String = "hidden_${_loggedInUsername.value.trim().lowercase()}"
+    private fun getHiddenMessageIds(): Set<String> =
+        chatHiddenPrefs.getStringSet(hiddenMsgKey(), emptySet())?.toSet() ?: emptySet()
+    private fun addHiddenMessageId(id: String) {
+        val updated = getHiddenMessageIds().toMutableSet().apply { add(id) }
+        chatHiddenPrefs.edit().putStringSet(hiddenMsgKey(), updated).apply()
+    }
 
     private var autoPushJob: Job? = null
     private var pollJob: Job? = null
@@ -618,12 +640,18 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
             if (activePeer != null && activePeer.equals(fromUsername, ignoreCase = true) && _filters.value.activeTab == MainTab.CHAT) {
                 _chatPeerTyping.value = false
+                var isNew = false
                 _chatMessages.update { list ->
-                    if (list.any { it.id == decryptedMsg.id }) list else list + decryptedMsg
+                    if (list.any { it.id == decryptedMsg.id }) list else {
+                        isNew = true
+                        list + decryptedMsg
+                    }
                 }
+                if (isNew) chatSounds.playIncomingMessage()
                 // Acknowledge read receipt on server immediately
                 cloudSync.fetchChatMessages(activePeer, markRead = true)
             } else {
+                chatSounds.playIncomingMessage()
                 _chatUnreadTotal.update { it + 1 }
                 refreshChatThreads()
             }
@@ -702,8 +730,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     tab == MainTab.CHAT && peer != null -> {
                         cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
                             if (resp.peerPublicKey.isNotBlank()) _chatPeerPublicKey.value = resp.peerPublicKey
+                            val hidden = getHiddenMessageIds()
                             _chatMessages.value = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
+                                .filterNot { it.id in hidden }
                             _chatPeerOnline.value = resp.isOnline
+                            _chatPeerLastSeenMs.value = resp.lastSeenMs
                             _chatPeerTyping.value = resp.isTyping
                         }
                         delay(2_500L)
@@ -749,9 +780,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openChatWith(username: String) {
         _activeChatPeer.value = username
-        _chatPeerPublicKey.value = _chatThreads.value
-            .find { it.username.equals(username, ignoreCase = true) }
-            ?.chatPublicKey.orEmpty()
+        val thread = _chatThreads.value.find { it.username.equals(username, ignoreCase = true) }
+        _chatPeerPublicKey.value = thread?.chatPublicKey.orEmpty()
+        _chatPeerOnline.value = thread?.isOnline == true
+        _chatPeerLastSeenMs.value = thread?.lastSeenMs ?: 0L
         _chatMessages.value = emptyList()
         _chatPeerTyping.value = false
         refreshActiveChat()
@@ -761,6 +793,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val hadPeer = _activeChatPeer.value != null
         _activeChatPeer.value = null
         _chatPeerPublicKey.value = ""
+        _chatPeerLastSeenMs.value = 0L
         _chatPeerTyping.value = false
         if (hadPeer) {
             lastTypingHeartbeatMs = 0L
@@ -778,8 +811,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 ensureAndUploadChatKey()
                 cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
                     if (resp.peerPublicKey.isNotBlank()) _chatPeerPublicKey.value = resp.peerPublicKey
+                    val hidden = getHiddenMessageIds()
                     _chatMessages.value = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
+                        .filterNot { it.id in hidden }
                     _chatPeerOnline.value = resp.isOnline
+                    _chatPeerLastSeenMs.value = resp.lastSeenMs
                     _chatPeerTyping.value = resp.isTyping
                     _chatThreads.update { list ->
                         list.map {
@@ -806,6 +842,28 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             lastTypingHeartbeatMs = now
             viewModelScope.launch { cloudSync.sendChatHeartbeat(typingTo = peer) }
         }
+    }
+
+    fun toggleChatSoundsMuted(muted: Boolean) {
+        ChatSoundPlayer.setMuted(getApplication(), muted)
+        _chatSoundsMuted.value = muted
+        showMessage(
+            if (muted) msg("✓ چیٹ اور نوٹیفیکیشن ساؤنڈ سائلنٹ ہو گئی", "✓ Chat & notification sounds muted")
+            else msg("✓ چیٹ اور نوٹیفیکیشن ساؤنڈ آن ہو گئی", "✓ Chat & notification sounds enabled")
+        )
+    }
+
+    fun playVoiceStartTone() {
+        chatSounds.playVoiceStart()
+    }
+
+    fun playVoiceSendTone() {
+        chatSounds.playVoiceSend()
+    }
+
+    override fun onCleared() {
+        chatSounds.release()
+        super.onCleared()
     }
 
     fun sendChatMessage(rawText: String) {
@@ -1037,14 +1095,28 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 _chatMediaPaths.update { it + (mediaId to localCached) }
                 return@launch
             }
-            if (isFromMe || !cloudSync.isEnabled) return@launch
-            val fetched = cloudSync.fetchChatMedia(mediaId).getOrNull() ?: return@launch
+            if (isFromMe || !cloudSync.isEnabled) {
+                _chatMediaUnavailable.update { it + mediaId }
+                return@launch
+            }
+            val fetched = cloudSync.fetchChatMedia(mediaId).getOrNull()
+            if (fetched == null) {
+                _chatMediaUnavailable.update { it + mediaId }
+                return@launch
+            }
             val me = _loggedInUsername.value
-            val myKeys = withContext(Dispatchers.IO) { cloudSync.getOrCreateChatE2EEKeyPair(me) } ?: return@launch
+            val myKeys = withContext(Dispatchers.IO) { cloudSync.getOrCreateChatE2EEKeyPair(me) }
+            if (myKeys == null) {
+                _chatMediaUnavailable.update { it + mediaId }
+                return@launch
+            }
             val peerPub = _chatPeerPublicKey.value.ifBlank {
                 _chatThreads.value.find { it.username.equals(peerUsername, ignoreCase = true) }?.chatPublicKey.orEmpty()
             }
-            if (peerPub.isBlank()) return@launch
+            if (peerPub.isBlank()) {
+                _chatMediaUnavailable.update { it + mediaId }
+                return@launch
+            }
             val plainBytes = withContext(Dispatchers.Default) {
                 ChatE2EECrypto.decryptBytes(
                     payload = fetched.third,
@@ -1053,7 +1125,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     userA = me,
                     userB = peerUsername
                 ).getOrNull()
-            } ?: return@launch
+            }
+            if (plainBytes == null) {
+                _chatMediaUnavailable.update { it + mediaId }
+                return@launch
+            }
             val ext = if (mediaType == "voice") "m4a" else "jpg"
             val savedPath = withContext(Dispatchers.IO) {
                 val dir = java.io.File(getApplication<Application>().filesDir, "chat_media").apply { mkdirs() }
@@ -1068,9 +1144,77 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun deleteChatMessage(message: ChatMessageItem, forEveryone: Boolean) {
+        launchSafely {
+            addHiddenMessageId(message.id)
+            _chatMessages.update { list -> list.filterNot { it.id == message.id } }
+            if (message.text.startsWith("MEDIA1:")) {
+                val parts = message.text.split(':')
+                if (parts.size >= 3) {
+                    val mediaId = parts[2]
+                    withContext(Dispatchers.IO) { chatMediaDb.deleteChatMedia(mediaId) }
+                    _chatMediaPaths.update { it - mediaId }
+                }
+            }
+            if (forEveryone && message.fromMe && cloudSync.isEnabled) {
+                cloudSync.deleteChatMessage(message.id).onFailure { err ->
+                    showMessage(err.message ?: msg("سرور سے حذف نہیں ہو سکا", "Could not delete from server"))
+                }
+            } else {
+                showMessage(msg("✓ پیغام حذف ہو گیا", "✓ Message deleted"))
+            }
+        }
+    }
+
+    fun saveChatPhotoToGallery(localPath: String) {
+        launchSafely {
+            val file = java.io.File(localPath)
+            if (!file.exists()) {
+                showMessage(msg("تصویر موجود نہیں ہے", "Photo file not found"))
+                return@launchSafely
+            }
+            withContext(Dispatchers.IO) {
+                val ctx = getApplication<Application>()
+                val fileName = "HisaabChat_${System.currentTimeMillis()}.jpg"
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                        put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(
+                            android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                            "${android.os.Environment.DIRECTORY_PICTURES}/HisaabChat"
+                        )
+                        put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val uri = ctx.contentResolver.insert(
+                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        values
+                    ) ?: error("Could not create MediaStore entry")
+                    ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                        file.inputStream().use { it.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                    ctx.contentResolver.update(uri, values, null, null)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = java.io.File(
+                        android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES),
+                        "HisaabChat"
+                    ).apply { mkdirs() }
+                    val dest = java.io.File(dir, fileName)
+                    file.copyTo(dest, overwrite = true)
+                    android.media.MediaScannerConnection.scanFile(ctx, arrayOf(dest.absolutePath), arrayOf("image/jpeg"), null)
+                }
+            }
+            showMessage(msg("✓ تصویر گیلری میں محفوظ ہو گئی", "✓ Photo saved to Gallery"))
+        }
+    }
+
     /** Called from the activity's onStart/onStop. */
     fun onAppForeground(foreground: Boolean) {
         inForeground.value = foreground
+        ChatNotificationWorker.isAppInForeground = foreground
         if (foreground) {
             if (_isLoggedIn.value && cloudSync.needsReLogin) {
                 _needsReLogin.value = true
@@ -1201,6 +1345,16 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         pusherSocket.disconnect()
                         ChatNotificationWorker.cancel(getApplication())
                         detachedBackupScope.launch { runCatching { cloudSync.registerFcmToken("") } }
+                        _chatThreads.value = emptyList()
+                        _chatMessages.value = emptyList()
+                        _chatMediaPaths.value = emptyMap()
+                        _chatMediaUnavailable.value = emptySet()
+                        _activeChatPeer.value = null
+                        _chatUnreadTotal.value = 0
+                        _chatPeerOnline.value = false
+                        _chatPeerLastSeenMs.value = 0L
+                        _chatPeerTyping.value = false
+                        chatMediaDb.clearAllChatMedia(getApplication<Application>().filesDir)
                         autoPushJob?.cancel()
                         autoDriveBackupJob?.cancel()
                         cashCountDebouncer.cancelAll()
