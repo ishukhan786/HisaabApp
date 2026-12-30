@@ -1592,41 +1592,208 @@ fun SettingsScreen(
 
     if (showAppLockPinDialog) {
         var pinInput by remember { mutableStateOf("") }
+        var confirmPinInput by remember { mutableStateOf("") }
+        var showPinText by remember { mutableStateOf(false) }
         var pinError by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showAppLockPinDialog = false },
-            title = { Text(tr("ایپ لاک پن سیٹ کریں", "Set App Lock PIN"), fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val pinValid = pinInput.length in 4..8 && pinInput == confirmPinInput
+        val pinsMismatch = confirmPinInput.isNotEmpty() && pinInput != confirmPinInput
+
+        androidx.compose.ui.window.Dialog(onDismissRequest = { showAppLockPinDialog = false }) {
+            Card(
+                shape = RoundedCornerShape(26.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = emeraldSoftBg,
+                        border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.35f)),
+                        modifier = Modifier.size(54.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = emeraldPrimary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = tr("ایپ لاک پن سیٹ کریں", "Set App Lock PIN"),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = tr(
+                                "اپنے کھاتوں اور آف لائن ڈیٹا کی حفاظت کے لیے 4 سے 8 ہندسوں کا پن بنائیں",
+                                "Create a 4–8 digit PIN to protect your ledgers & offline data"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+
                     OutlinedTextField(
                         value = pinInput,
-                        onValueChange = { pinInput = it; pinError = null },
-                        label = { Text(tr("4 سے 8 ہندسوں کا پن", "4-8 Digit PIN")) },
+                        onValueChange = { raw ->
+                            val clean = com.ishtiaquddin.hisaab.util.UrduUtils.normalizeDigits(raw)
+                                .filter { it.isDigit() }
+                                .take(8)
+                            pinInput = clean
+                            pinError = null
+                        },
+                        label = { Text(tr("نیا پن (4–8 ہندسے)", "New PIN (4–8 digits)")) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = emeraldPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showPinText = !showPinText }) {
+                                Icon(
+                                    imageVector = if (showPinText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPinText) tr("پن چھپائیں", "Hide PIN") else tr("پن دکھائیں", "Show PIN"),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        },
+                        supportingText = {
+                            Text(
+                                text = "${pinInput.length}/8 " + tr("ہندسے", "digits"),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showPinText) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    OutlinedTextField(
+                        value = confirmPinInput,
+                        onValueChange = { raw ->
+                            val clean = com.ishtiaquddin.hisaab.util.UrduUtils.normalizeDigits(raw)
+                                .filter { it.isDigit() }
+                                .take(8)
+                            confirmPinInput = clean
+                            pinError = null
+                        },
+                        label = { Text(tr("پن کی تصدیق کریں", "Confirm PIN")) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = if (pinValid) emeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        },
+                        isError = pinsMismatch,
+                        supportingText = when {
+                            pinsMismatch -> ({
+                                Text(
+                                    tr("دونوں پن ایک جیسے نہیں ہیں", "PINs do not match"),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            })
+                            pinValid -> ({
+                                Text(
+                                    tr("✓ پن میچ ہو گیا", "✓ PIN matched"),
+                                    color = emeraldPrimary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            })
+                            else -> null
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showPinText) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
                     if (pinError != null) {
-                        Text(pinError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = pinError!!,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+
+                    val errMinDigits = tr("پن کم از کم 4 ہندسوں کا ہونا چاہیے", "PIN must be at least 4 digits")
+                    val errMismatch = tr("دونوں پن ایک جیسے نہیں ہیں", "PINs do not match")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showAppLockPinDialog = false },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Text(tr("منسوخ", "Cancel"), fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                if (pinInput.length < 4) {
+                                    pinError = errMinDigits
+                                    return@Button
+                                }
+                                if (pinInput != confirmPinInput) {
+                                    pinError = errMismatch
+                                    return@Button
+                                }
+                                viewModel.setAppLockPin(pinInput).fold(
+                                    onSuccess = { showAppLockPinDialog = false },
+                                    onFailure = { pinError = it.message }
+                                )
+                            },
+                            enabled = pinValid,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .height(46.dp)
+                        ) {
+                            Text(tr("پن محفوظ کریں", "Save PIN"), fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    viewModel.setAppLockPin(pinInput).fold(
-                        onSuccess = { showAppLockPinDialog = false },
-                        onFailure = { pinError = it.message }
-                    )
-                }) {
-                    Text(tr("محفوظ کریں", "Save"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAppLockPinDialog = false }) {
-                    Text(tr("منسوخ", "Cancel"))
-                }
             }
-        )
+        }
     }
 }
 

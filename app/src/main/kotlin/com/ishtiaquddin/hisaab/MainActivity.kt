@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -51,8 +52,10 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -674,6 +677,7 @@ private fun AppLockPinScreen(
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val remainingSec = ((lockoutUntilMs - nowMs).coerceAtLeast(0L) + 999L) / 1000L
     val isLockedOut = remainingSec > 0L
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     LaunchedEffect(lockoutUntilMs) {
         while (System.currentTimeMillis() < lockoutUntilMs) {
@@ -684,69 +688,302 @@ private fun AppLockPinScreen(
     }
 
     val wrongPinMsg = tr("غلط پن — دوبارہ کوشش کریں", "Incorrect PIN — please try again")
+    val emeraldGradient = remember {
+        Brush.horizontalGradient(
+            listOf(Color(0xFF064E3B), Color(0xFF047857), Color(0xFF059669))
+        )
+    }
+    val heroGradient = remember {
+        Brush.verticalGradient(
+            listOf(Color(0xFF064E3B), Color(0xFF047857))
+        )
+    }
+    val canUnlock = !isLockedOut && pin.length >= 4
+
+    fun submitPin() {
+        if (!canUnlock) return
+        if (!onVerify(pin)) {
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            pin = ""
+            nowMs = System.currentTimeMillis()
+            error = wrongPinMsg
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            androidx.compose.material3.Card(
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Curved Emerald Hero Backdrop (matches Hisaab Login design language)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(250.dp)
+                    .clip(RoundedCornerShape(bottomStart = 36.dp, bottomEnd = 36.dp))
+                    .background(heroGradient)
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                // Shield / Lock Badge + Account Pill
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.14f),
+                    border = BorderStroke(1.5.dp, Color(0xFFF59E0B).copy(alpha = 0.75f)),
+                    modifier = Modifier.size(68.dp)
                 ) {
-                    Text(
-                        text = tr("ایپ لاک", "App Locked"),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (username.isNotBlank()) {
-                        Text(
-                            text = username,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp)
                         )
                     }
-                    androidx.compose.material3.OutlinedTextField(
-                        value = pin,
-                        onValueChange = { pin = it; error = null },
-                        enabled = !isLockedOut,
-                        label = { Text(tr("ایپ لاک پن درج کریں", "Enter App Lock PIN")) },
-                        singleLine = true,
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (isLockedOut) {
-                        Text(
-                            text = tr(
-                                "بہت زیادہ غلط کوششیں ($failedAttempts) — $remainingSec سیکنڈ بعد دوبارہ کوشش کریں",
-                                "Too many failed attempts ($failedAttempts) — try again in ${remainingSec}s"
-                            ),
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    } else if (error != null) {
-                        Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = tr("ایپ لاک", "App Locked"),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
+                )
+                if (username.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.16f),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.28f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = null,
+                                tint = Color(0xFFFDE68A),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = username,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
                     }
-                    androidx.compose.material3.Button(
-                        onClick = {
-                            if (!onVerify(pin)) {
-                                pin = ""
-                                nowMs = System.currentTimeMillis()
-                                error = wrongPinMsg
-                            }
-                        },
-                        enabled = !isLockedOut && pin.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                // Elevated PIN Pad Card
+                androidx.compose.material3.Card(
+                    shape = RoundedCornerShape(26.dp),
+                    elevation = androidx.compose.material3.CardDefaults.cardElevation(defaultElevation = 8.dp),
+                    colors = androidx.compose.material3.CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Text(
-                            if (isLockedOut) tr("انتظار کریں (${remainingSec}s)", "Wait (${remainingSec}s)")
-                            else tr("ان لاک کریں", "Unlock"),
-                            fontWeight = FontWeight.Bold
+                            text = tr("اپنا 4 سے 8 ہندسوں کا پن درج کریں", "Enter your 4–8 digit PIN"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        // Visual PIN Dots Row (LTR so dots fill left-to-right naturally)
+                        CompositionLocalProvider(
+                            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                        ) {
+                            val displaySlots = pin.length.coerceIn(4, 8)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                repeat(displaySlots) { idx ->
+                                    val filled = idx < pin.length
+                                    val dotColor = when {
+                                        isLockedOut || error != null -> MaterialTheme.colorScheme.error
+                                        filled -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (filled) 16.dp else 14.dp)
+                                            .clip(CircleShape)
+                                            .background(if (filled) dotColor else Color.Transparent)
+                                            .then(
+                                                if (!filled) Modifier.background(
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                                ) else Modifier
+                                            )
+                                    )
+                                }
+                            }
+                        }
+
+                        // Error or Lockout Banner
+                        if (isLockedOut) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = tr(
+                                        "بہت زیادہ غلط کوششیں ($failedAttempts) — $remainingSec سیکنڈ انتظار کریں",
+                                        "Too many failed attempts ($failedAttempts) — try again in ${remainingSec}s"
+                                    ),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        } else if (error != null) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = error!!,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+
+                        // Built-in Tactile Banking Numeric Keypad (always LTR)
+                        CompositionLocalProvider(
+                            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                        ) {
+                            val rows = listOf(
+                                listOf("1", "2", "3"),
+                                listOf("4", "5", "6"),
+                                listOf("7", "8", "9"),
+                                listOf("C", "0", "⌫")
+                            )
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                rows.forEach { row ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        row.forEach { key ->
+                                            val isAction = key == "C" || key == "⌫"
+                                            Surface(
+                                                onClick = {
+                                                    if (isLockedOut) return@Surface
+                                                    haptic.performHapticFeedback(
+                                                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
+                                                    )
+                                                    error = null
+                                                    when (key) {
+                                                        "C" -> pin = ""
+                                                        "⌫" -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
+                                                        else -> if (pin.length < 8) pin += key
+                                                    }
+                                                },
+                                                enabled = !isLockedOut,
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = if (isAction) {
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
+                                                },
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(54.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    if (key == "⌫") {
+                                                        Icon(
+                                                            imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                                            contentDescription = "Backspace",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(21.dp)
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = key,
+                                                            style = MaterialTheme.typography.titleLarge,
+                                                            fontWeight = if (isAction) FontWeight.Bold else FontWeight.ExtraBold,
+                                                            color = if (isAction) {
+                                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurface
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Emerald Gradient Unlock CTA
+                        androidx.compose.material3.Button(
+                            onClick = { submitPin() },
+                            enabled = canUnlock,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp),
+                            shape = RoundedCornerShape(15.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = Color.White,
+                                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(if (canUnlock) Modifier.background(emeraldGradient) else Modifier),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (isLockedOut) {
+                                        tr("انتظار کریں (${remainingSec}s)", "Wait (${remainingSec}s)")
+                                    } else {
+                                        tr("ان لاک کریں", "Unlock")
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
                     }
                 }
             }
