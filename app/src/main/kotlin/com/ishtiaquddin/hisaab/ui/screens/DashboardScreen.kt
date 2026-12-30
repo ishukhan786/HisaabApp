@@ -121,18 +121,11 @@ fun DashboardScreen(
     val isEnglish = LocalIsEnglish.current
     val usePakistaniCommas = LocalUsePakistaniCommas.current
 
-    // 1. Khata summaries (memoized for zero-lag scrolling)
+    // 1. Khata summaries (single-pass zero-intermediate-list aggregation)
     val khataSummaries = remember(state.khataAccounts, state.khataEntries, today) {
-        val grouped = state.khataEntries.groupBy { it.khataId }
-        state.khataAccounts.map { acc ->
-            val rows = grouped[acc.id].orEmpty()
-            val d = rows.sumOf { UrduUtils.parseAmount(it.debit) }
-            val c = rows.sumOf { UrduUtils.parseAmount(it.credit) }
-            val net = d - c
-            val lastDate = rows.maxOfOrNull { it.date }
-            val overdue = net > 0.005 && lastDate != null && UrduUtils.daysBetween(lastDate, today) >= 30
-            DashKhataSummary(acc, net, overdue)
-        }
+        com.ishtiaquddin.hisaab.data.KhataSummaryAggregator
+            .aggregate(state.khataAccounts, state.khataEntries, today)
+            .map { DashKhataSummary(it.account, it.netBalance, it.isOverdue30Days) }
     }
 
     // Khata totals (exact BigDecimal arithmetic — clean numbers only, no currency label)
@@ -217,23 +210,32 @@ fun DashboardScreen(
         }
     }
     val chartData = remember(last7Days, chartSource, state.journalEntries, state.khataEntries) {
-        last7Days.map { (iso, lbl) ->
-            if (chartSource == "journal") {
-                val rows = state.journalEntries.filter { it.date == iso }
-                DashChartDay(
-                    iso = iso,
-                    label = lbl,
-                    debit = rows.sumOf { UrduUtils.parseAmount(it.debit) },
-                    credit = rows.sumOf { UrduUtils.parseAmount(it.credit) }
-                )
-            } else {
-                val rows = state.khataEntries.filter { it.date == iso }
-                DashChartDay(
-                    iso = iso,
-                    label = lbl,
-                    debit = rows.sumOf { UrduUtils.parseAmount(it.debit) },
-                    credit = rows.sumOf { UrduUtils.parseAmount(it.credit) }
-                )
+        val daySet = last7Days.map { it.first }.toHashSet()
+        if (chartSource == "journal") {
+            val grouped = HashMap<String, Pair<Double, Double>>(7)
+            for (entry in state.journalEntries) {
+                if (entry.date in daySet) {
+                    val prev = grouped[entry.date] ?: (0.0 to 0.0)
+                    grouped[entry.date] = (prev.first + UrduUtils.parseAmount(entry.debit)) to
+                        (prev.second + UrduUtils.parseAmount(entry.credit))
+                }
+            }
+            last7Days.map { (iso, lbl) ->
+                val totals = grouped[iso] ?: (0.0 to 0.0)
+                DashChartDay(iso = iso, label = lbl, debit = totals.first, credit = totals.second)
+            }
+        } else {
+            val grouped = HashMap<String, Pair<Double, Double>>(7)
+            for (entry in state.khataEntries) {
+                if (entry.date in daySet) {
+                    val prev = grouped[entry.date] ?: (0.0 to 0.0)
+                    grouped[entry.date] = (prev.first + UrduUtils.parseAmount(entry.debit)) to
+                        (prev.second + UrduUtils.parseAmount(entry.credit))
+                }
+            }
+            last7Days.map { (iso, lbl) ->
+                val totals = grouped[iso] ?: (0.0 to 0.0)
+                DashChartDay(iso = iso, label = lbl, debit = totals.first, credit = totals.second)
             }
         }
     }

@@ -190,9 +190,20 @@ fun RegisterScreen(
         )
     }
 
-    val totalBalance = remember(filteredEntries) { filteredEntries.sumOf { UrduUtils.parseAmount(it.balance) } }
-    val totalAed = remember(filteredEntries) { filteredEntries.sumOf { UrduUtils.parseAmount(it.aed) } }
-    val totalPkr = remember(filteredEntries) { filteredEntries.sumOf { UrduUtils.parseAmount(it.pkr) } }
+    val registerTotals = remember(filteredEntries) {
+        var bal = 0.0
+        var aed = 0.0
+        var pkr = 0.0
+        for (r in filteredEntries) {
+            if (r.balance.isNotEmpty()) bal += UrduUtils.parseAmount(r.balance)
+            if (r.aed.isNotEmpty()) aed += UrduUtils.parseAmount(r.aed)
+            if (r.pkr.isNotEmpty()) pkr += UrduUtils.parseAmount(r.pkr)
+        }
+        Triple(bal, aed, pkr)
+    }
+    val totalBalance = registerTotals.first
+    val totalAed = registerTotals.second
+    val totalPkr = registerTotals.third
     val dateScopedEntries = remember(state.registerEntries, filters.dateFilterMode, filters.registerDate, filters.rangeFrom, filters.rangeTo) {
         state.registerEntries.filter { r ->
             when (filters.dateFilterMode) {
@@ -202,10 +213,8 @@ fun RegisterScreen(
             }
         }
     }
-    val knownPartyNames = remember(state.parties) { state.parties.map { it.name }.toSet() }
-    val hasAnyUnassigned = remember(state.registerEntries, knownPartyNames) {
-        state.registerEntries.any { it.branch.isBlank() || it.branch !in knownPartyNames }
-    }
+    val knownPartyNames = knownPartyNamesTop
+    val hasAnyUnassigned = hasUnassignedTop
     val partyCounts = remember(dateScopedEntries, knownPartyNames) {
         dateScopedEntries.groupingBy { r ->
             if (r.branch.isBlank() || r.branch !in knownPartyNames) UNASSIGNED_PARTY_KEY else r.branch

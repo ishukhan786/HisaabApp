@@ -13,10 +13,12 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         super.onConfigure(db)
         db.enableWriteAheadLogging()
         db.setForeignKeyConstraintsEnabled(true)
-        // High-speed WAL settings (crash-safe under WAL, 2-4x faster writes & cached RAM reads)
+        // High-speed WAL settings (crash-safe under WAL, memory-mapped reads, bounded WAL size)
         db.rawQuery("PRAGMA synchronous = NORMAL", null).use { }
         db.rawQuery("PRAGMA temp_store = MEMORY", null).use { }
         db.rawQuery("PRAGMA cache_size = -8000", null).use { }
+        db.rawQuery("PRAGMA mmap_size = 33554432", null).use { }
+        db.rawQuery("PRAGMA journal_size_limit = 16777216", null).use { }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -351,13 +353,18 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         db.beginTransaction()
         try {
             db.delete("synced_ids", null, null)
-            ids.forEach { (kind, values) ->
-                values.forEach { id ->
-                    db.insertOrThrow("synced_ids", null, ContentValues().apply {
-                        put("kind", kind)
-                        put("id", id)
-                    })
+            val stmt = db.compileStatement("INSERT INTO synced_ids (kind, id) VALUES (?, ?)")
+            try {
+                ids.forEach { (kind, values) ->
+                    values.forEach { id ->
+                        stmt.clearBindings()
+                        stmt.bindString(1, kind)
+                        stmt.bindString(2, id)
+                        stmt.executeInsert()
+                    }
                 }
+            } finally {
+                stmt.close()
             }
             db.setTransactionSuccessful()
         } finally {
@@ -408,79 +415,129 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             writeSettings(db, state.settings)
 
             db.delete("parties", null, null)
-            state.parties.forEachIndexed { idx, p ->
-                db.insertOrThrow("parties", null, ContentValues().apply {
-                    put("name", p.name)
-                    put("currency", if (p.currency == "afn") "afn" else "pkr")
-                    put("position", idx)
-                })
+            if (state.parties.isNotEmpty()) {
+                val stmt = db.compileStatement("INSERT INTO parties (name, currency, position) VALUES (?, ?, ?)")
+                try {
+                    state.parties.forEachIndexed { idx, p ->
+                        stmt.clearBindings()
+                        stmt.bindString(1, p.name)
+                        stmt.bindString(2, if (p.currency == "afn") "afn" else "pkr")
+                        stmt.bindLong(3, idx.toLong())
+                        stmt.executeInsert()
+                    }
+                } finally {
+                    stmt.close()
+                }
             }
 
             db.delete("register_entries", null, null)
-            state.registerEntries.forEachIndexed { idx, r ->
-                db.insertOrThrow("register_entries", null, ContentValues().apply {
-                    put("id", r.id)
-                    put("position", idx)
-                    put("entry_date", r.entryDate)
-                    put("sender", r.sender)
-                    put("mobile", r.mobile)
-                    put("receiver", r.receiver)
-                    put("place", r.place)
-                    put("branch", r.branch)
-                    put("balance", r.balance)
-                    put("aed", r.aed)
-                    put("pkr", r.pkr)
-                    put("order_type", r.orderType)
-                    put("balance_type", r.balanceType)
-                })
+            if (state.registerEntries.isNotEmpty()) {
+                val stmt = db.compileStatement(
+                    "INSERT INTO register_entries (id, position, entry_date, sender, mobile, receiver, place, branch, balance, aed, pkr, order_type, balance_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                )
+                try {
+                    state.registerEntries.forEachIndexed { idx, r ->
+                        stmt.clearBindings()
+                        stmt.bindString(1, r.id)
+                        stmt.bindLong(2, idx.toLong())
+                        stmt.bindString(3, r.entryDate)
+                        stmt.bindString(4, r.sender)
+                        stmt.bindString(5, r.mobile)
+                        stmt.bindString(6, r.receiver)
+                        stmt.bindString(7, r.place)
+                        stmt.bindString(8, r.branch)
+                        stmt.bindString(9, r.balance)
+                        stmt.bindString(10, r.aed)
+                        stmt.bindString(11, r.pkr)
+                        stmt.bindString(12, r.orderType)
+                        stmt.bindString(13, r.balanceType)
+                        stmt.executeInsert()
+                    }
+                } finally {
+                    stmt.close()
+                }
             }
 
             db.delete("journal_entries", null, null)
-            state.journalEntries.forEachIndexed { idx, j ->
-                db.insertOrThrow("journal_entries", null, ContentValues().apply {
-                    put("id", j.id)
-                    put("position", idx)
-                    put("entry_date", j.date)
-                    put("detail", j.detail)
-                    put("debit", j.debit)
-                    put("credit", j.credit)
-                })
+            if (state.journalEntries.isNotEmpty()) {
+                val stmt = db.compileStatement(
+                    "INSERT INTO journal_entries (id, position, entry_date, detail, debit, credit) VALUES (?, ?, ?, ?, ?, ?)"
+                )
+                try {
+                    state.journalEntries.forEachIndexed { idx, j ->
+                        stmt.clearBindings()
+                        stmt.bindString(1, j.id)
+                        stmt.bindLong(2, idx.toLong())
+                        stmt.bindString(3, j.date)
+                        stmt.bindString(4, j.detail)
+                        stmt.bindString(5, j.debit)
+                        stmt.bindString(6, j.credit)
+                        stmt.executeInsert()
+                    }
+                } finally {
+                    stmt.close()
+                }
             }
 
             db.delete("cash_counts", null, null)
-            state.cashCounts.forEach { (date, amount) ->
-                if (amount.isNotBlank()) {
-                    db.insertOrThrow("cash_counts", null, ContentValues().apply {
-                        put("entry_date", date)
-                        put("amount", amount)
-                    })
+            if (state.cashCounts.isNotEmpty()) {
+                val stmt = db.compileStatement("INSERT INTO cash_counts (entry_date, amount) VALUES (?, ?)")
+                try {
+                    state.cashCounts.forEach { (date, amount) ->
+                        if (amount.isNotBlank()) {
+                            stmt.clearBindings()
+                            stmt.bindString(1, date)
+                            stmt.bindString(2, amount)
+                            stmt.executeInsert()
+                        }
+                    }
+                } finally {
+                    stmt.close()
                 }
             }
 
             db.delete("khata_entries", null, null)
             db.delete("khata_accounts", null, null)
-            state.khataAccounts.forEachIndexed { idx, k ->
-                db.insertOrThrow("khata_accounts", null, ContentValues().apply {
-                    put("id", k.id)
-                    put("position", idx)
-                    put("code", k.code.trim().uppercase())
-                    put("name", k.name.trim())
-                    put("mobile", k.mobile)
-                    put("address", k.address)
-                    put("currency", if (k.currency == "aed") "aed" else "pkr")
-                })
+            if (state.khataAccounts.isNotEmpty()) {
+                val accStmt = db.compileStatement(
+                    "INSERT INTO khata_accounts (id, position, code, name, mobile, address, currency) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                )
+                try {
+                    state.khataAccounts.forEachIndexed { idx, k ->
+                        accStmt.clearBindings()
+                        accStmt.bindString(1, k.id)
+                        accStmt.bindLong(2, idx.toLong())
+                        accStmt.bindString(3, k.code.trim().uppercase())
+                        accStmt.bindString(4, k.name.trim())
+                        accStmt.bindString(5, k.mobile)
+                        accStmt.bindString(6, k.address)
+                        accStmt.bindString(7, if (k.currency == "aed") "aed" else "pkr")
+                        accStmt.executeInsert()
+                    }
+                } finally {
+                    accStmt.close()
+                }
             }
-            state.khataEntries.forEachIndexed { idx, e ->
-                db.insertOrThrow("khata_entries", null, ContentValues().apply {
-                    put("id", e.id)
-                    put("khata_id", e.khataId)
-                    put("position", idx)
-                    put("entry_date", e.date)
-                    put("entry_time", e.time)
-                    put("detail", e.detail)
-                    put("debit", e.debit)
-                    put("credit", e.credit)
-                })
+            if (state.khataEntries.isNotEmpty()) {
+                val entryStmt = db.compileStatement(
+                    "INSERT INTO khata_entries (id, khata_id, position, entry_date, entry_time, detail, debit, credit) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                )
+                try {
+                    state.khataEntries.forEachIndexed { idx, e ->
+                        entryStmt.clearBindings()
+                        entryStmt.bindString(1, e.id)
+                        entryStmt.bindString(2, e.khataId)
+                        entryStmt.bindLong(3, idx.toLong())
+                        entryStmt.bindString(4, e.date)
+                        entryStmt.bindString(5, e.time)
+                        entryStmt.bindString(6, e.detail)
+                        entryStmt.bindString(7, e.debit)
+                        entryStmt.bindString(8, e.credit)
+                        entryStmt.executeInsert()
+                    }
+                } finally {
+                    entryStmt.close()
+                }
             }
             if (replaceTrash) {
                 db.delete("khata_trash", null, null)
@@ -914,21 +971,21 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     private fun readParties(db: SQLiteDatabase): List<Party> {
-        val list = mutableListOf<Party>()
         db.rawQuery("SELECT name, currency, position FROM parties ORDER BY position ASC, name ASC", null).use { c ->
+            val list = ArrayList<Party>(c.count)
             while (c.moveToNext()) {
                 list.add(Party(name = c.getString(0), currency = c.getString(1), position = c.getInt(2)))
             }
+            return list
         }
-        return list
     }
 
     private fun readRegisterEntries(db: SQLiteDatabase): List<RegisterEntry> {
-        val list = mutableListOf<RegisterEntry>()
         db.rawQuery(
             "SELECT id, position, entry_date, sender, mobile, receiver, place, branch, balance, aed, pkr, order_type, balance_type FROM register_entries ORDER BY position ASC, id ASC",
             null
         ).use { c ->
+            val list = ArrayList<RegisterEntry>(c.count)
             while (c.moveToNext()) {
                 list.add(
                     RegisterEntry(
@@ -948,16 +1005,16 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     )
                 )
             }
+            return list
         }
-        return list
     }
 
     private fun readJournalEntries(db: SQLiteDatabase): List<JournalEntry> {
-        val list = mutableListOf<JournalEntry>()
         db.rawQuery(
             "SELECT id, position, entry_date, detail, debit, credit FROM journal_entries ORDER BY position ASC, id ASC",
             null
         ).use { c ->
+            val list = ArrayList<JournalEntry>(c.count)
             while (c.moveToNext()) {
                 list.add(
                     JournalEntry(
@@ -970,26 +1027,26 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     )
                 )
             }
+            return list
         }
-        return list
     }
 
     private fun readCashCounts(db: SQLiteDatabase): Map<String, String> {
-        val map = mutableMapOf<String, String>()
         db.rawQuery("SELECT entry_date, amount FROM cash_counts", null).use { c ->
+            val map = LinkedHashMap<String, String>((c.count * 4) / 3 + 1)
             while (c.moveToNext()) {
                 map[c.getString(0)] = c.getString(1)
             }
+            return map
         }
-        return map
     }
 
     private fun readKhataAccounts(db: SQLiteDatabase): List<KhataAccount> {
-        val list = mutableListOf<KhataAccount>()
         db.rawQuery(
             "SELECT id, position, code, name, mobile, address, currency FROM khata_accounts ORDER BY position ASC, id ASC",
             null
         ).use { c ->
+            val list = ArrayList<KhataAccount>(c.count)
             while (c.moveToNext()) {
                 list.add(
                     KhataAccount(
@@ -1003,16 +1060,16 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     )
                 )
             }
+            return list
         }
-        return list
     }
 
     private fun readKhataEntries(db: SQLiteDatabase): List<KhataEntry> {
-        val list = mutableListOf<KhataEntry>()
         db.rawQuery(
             "SELECT id, khata_id, position, entry_date, entry_time, detail, debit, credit FROM khata_entries ORDER BY position ASC, id ASC",
             null
         ).use { c ->
+            val list = ArrayList<KhataEntry>(c.count)
             while (c.moveToNext()) {
                 list.add(
                     KhataEntry(
@@ -1027,16 +1084,16 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     )
                 )
             }
+            return list
         }
-        return list
     }
 
     private fun readKhataTrash(db: SQLiteDatabase): List<KhataTrashItem> {
-        val list = mutableListOf<KhataTrashItem>()
         db.rawQuery(
             "SELECT id, khata_id, khata_name, khata_code, entry_date, entry_time, detail, debit, credit, deleted_at_ms FROM khata_trash ORDER BY deleted_at_ms DESC",
             null
         ).use { c ->
+            val list = ArrayList<KhataTrashItem>(c.count)
             while (c.moveToNext()) {
                 list.add(
                     KhataTrashItem(
@@ -1053,16 +1110,16 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     )
                 )
             }
+            return list
         }
-        return list
     }
 
     private fun readKhataAccountTrash(db: SQLiteDatabase): List<KhataAccountTrashItem> {
-        val list = mutableListOf<KhataAccountTrashItem>()
         db.rawQuery(
             "SELECT id, code, name, mobile, address, currency, entries_json, deleted_at_ms FROM khata_account_trash ORDER BY deleted_at_ms DESC",
             null
         ).use { c ->
+            val list = ArrayList<KhataAccountTrashItem>(c.count)
             while (c.moveToNext()) {
                 val entries = mutableListOf<KhataEntry>()
                 runCatching {
@@ -1096,8 +1153,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     )
                 )
             }
+            return list
         }
-        return list
     }
 
     fun saveChatMedia(

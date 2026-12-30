@@ -71,7 +71,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -148,24 +148,24 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HisaabAppRoot(viewModel: HisaabViewModel) {
-    val state by viewModel.state.collectAsState()
-    val filters by viewModel.filters.collectAsState()
-    val snackbarMessage by viewModel.snackbarMessage.collectAsState()
-    val isSyncing by viewModel.isSyncing.collectAsState()
-    val isLoggedIn by viewModel.isLoggedIn.collectAsState()
-    val needsReLogin by viewModel.needsReLogin.collectAsState()
-    val offlineReadOnlyMode by viewModel.offlineReadOnlyMode.collectAsState()
-    val isAppLocked by viewModel.isAppLocked.collectAsState()
-    val appLockFailedAttempts by viewModel.appLockFailedAttempts.collectAsState()
-    val appLockoutUntilMs by viewModel.appLockoutUntilMs.collectAsState()
-    val syncConflicts by viewModel.syncConflicts.collectAsState()
-    val isAdmin by viewModel.isAdmin.collectAsState()
-    val loggedInUsername by viewModel.loggedInUsername.collectAsState()
-    val isLoggingIn by viewModel.isLoggingIn.collectAsState()
-    val loginError by viewModel.loginError.collectAsState()
-    val isEnglish by viewModel.isEnglish.collectAsState()
-    val usePakistaniCommas by viewModel.usePakistaniCommas.collectAsState()
-    val chatUnreadTotal by viewModel.chatUnreadTotal.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val filters by viewModel.filters.collectAsStateWithLifecycle()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val isLoggedIn by viewModel.isLoggedIn.collectAsStateWithLifecycle()
+    val needsReLogin by viewModel.needsReLogin.collectAsStateWithLifecycle()
+    val offlineReadOnlyMode by viewModel.offlineReadOnlyMode.collectAsStateWithLifecycle()
+    val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
+    val appLockFailedAttempts by viewModel.appLockFailedAttempts.collectAsStateWithLifecycle()
+    val appLockoutUntilMs by viewModel.appLockoutUntilMs.collectAsStateWithLifecycle()
+    val syncConflicts by viewModel.syncConflicts.collectAsStateWithLifecycle()
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val loggedInUsername by viewModel.loggedInUsername.collectAsStateWithLifecycle()
+    val isLoggingIn by viewModel.isLoggingIn.collectAsStateWithLifecycle()
+    val loginError by viewModel.loginError.collectAsStateWithLifecycle()
+    val isEnglish by viewModel.isEnglish.collectAsStateWithLifecycle()
+    val usePakistaniCommas by viewModel.usePakistaniCommas.collectAsStateWithLifecycle()
+    val chatUnreadTotal by viewModel.chatUnreadTotal.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val context = LocalContext.current
@@ -196,7 +196,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     }
 
     val isReadOnlyMode = needsReLogin && offlineReadOnlyMode
-    val activeChatPeer by viewModel.activeChatPeer.collectAsState()
+    val activeChatPeer by viewModel.activeChatPeer.collectAsStateWithLifecycle()
     val inActiveChat = filters.activeTab == MainTab.CHAT && activeChatPeer != null
     CompositionLocalProvider(
         LocalUsePakistaniCommas provides usePakistaniCommas,

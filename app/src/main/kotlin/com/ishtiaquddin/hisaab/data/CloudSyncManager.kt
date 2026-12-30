@@ -1,6 +1,7 @@
 package com.ishtiaquddin.hisaab.data
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import com.ishtiaquddin.hisaab.BuildConfig
 import com.ishtiaquddin.hisaab.util.UrduUtils
 import kotlinx.coroutines.CancellationException
@@ -18,6 +19,7 @@ import java.net.URLEncoder
 import java.time.Instant
 import java.util.zip.GZIPOutputStream
 
+@Immutable
 data class AdminUserSummary(
     val username: String,
     val isAdmin: Boolean,
@@ -29,6 +31,7 @@ data class AdminUserSummary(
     val profilePhotoBase64: String = ""
 )
 
+@Immutable
 data class ChatThreadSummary(
     val username: String,
     val isAdmin: Boolean,
@@ -43,6 +46,7 @@ data class ChatThreadSummary(
     val lastMessageAtMs: Long = 0L
 )
 
+@Immutable
 data class ChatMessageItem(
     val id: String,
     val fromUsername: String,

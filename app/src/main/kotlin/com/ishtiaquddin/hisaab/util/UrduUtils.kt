@@ -238,8 +238,47 @@ object UrduUtils {
         }
     }
 
+    /**
+     * Zero-allocation fast check for canonical persisted ASCII numbers: optional leading '-',
+     * digits, optional '.' with up to 6 fractional digits (no commas, spaces, or non-ASCII digits).
+     * Returns true iff [s] can be parsed directly without regex or StringBuilder normalization.
+     */
+    private fun isCanonicalAsciiNumber(s: String): Boolean {
+        val len = s.length
+        if (len == 0) return false
+        var i = 0
+        if (s[0] == '-') {
+            if (len == 1) return false
+            i = 1
+        }
+        var seenDot = false
+        var fracDigits = 0
+        var intDigits = 0
+        while (i < len) {
+            val c = s[i]
+            if (c in '0'..'9') {
+                if (seenDot) {
+                    fracDigits++
+                    if (fracDigits > 6) return false
+                } else {
+                    intDigits++
+                }
+            } else if (c == '.' && !seenDot) {
+                seenDot = true
+            } else {
+                return false
+            }
+            i++
+        }
+        return intDigits > 0 || fracDigits > 0
+    }
+
     /** Exact [BigDecimal] parser for already-persisted records (returns [BigDecimal.ZERO] for blank/legacy non-numeric). */
     fun parseAmountBigDecimal(input: String): BigDecimal {
+        if (input.isEmpty()) return BigDecimal.ZERO
+        if (isCanonicalAsciiNumber(input)) {
+            return BigDecimal(input)
+        }
         if (input.isBlank()) return BigDecimal.ZERO
         return parseAmountStrict(input, allowNegative = true, maxDecimalPlaces = 6)
             .getOrNull() ?: BigDecimal.ZERO
@@ -249,7 +288,7 @@ object UrduUtils {
     fun sumAmounts(values: Iterable<String>): BigDecimal {
         var total = BigDecimal.ZERO
         for (v in values) {
-            if (v.isNotBlank()) {
+            if (v.isNotEmpty()) {
                 total = total.add(parseAmountBigDecimal(v))
             }
         }
@@ -260,7 +299,13 @@ object UrduUtils {
     fun roundMoney(amount: BigDecimal, scale: Int = 0): BigDecimal =
         amount.setScale(scale, RoundingMode.HALF_UP)
 
-    fun parseAmount(input: String): Double = parseAmountBigDecimal(input).toDouble()
+    fun parseAmount(input: String): Double {
+        if (input.isEmpty()) return 0.0
+        if (isCanonicalAsciiNumber(input)) {
+            return input.toDoubleOrNull() ?: 0.0
+        }
+        return parseAmountBigDecimal(input).toDouble()
+    }
 
     fun formatAmount(amount: BigDecimal): String {
         val rounded = roundMoney(amount, 0)

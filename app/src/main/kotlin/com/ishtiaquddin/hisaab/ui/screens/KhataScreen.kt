@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -54,11 +55,14 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -209,17 +213,10 @@ private fun KhataDirectoryView(
     val today = remember { UrduUtils.todayIso() }
     var showAllTrashSheet by remember { mutableStateOf(false) }
     var showAllKhataReport by remember { mutableStateOf(false) }
-    val summaries = remember(state.khataAccounts, state.khataEntries) {
-        val grouped = state.khataEntries.groupBy { it.khataId }
-        state.khataAccounts.map { acc ->
-            val rows = grouped[acc.id].orEmpty()
-            val d = rows.sumOf { UrduUtils.parseAmount(it.debit) }
-            val c = rows.sumOf { UrduUtils.parseAmount(it.credit) }
-            val net = d - c
-            val lastDate = rows.maxOfOrNull { it.date }
-            val overdue = net > 0.005 && lastDate != null && UrduUtils.daysBetween(lastDate, today) >= 30
-            KhataSummary(acc, d, c, net, overdue, lastDate)
-        }
+    val summaries = remember(state.khataAccounts, state.khataEntries, today) {
+        com.ishtiaquddin.hisaab.data.KhataSummaryAggregator
+            .aggregate(state.khataAccounts, state.khataEntries, today)
+            .map { KhataSummary(it.account, it.totalDebit, it.totalCredit, it.netBalance, it.isOverdue30Days, it.lastTxDate) }
     }
 
     val totalReceivables = remember(summaries) {
@@ -247,9 +244,12 @@ private fun KhataDirectoryView(
     val netColor = if (netAll < BigDecimal.ZERO) negativeRed else emeraldAccent
     val netBg = if (netAll < BigDecimal.ZERO) negativeRedBg else emeraldSoftBg
 
-    val filtered = remember(summaries, filters.khataSearch, filters.khataFilterTab) {
+    var sortOrder by remember { mutableStateOf(0) } // 0=Default, 1=Highest Balance, 2=Recent, 3=Name A-Z
+    var showSortMenu by remember { mutableStateOf(false) }
+
+    val filtered = remember(summaries, filters.khataSearch, filters.khataFilterTab, sortOrder) {
         val q = filters.khataSearch.trim().lowercase()
-        summaries.filter { s ->
+        val base = summaries.filter { s ->
             val tabOk = when (filters.khataFilterTab) {
                 KhataFilterTab.ALL -> true
                 KhataFilterTab.RECEIVABLES -> s.netBalance > 0.005
@@ -262,6 +262,12 @@ private fun KhataDirectoryView(
                 s.account.mobile.lowercase().contains(q) ||
                 s.account.address.lowercase().contains(q)
             tabOk && searchOk
+        }
+        when (sortOrder) {
+            1 -> base.sortedByDescending { abs(it.netBalance) }
+            2 -> base.sortedByDescending { it.lastTxDate ?: "" }
+            3 -> base.sortedBy { it.account.name.trim().lowercase() }
+            else -> base
         }
     }
 
@@ -464,35 +470,102 @@ private fun KhataDirectoryView(
                 }
             }
 
-            // 4. Customer Accounts Section Header + All Customers List Report Button
+            // 4. Customer Accounts Section Header + Quick Sort Chip + All Customers List Report Button
             item {
+                val sortChipLabel = when (sortOrder) {
+                    1 -> tr("زیادہ رقم", "Highest")
+                    2 -> tr("تازہ ترین", "Recent")
+                    3 -> tr("نام A–Z", "A–Z")
+                    else -> tr("ترتیب", "Sort")
+                }
                 SectionHeader(
                     title = tr("کسٹمر کھاتے", "Customer Accounts"),
                     count = filtered.size,
                     trailing = {
-                        Surface(
-                            onClick = { showAllKhataReport = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = emeraldSoftBg,
-                            border = BorderStroke(1.dp, emeraldAccent.copy(alpha = 0.30f))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            Box {
+                                Surface(
+                                    onClick = { showSortMenu = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (sortOrder != 0) emeraldSoftBg else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (sortOrder != 0) emeraldAccent.copy(alpha = 0.40f)
+                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.SwapVert,
+                                            contentDescription = tr("ترتیب", "Sort"),
+                                            tint = if (sortOrder != 0) emeraldAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = sortChipLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (sortOrder != 0) emeraldAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false }
+                                ) {
+                                    listOf(
+                                        0 to tr("عمومی ترتیب (Default)", "Default Order"),
+                                        1 to tr("سب سے زیادہ بقایا (Highest)", "Highest Balance"),
+                                        2 to tr("تازہ ترین اندراج (Recent)", "Recent Activity"),
+                                        3 to tr("نام کے مطابق (A–Z)", "Name (A–Z)")
+                                    ).forEach { (idx, label) ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (sortOrder == idx) "✓ $label" else label,
+                                                    fontWeight = if (sortOrder == idx) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (sortOrder == idx) emeraldAccent else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            onClick = {
+                                                sortOrder = idx
+                                                showSortMenu = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                onClick = { showAllKhataReport = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = emeraldSoftBg,
+                                border = BorderStroke(1.dp, emeraldAccent.copy(alpha = 0.30f))
                             ) {
-                                Icon(
-                                    Icons.Default.Description,
-                                    contentDescription = tr("فہرست رپورٹ", "List Report"),
-                                    tint = emeraldAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = tr("فہرست رپورٹ", "List Report"),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = emeraldAccent
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Description,
+                                        contentDescription = tr("فہرست رپورٹ", "List Report"),
+                                        tint = emeraldAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = tr("رپورٹ", "Report"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = emeraldAccent
+                                    )
+                                }
                             }
                         }
                     }
@@ -514,7 +587,35 @@ private fun KhataDirectoryView(
                         item.netBalance < -0.005 -> Triple(payableOrangeBg, payableOrange, tr("واجب الادا", "Payable"))
                         else -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, tr("برابر", "Settled"))
                     }
-                    val formattedLastDate = item.lastTxDate?.let { UrduUtils.formatDisplayDate(it) }
+                    val avatarBg = if (item.isOverdue30Days) negativeRedBg else badgeBg
+                    val avatarFg = if (item.isOverdue30Days) negativeRed else badgeFg
+                    val avatarInitials = remember(item.account.name) {
+                        val words = item.account.name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                        val firstChar = words.firstOrNull()?.firstOrNull()
+                        when {
+                            firstChar == null -> "?"
+                            firstChar.code in 0x0600..0x06FF -> firstChar.toString()
+                            words.size >= 2 -> "${words[0].first().uppercaseChar()}${words[1].first().uppercaseChar()}"
+                            words[0].length >= 2 -> words[0].take(2).uppercase()
+                            else -> firstChar.uppercaseChar().toString()
+                        }
+                    }
+                    val smartDateLabel = remember(item.lastTxDate, today) {
+                        val d = item.lastTxDate ?: return@remember null
+                        val days = UrduUtils.daysBetween(d, today)
+                        when {
+                            days == 0L -> "Today"
+                            days == 1L -> "Yesterday"
+                            days in 2L..29L -> "${days}d ago"
+                            else -> UrduUtils.formatDisplayDate(d)
+                        }
+                    }
+                    val displayLastDate = when (smartDateLabel) {
+                        "Today" -> tr("آج", "Today")
+                        "Yesterday" -> tr("کل", "Yesterday")
+                        null -> tr("کوئی اندراج نہیں", "No entries")
+                        else -> smartDateLabel
+                    }
                     Card(
                         onClick = { viewModel.openKhata(item.account.id) },
                         modifier = Modifier.fillMaxWidth(),
@@ -531,14 +632,34 @@ private fun KhataDirectoryView(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Left: Customer Name + Last Transaction Date & Subtle Overdue Indicator
+                                // Left: Circular Initials Avatar
+                                Surface(
+                                    shape = CircleShape,
+                                    color = avatarBg,
+                                    border = BorderStroke(1.dp, avatarFg.copy(alpha = 0.22f)),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = avatarInitials,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = avatarFg,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.width(11.dp))
+
+                                // Center: Customer Name + Code · Last Date & Overdue Badge
                                 Column(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
                                         text = item.account.name,
@@ -555,19 +676,34 @@ private fun KhataDirectoryView(
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
+                                        if (item.account.code.isNotBlank()) {
+                                            LtrText(
+                                                text = item.account.code,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = "·",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                            )
+                                        }
                                         Icon(
                                             imageVector = Icons.Default.AccessTime,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                            modifier = Modifier.size(12.dp)
+                                            modifier = Modifier.size(11.dp)
                                         )
                                         Text(
-                                            text = formattedLastDate ?: tr("کوئی اندراج نہیں", "No entries yet"),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                            text = displayLastDate,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         if (item.isOverdue30Days) {
                                             Surface(
@@ -575,18 +711,18 @@ private fun KhataDirectoryView(
                                                 color = negativeRedBg
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                                                 ) {
                                                     Box(
                                                         modifier = Modifier
                                                             .size(5.dp)
-                                                            .background(negativeRed, RoundedCornerShape(3.dp))
+                                                            .background(negativeRed, CircleShape)
                                                     )
                                                     Text(
-                                                        text = tr("30+ دن", "30+d"),
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                        text = tr("زائد المعیاد", "Overdue"),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                                         fontWeight = FontWeight.Bold,
                                                         color = negativeRed
                                                     )
@@ -596,7 +732,7 @@ private fun KhataDirectoryView(
                                     }
                                 }
 
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(10.dp))
 
                                 // Right: Outstanding Balance + Status Pill
                                 Column(
@@ -605,14 +741,17 @@ private fun KhataDirectoryView(
                                 ) {
                                     LtrText(
                                         text = UrduUtils.formatAmount(abs(item.netBalance)),
-                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 15.sp,
+                                            fontFeatureSettings = "tnum"
+                                        ),
                                         fontWeight = FontWeight.ExtraBold,
                                         color = badgeFg
                                     )
                                     Surface(shape = RoundedCornerShape(8.dp), color = badgeBg) {
                                         Text(
                                             text = statusLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                             fontWeight = FontWeight.SemiBold,
                                             color = badgeFg,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -741,30 +880,47 @@ private fun KhataDetailView(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val currLabel = UrduUtils.currencyLabel(account.currency)
-    val totalDebit = remember(entries) { entries.sumOf { UrduUtils.parseAmount(it.debit) } }
-    val totalCredit = remember(entries) { entries.sumOf { UrduUtils.parseAmount(it.credit) } }
+    val ledgerMetrics = remember(entries) {
+        val balances = DoubleArray(entries.size)
+        var dSum = 0.0
+        var cSum = 0.0
+        var bal = 0.0
+        for (i in entries.indices) {
+            val e = entries[i]
+            val d = UrduUtils.parseAmount(e.debit)
+            val c = UrduUtils.parseAmount(e.credit)
+            dSum += d
+            cSum += c
+            bal += d - c
+            balances[i] = bal
+        }
+        Triple(dSum, cSum, balances)
+    }
+    val totalDebit = ledgerMetrics.first
+    val totalCredit = ledgerMetrics.second
+    val runningBalances = ledgerMetrics.third
     val netBalance = totalDebit - totalCredit
 
-    val runningBalances = remember(entries) {
-        var bal = 0.0
-        entries.map { e ->
-            bal += UrduUtils.parseAmount(e.debit) - UrduUtils.parseAmount(e.credit)
-            bal
-        }
-    }
-    val entriesNewestFirst = remember(entries, runningBalances) {
-        entries.zip(runningBalances).asReversed()
-    }
     var txSearch by remember(account.id) { mutableStateOf("") }
-    val visibleEntries = remember(entriesNewestFirst, txSearch) {
+    // Store primitive indices newest-first so 100k entries allocate 0 Pair objects during idle scrolling
+    val visibleIndices = remember(entries, txSearch) {
         val q = txSearch.trim().lowercase()
-        if (q.isEmpty()) entriesNewestFirst
-        else entriesNewestFirst.filter { (e, _) ->
-            e.detail.lowercase().contains(q) ||
-                e.date.contains(q) ||
-                UrduUtils.formatDisplayDate(e.date).lowercase().contains(q) ||
-                e.debit.contains(q) ||
-                e.credit.contains(q)
+        if (q.isEmpty()) {
+            IntArray(entries.size) { entries.lastIndex - it }
+        } else {
+            val matched = ArrayList<Int>()
+            for (i in entries.lastIndex downTo 0) {
+                val e = entries[i]
+                if (e.detail.lowercase().contains(q) ||
+                    e.date.contains(q) ||
+                    UrduUtils.formatDisplayDate(e.date).lowercase().contains(q) ||
+                    e.debit.contains(q) ||
+                    e.credit.contains(q)
+                ) {
+                    matched.add(i)
+                }
+            }
+            matched.toIntArray()
         }
     }
 
@@ -1166,7 +1322,7 @@ private fun KhataDetailView(
                         subtitle = tr("نیا بنام یا جمع اندراج شامل کرنے کے لیے نیچے بٹن دبائیں", "Tap Banam or Jama Entry below to record a transaction")
                     )
                 }
-            } else if (visibleEntries.isEmpty()) {
+            } else if (visibleIndices.isEmpty()) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Default.Search,
@@ -1245,12 +1401,15 @@ private fun KhataDetailView(
                 val rowJamaBg = emeraldAccent.copy(alpha = if (isDark) 0.10f else 0.055f)
                 val rowBalRedBg = debitRed.copy(alpha = if (isDark) 0.18f else 0.10f)
                 val rowBalGreenBg = emeraldAccent.copy(alpha = if (isDark) 0.18f else 0.10f)
-                itemsIndexed(
-                    items = visibleEntries,
-                    key = { _, (e, _) -> e.id },
-                    contentType = { _, _ -> "khata_entry" }
-                ) { idx, (entry, runBal) ->
-                    val isLast = idx == visibleEntries.lastIndex
+                items(
+                    count = visibleIndices.size,
+                    key = { idx -> entries[visibleIndices[idx]].id },
+                    contentType = { "khata_entry" }
+                ) { idx ->
+                    val origIdx = visibleIndices[idx]
+                    val entry = entries[origIdx]
+                    val runBal = runningBalances[origIdx]
+                    val isLast = idx == visibleIndices.lastIndex
                     val balBg = when {
                         runBal > 0.005 -> rowBalRedBg
                         runBal < -0.005 -> rowBalGreenBg
@@ -1320,7 +1479,7 @@ private fun KhataDetailView(
                                             } else {
                                                 "$balPrefix 0"
                                             },
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                             maxFontSize = subFont,
                                             minFontSize = 8.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -1330,19 +1489,26 @@ private fun KhataDetailView(
                                     }
                                 }
 
-                                // 2. Banam Column (Soft Red Wash)
+                                Box(
+                                    modifier = Modifier
+                                        .width(0.6.dp)
+                                        .fillMaxHeight()
+                                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                                )
+
+                                // 2. Banam Column (Soft Red Wash, Tabular Numerals)
                                 Box(
                                     modifier = Modifier
                                         .weight(0.27f)
                                         .fillMaxHeight()
                                         .background(rowBanamBg)
-                                        .padding(horizontal = 4.dp, vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
+                                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.CenterEnd
                                 ) {
                                     if (entry.debit.isNotBlank()) {
                                         AutoSizeLtrText(
                                             text = UrduUtils.formatAmountString(entry.debit),
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                                             maxFontSize = ledgerFontSp.sp,
                                             minFontSize = 8.5.sp,
                                             fontWeight = FontWeight.Bold,
@@ -1351,19 +1517,26 @@ private fun KhataDetailView(
                                     }
                                 }
 
-                                // 3. Jama Column (Soft Emerald Wash)
+                                Box(
+                                    modifier = Modifier
+                                        .width(0.6.dp)
+                                        .fillMaxHeight()
+                                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                                )
+
+                                // 3. Jama Column (Soft Emerald Wash, Tabular Numerals)
                                 Box(
                                     modifier = Modifier
                                         .weight(0.27f)
                                         .fillMaxHeight()
                                         .background(rowJamaBg)
-                                        .padding(horizontal = 4.dp, vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
+                                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.CenterEnd
                                 ) {
                                     if (entry.credit.isNotBlank()) {
                                         AutoSizeLtrText(
                                             text = UrduUtils.formatAmountString(entry.credit),
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                                             maxFontSize = ledgerFontSp.sp,
                                             minFontSize = 8.5.sp,
                                             fontWeight = FontWeight.Bold,

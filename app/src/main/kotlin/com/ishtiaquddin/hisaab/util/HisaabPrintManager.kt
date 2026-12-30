@@ -33,6 +33,10 @@ object HisaabPrintManager {
 
     // Retain a reference while the WebView loads, so it is not collected before the print hand-off
     private var activeWebView: WebView? = null
+    // Background I/O executor so PDF serialization and JPEG compression never stall the main thread
+    private val reportIoExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "HisaabReportIO").apply { isDaemon = true }
+    }
 
     private const val CALIBRI_FONT_CSS = """
               @font-face {
@@ -487,7 +491,8 @@ object HisaabPrintManager {
                             }
 
                             val pdfDoc = PdfDocument()
-                            val outFile = try {
+                            var handedOffToIo = false
+                            try {
                                 slices.forEachIndexed { pageIdx, slice ->
                                     val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, pageIdx + 1).create()
                                     val page = pdfDoc.startPage(pageInfo)
@@ -525,27 +530,41 @@ object HisaabPrintManager {
 
                                     pdfDoc.finishPage(page)
                                 }
-                                val pdfDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
-                                val file = File(pdfDir, "$fileName.pdf")
-                                FileOutputStream(file).use { pdfDoc.writeTo(it) }
-                                file
-                            } finally {
-                                pdfDoc.close()
-                            }
-
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/pdf"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, fileName)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            val chooser = Intent.createChooser(shareIntent, "PDF شیئر کریں").apply {
-                                if (context !is android.app.Activity) {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                val appCtx = context.applicationContext
+                                val mainHandler = Handler(Looper.getMainLooper())
+                                handedOffToIo = true
+                                reportIoExecutor.execute {
+                                    val outFile = try {
+                                        val pdfDir = File(appCtx.cacheDir, "pdfs").apply { mkdirs() }
+                                        val file = File(pdfDir, "$fileName.pdf")
+                                        FileOutputStream(file).use { pdfDoc.writeTo(it) }
+                                        file
+                                    } catch (_: Throwable) {
+                                        null
+                                    } finally {
+                                        pdfDoc.close()
+                                    }
+                                    if (outFile != null) {
+                                        mainHandler.post {
+                                            val uri = FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", outFile)
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "application/pdf"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_SUBJECT, fileName)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            val chooser = Intent.createChooser(shareIntent, "PDF شیئر کریں").apply {
+                                                if (context !is android.app.Activity) {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            }
+                                            runCatching { context.startActivity(chooser) }
+                                        }
+                                    }
                                 }
+                            } finally {
+                                if (!handedOffToIo) pdfDoc.close()
                             }
-                            runCatching { context.startActivity(chooser) }
                         } finally {
                             activeWebView = null
                             view.destroy()

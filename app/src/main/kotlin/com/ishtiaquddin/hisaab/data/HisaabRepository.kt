@@ -77,6 +77,55 @@ class CashBalanceTimeline(state: HisaabState) {
     fun openingCash(isoDate: String): Double = openingCashDecimal(isoDate).toDouble()
 }
 
+/**
+ * Single-pass, zero-intermediate-list Khata account balance & overdue aggregator.
+ * Eliminates groupBy() intermediate List allocations across 10,000-100,000+ transactions.
+ */
+data class AggregatedKhataSummary(
+    val account: KhataAccount,
+    val totalDebit: Double,
+    val totalCredit: Double,
+    val netBalance: Double,
+    val isOverdue30Days: Boolean,
+    val lastTxDate: String?
+)
+
+object KhataSummaryAggregator {
+    private class Acc {
+        var debit: Double = 0.0
+        var credit: Double = 0.0
+        var lastDate: String? = null
+    }
+
+    fun aggregate(
+        accounts: List<KhataAccount>,
+        entries: List<KhataEntry>,
+        todayIso: String
+    ): List<AggregatedKhataSummary> {
+        val byAccount = HashMap<String, Acc>((accounts.size * 4) / 3 + 1)
+        for (e in entries) {
+            val acc = byAccount.getOrPut(e.khataId) { Acc() }
+            if (e.debit.isNotEmpty()) acc.debit += UrduUtils.parseAmount(e.debit)
+            if (e.credit.isNotEmpty()) acc.credit += UrduUtils.parseAmount(e.credit)
+            val prevDate = acc.lastDate
+            if (prevDate == null || e.date > prevDate) {
+                acc.lastDate = e.date
+            }
+        }
+        val out = ArrayList<AggregatedKhataSummary>(accounts.size)
+        for (account in accounts) {
+            val acc = byAccount[account.id]
+            val d = acc?.debit ?: 0.0
+            val c = acc?.credit ?: 0.0
+            val net = d - c
+            val lastDate = acc?.lastDate
+            val overdue = net > 0.005 && lastDate != null && UrduUtils.daysBetween(lastDate, todayIso) >= 30
+            out.add(AggregatedKhataSummary(account, d, c, net, overdue, lastDate))
+        }
+        return out
+    }
+}
+
 class HisaabRepository(context: Context) {
 
     private val db = HisaabDbHelper(context.applicationContext)
@@ -266,7 +315,7 @@ class HisaabRepository(context: Context) {
     suspend fun restoreRegisterEntry(index: Int, entry: RegisterEntry): Boolean = withContext(Dispatchers.IO) {
         writeMutex.withLock {
             val updated = applyRestoreRegisterEntry(_state.value, index, entry) ?: return@withLock false
-            db.saveFullState(updated)
+            db.upsertRegisterRow(entry)
             publish(updated)
             true
         }
@@ -332,7 +381,7 @@ class HisaabRepository(context: Context) {
     suspend fun restoreJournalEntry(index: Int, entry: JournalEntry): Boolean = withContext(Dispatchers.IO) {
         writeMutex.withLock {
             val updated = applyRestoreJournalEntry(_state.value, index, entry) ?: return@withLock false
-            db.saveFullState(updated)
+            db.upsertJournalRow(entry)
             publish(updated)
             true
         }
@@ -621,7 +670,7 @@ class HisaabRepository(context: Context) {
                 khataEntries = list,
                 khataTrash = current.khataTrash.filterNot { it.id == entry.id }
             )
-            db.restoreKhataEntryAtPositionTransaction(updated, entry.id)
+            db.restoreKhataEntryFromTrashTransaction(entry, entry.id)
             publish(updated)
             true
         }

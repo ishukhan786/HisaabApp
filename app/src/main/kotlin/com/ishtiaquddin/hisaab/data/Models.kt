@@ -1,13 +1,16 @@
 package com.ishtiaquddin.hisaab.data
 
+import androidx.compose.runtime.Immutable
 import com.ishtiaquddin.hisaab.util.UrduUtils
 
+@Immutable
 data class Party(
     val name: String,
     val currency: String = "pkr", // "pkr" or "afn"
     val position: Int = 0
 )
 
+@Immutable
 data class RegisterEntry(
     val id: String,
     val position: Int = 0,
@@ -24,6 +27,7 @@ data class RegisterEntry(
     val balanceType: String = ""
 )
 
+@Immutable
 data class JournalEntry(
     val id: String,
     val position: Int = 0,
@@ -33,6 +37,7 @@ data class JournalEntry(
     val credit: String = ""
 )
 
+@Immutable
 data class KhataAccount(
     val id: String,
     val position: Int = 0,
@@ -43,6 +48,7 @@ data class KhataAccount(
     val currency: String = "pkr" // "pkr" or "aed"
 )
 
+@Immutable
 data class KhataEntry(
     val id: String,
     val khataId: String,
@@ -67,6 +73,7 @@ const val ORPHAN_KHATA_ID = "__ORPHAN_KHATA__"
 fun List<KhataEntry>.sortedChronologically(): List<KhataEntry> =
     sortedWith(compareBy<KhataEntry>({ it.date }, { UrduUtils.normalizeTime24(it.time) }, { it.position }, { it.id }))
 
+@Immutable
 data class AppSettings(
     val title: String = "Hisaab Register",
     val darkTheme: Boolean = false,
@@ -77,6 +84,7 @@ data class AppSettings(
     val profilePhotoBase64: String = ""
 )
 
+@Immutable
 data class KhataTrashItem(
     val id: String,
     val khataId: String,
@@ -90,6 +98,7 @@ data class KhataTrashItem(
     val deletedAtMs: Long
 )
 
+@Immutable
 data class KhataAccountTrashItem(
     val id: String,
     val code: String,
@@ -101,6 +110,7 @@ data class KhataAccountTrashItem(
     val deletedAtMs: Long
 )
 
+@Immutable
 data class HisaabState(
     val settings: AppSettings = AppSettings(),
     val parties: List<Party> = emptyList(),
@@ -115,6 +125,7 @@ data class HisaabState(
     val deletedKhataAccountTrashIds: Map<String, Long> = emptyMap()
 )
 
+@Immutable
 data class BackupPreview(
     val title: String,
     val dateRange: String,

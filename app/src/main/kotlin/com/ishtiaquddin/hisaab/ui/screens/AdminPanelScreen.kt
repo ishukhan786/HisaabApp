@@ -70,13 +70,18 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.ishtiaquddin.hisaab.util.BitmapMemoryCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -837,17 +842,21 @@ private fun AdminInspectUserCard(
                         .background(if (user.isAdmin) amberBg else emeraldSoftBg),
                     contentAlignment = Alignment.Center
                 ) {
-                    val photoBmp = remember(user.profilePhotoBase64) {
+                    val photoBmp by produceState<ImageBitmap?>(
+                        initialValue = BitmapMemoryCache.getBase64AvatarCached(user.profilePhotoBase64),
+                        key1 = user.profilePhotoBase64
+                    ) {
                         val raw = user.profilePhotoBase64
-                        if (raw.isBlank()) null
-                        else runCatching {
-                            val bytes = Base64.decode(raw, Base64.DEFAULT)
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                        }.getOrNull()
+                        value = if (raw.isBlank()) null
+                        else BitmapMemoryCache.getBase64AvatarCached(raw)
+                            ?: withContext(Dispatchers.IO) {
+                                BitmapMemoryCache.decodeBase64Avatar(raw)
+                            }
                     }
-                    if (photoBmp != null) {
+                    val bmp = photoBmp
+                    if (bmp != null) {
                         Image(
-                            bitmap = photoBmp,
+                            bitmap = bmp,
                             contentDescription = user.username,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -993,17 +1002,21 @@ private fun AdminManageUserCard(
                             .background(if (user.isAdmin) HisaabGold else MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        val photoBmp = remember(user.profilePhotoBase64) {
+                        val photoBmp by produceState<ImageBitmap?>(
+                            initialValue = BitmapMemoryCache.getBase64AvatarCached(user.profilePhotoBase64),
+                            key1 = user.profilePhotoBase64
+                        ) {
                             val raw = user.profilePhotoBase64
-                            if (raw.isBlank()) null
-                            else runCatching {
-                                val bytes = Base64.decode(raw, Base64.DEFAULT)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                            }.getOrNull()
+                            value = if (raw.isBlank()) null
+                            else BitmapMemoryCache.getBase64AvatarCached(raw)
+                                ?: withContext(Dispatchers.IO) {
+                                    BitmapMemoryCache.decodeBase64Avatar(raw)
+                                }
                         }
-                        if (photoBmp != null) {
+                        val bmp = photoBmp
+                        if (bmp != null) {
                             Image(
-                                bitmap = photoBmp,
+                                bitmap = bmp,
                                 contentDescription = user.username,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.ishtiaquddin.hisaab.data.CashBalanceTimeline
 import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.data.JournalEntry
 import com.ishtiaquddin.hisaab.ui.HisaabViewModel
@@ -109,8 +110,11 @@ fun JournalScreen(
     val dayEntries = remember(state.journalEntries, filters.journalDate) {
         state.journalEntries.filter { it.date == filters.journalDate }
     }
-    val openingCash = remember(state.journalEntries, state.cashCounts, filters.journalDate) {
-        viewModel.repository.computeOpeningCash(state, filters.journalDate)
+    val cashTimeline = remember(state.journalEntries, state.cashCounts) {
+        CashBalanceTimeline(state)
+    }
+    val openingCash = remember(cashTimeline, filters.journalDate) {
+        cashTimeline.openingCash(filters.journalDate)
     }
 
     val totalDebit = remember(dayEntries) { dayEntries.sumOf { UrduUtils.parseAmount(it.debit) } }

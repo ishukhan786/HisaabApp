@@ -430,9 +430,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _appLockEnabled = MutableStateFlow(appLockPrefs.getBoolean("enabled", false))
     val appLockEnabled: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
 
+    // Fail-closed without blocking cold startup on Android Keystore IPC; verified asynchronously in init {}
     private val _isAppLocked = MutableStateFlow(
-        cloudSync.isLoggedIn && appLockPrefs.getBoolean("enabled", false) &&
-            SecureCredentialStore.getSecret(appLockPrefs, "pin_sec").isNotBlank()
+        cloudSync.isLoggedIn && appLockPrefs.getBoolean("enabled", false)
     )
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
 
@@ -649,7 +649,6 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val driveRetryBackoff = DriveRetryBackoff()
 
     init {
-        syncDriveUserState(_loggedInUsername.value)
         cloudSync.onTokenExpired = {
             if (_isLoggedIn.value) {
                 _needsReLogin.value = true
@@ -661,6 +660,13 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         launchSafely {
+            // Defer non-critical Play Services / Keystore IPC off cold-start main thread
+            withContext(Dispatchers.IO) {
+                if (_isAppLocked.value && SecureCredentialStore.getSecret(appLockPrefs, "pin_sec").isBlank()) {
+                    _isAppLocked.value = false
+                }
+                syncDriveUserState(_loggedInUsername.value)
+            }
             repository.load()
             _needsReLogin.value = cloudSync.needsReLogin
             if (_isLoggedIn.value && cloudSync.isEnabled) {
@@ -2151,6 +2157,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _chatPeerTyping.value = false
                         chatMediaDb.clearAllChatMedia(getApplication<Application>().filesDir)
                         chatMediaDb.clearAllChatCache()
+                        com.ishtiaquddin.hisaab.util.BitmapMemoryCache.evictAll()
                         autoPushJob?.cancel()
                         autoDriveBackupJob?.cancel()
                         cashCountDebouncer.cancelAll()

@@ -2471,4 +2471,13 @@ class HisaabCoreTest {
         assertEquals("alice", parsedReact?.sender)
         assertEquals("Reacted ❤️", ChatE2EECrypto.formatThreadPreview(decReact))
     }
+
+    @Test
+    fun bitmapMemoryCacheComputeInSampleSizeScalesDownLargeImages() {
+        assertEquals(1, com.ishtiaquddin.hisaab.util.BitmapMemoryCache.computeInSampleSize(100, 100, 192))
+        assertEquals(1, com.ishtiaquddin.hisaab.util.BitmapMemoryCache.computeInSampleSize(512, 512, 512))
+        assertEquals(2, com.ishtiaquddin.hisaab.util.BitmapMemoryCache.computeInSampleSize(1200, 900, 512))
+        assertEquals(4, com.ishtiaquddin.hisaab.util.BitmapMemoryCache.computeInSampleSize(4000, 3000, 512))
+        assertEquals(1, com.ishtiaquddin.hisaab.util.BitmapMemoryCache.computeInSampleSize(0, 0, 512))
+    }
 }

@@ -97,6 +97,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import com.ishtiaquddin.hisaab.util.BitmapMemoryCache
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
@@ -1455,9 +1456,14 @@ private fun ChatConversationView(
 
     val openPath = previewPhotoPath
     if (openPath != null) {
-        val fullBmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, openPath) {
-            value = withContext(Dispatchers.IO) {
-                runCatching { BitmapFactory.decodeFile(openPath)?.asImageBitmap() }.getOrNull()
+        val fullBmp by produceState(
+            initialValue = BitmapMemoryCache.getFileThumbnailCached(openPath, 1600),
+            key1 = openPath
+        ) {
+            if (value == null) {
+                value = withContext(Dispatchers.IO) {
+                    BitmapMemoryCache.decodeFileThumbnail(openPath, 1600)
+                }
             }
         }
         Dialog(
@@ -2125,11 +2131,15 @@ private fun ChatBubble(
                     val (mediaType, mediaId, durationMs) = parsedMedia
                     val localPath = mediaPaths[mediaId]
                     if (mediaType == "image") {
-                        val thumbBmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, localPath) {
+                        val thumbBmp by produceState(
+                            initialValue = localPath?.let { BitmapMemoryCache.getFileThumbnailCached(it, 512) },
+                            key1 = localPath
+                        ) {
                             value = if (localPath.isNullOrBlank()) null
-                            else withContext(Dispatchers.IO) {
-                                runCatching { BitmapFactory.decodeFile(localPath)?.asImageBitmap() }.getOrNull()
-                            }
+                            else BitmapMemoryCache.getFileThumbnailCached(localPath, 512)
+                                ?: withContext(Dispatchers.IO) {
+                                    BitmapMemoryCache.decodeFileThumbnail(localPath, 512)
+                                }
                         }
                         if (thumbBmp != null && localPath != null) {
                             Box(
@@ -2406,14 +2416,15 @@ private fun ChatUserAvatar(
     val emeraldSoftBg = if (isDark) Color(0xFF064E3B).copy(alpha = 0.42f) else Color(0xFFDDF3EA)
     val amberFg = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
     val amberBg = if (isDark) Color(0xFF78350F).copy(alpha = 0.40f) else Color(0xFFFEF3C7)
-    val photoBmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, profilePhotoBase64) {
+    val photoBmp by produceState(
+        initialValue = BitmapMemoryCache.getBase64AvatarCached(profilePhotoBase64),
+        key1 = profilePhotoBase64
+    ) {
         value = if (profilePhotoBase64.isBlank()) null
-        else withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes = Base64.decode(profilePhotoBase64, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
-        }
+        else BitmapMemoryCache.getBase64AvatarCached(profilePhotoBase64)
+            ?: withContext(Dispatchers.IO) {
+                BitmapMemoryCache.decodeBase64Avatar(profilePhotoBase64)
+            }
     }
 
     Box(modifier = Modifier.size(sizeDp.dp)) {

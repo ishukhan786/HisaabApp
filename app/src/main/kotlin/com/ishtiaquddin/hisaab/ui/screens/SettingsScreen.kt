@@ -79,12 +79,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.ishtiaquddin.hisaab.util.BitmapMemoryCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -135,13 +140,16 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) viewModel.setProfilePhoto(uri)
     }
-    val profileBitmap = remember(state.settings.profilePhotoBase64) {
+    val profileBitmap by produceState<ImageBitmap?>(
+        initialValue = BitmapMemoryCache.getBase64AvatarCached(state.settings.profilePhotoBase64),
+        key1 = state.settings.profilePhotoBase64
+    ) {
         val raw = state.settings.profilePhotoBase64
-        if (raw.isBlank()) null
-        else runCatching {
-            val bytes = Base64.decode(raw, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+        value = if (raw.isBlank()) null
+        else BitmapMemoryCache.getBase64AvatarCached(raw)
+            ?: withContext(Dispatchers.IO) {
+                BitmapMemoryCache.decodeBase64Avatar(raw)
+            }
     }
 
     val exportJsonLauncher = rememberLauncherForActivityResult(
@@ -267,9 +275,10 @@ fun SettingsScreen(
                                         .border(2.dp, emeraldPrimary.copy(alpha = 0.55f), CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (profileBitmap != null) {
+                                    val pBmp = profileBitmap
+                                    if (pBmp != null) {
                                         Image(
-                                            bitmap = profileBitmap,
+                                            bitmap = pBmp,
                                             contentDescription = tr("پروفائل فوٹو", "Profile Photo"),
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()

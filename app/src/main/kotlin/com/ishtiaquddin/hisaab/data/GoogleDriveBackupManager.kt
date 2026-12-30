@@ -3,6 +3,7 @@ package com.ishtiaquddin.hisaab.data
 import android.accounts.Account
 import android.content.Context
 import android.content.Intent
+import androidx.compose.runtime.Immutable
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignIn
@@ -28,11 +29,13 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+@Immutable
 data class DriveAccountInfo(
     val email: String,
     val displayName: String
 )
 
+@Immutable
 data class DriveBackupFile(
     val id: String,
     val name: String,
