@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -93,7 +95,12 @@ fun LoginScreen(
     isLoading: Boolean,
     errorMessage: String?,
     reLoginUsername: String? = null,
+    hasAppLockPin: Boolean = false,
+    canReturnToLocalOffline: Boolean = false,
     onContinueOfflineReadOnly: (() -> Unit)? = null,
+    onUnlockOfflineWithPin: (() -> Unit)? = null,
+    onSetupPinAndEnterOffline: ((pin: String, localName: String) -> Result<Unit>)? = null,
+    onReturnToLocalOffline: (() -> Unit)? = null,
     onExportBackupOffline: (() -> Unit)? = null,
     onLogin: (username: String, password: String) -> Unit
 ) {
@@ -101,6 +108,11 @@ fun LoginScreen(
     var username by remember(reLoginUsername) { mutableStateOf(reLoginUsername.orEmpty()) }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    var showOfflinePinSetupDialog by remember { mutableStateOf(false) }
+    var offlineLocalName by remember { mutableStateOf(reLoginUsername.orEmpty()) }
+    var offlinePin1 by remember { mutableStateOf("") }
+    var offlinePin2 by remember { mutableStateOf("") }
+    var offlinePinError by remember { mutableStateOf<String?>(null) }
     val passwordFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val canSubmit = !isLoading && username.trim().isNotEmpty() && password.isNotEmpty()
@@ -488,8 +500,54 @@ fun LoginScreen(
                             }
                         }
 
-                        if (isReLogin && (onContinueOfflineReadOnly != null || onExportBackupOffline != null)) {
+                        if (isReLogin && (onUnlockOfflineWithPin != null || onSetupPinAndEnterOffline != null || onContinueOfflineReadOnly != null || onExportBackupOffline != null)) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (hasAppLockPin && onUnlockOfflineWithPin != null) {
+                                    OutlinedButton(
+                                        onClick = onUnlockOfflineWithPin,
+                                        enabled = !isLoading,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Unlock Offline Full Mode (PIN)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                } else if (!hasAppLockPin && onSetupPinAndEnterOffline != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            offlinePin1 = ""
+                                            offlinePin2 = ""
+                                            offlinePinError = null
+                                            showOfflinePinSetupDialog = true
+                                        },
+                                        enabled = !isLoading,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Work Offline Full Mode (Set PIN Lock)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
                                 if (onContinueOfflineReadOnly != null) {
                                     OutlinedButton(
                                         onClick = onContinueOfflineReadOnly,
@@ -500,7 +558,7 @@ fun LoginScreen(
                                         Text(
                                             text = "Continue Offline (Read-Only)",
                                             style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                 }
@@ -519,6 +577,137 @@ fun LoginScreen(
                                     }
                                 }
                             }
+                        } else if (!isReLogin && (canReturnToLocalOffline || onSetupPinAndEnterOffline != null)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (canReturnToLocalOffline && onReturnToLocalOffline != null) {
+                                    OutlinedButton(
+                                        onClick = onReturnToLocalOffline,
+                                        enabled = !isLoading,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Return to Offline Mode (PIN Protected)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                } else if (onSetupPinAndEnterOffline != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            offlinePin1 = ""
+                                            offlinePin2 = ""
+                                            offlinePinError = null
+                                            showOfflinePinSetupDialog = true
+                                        },
+                                        enabled = !isLoading,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Server Down? Use Offline Mode (PIN Lock)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showOfflinePinSetupDialog && onSetupPinAndEnterOffline != null) {
+                            AlertDialog(
+                                onDismissRequest = { showOfflinePinSetupDialog = false },
+                                title = {
+                                    Text(
+                                        text = "Offline Mode · Set App Lock PIN",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "Set a 4–8 digit App Lock PIN to keep your offline accounting data protected on this device.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (!isReLogin) {
+                                            OutlinedTextField(
+                                                value = offlineLocalName,
+                                                onValueChange = { offlineLocalName = it },
+                                                label = { Text("Account / Shop Name (Optional)") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        OutlinedTextField(
+                                            value = offlinePin1,
+                                            onValueChange = { if (it.length <= 8 && it.all { c -> c.isDigit() }) offlinePin1 = it },
+                                            label = { Text("New PIN (4–8 digits)") },
+                                            singleLine = true,
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = offlinePin2,
+                                            onValueChange = { if (it.length <= 8 && it.all { c -> c.isDigit() }) offlinePin2 = it },
+                                            label = { Text("Confirm PIN") },
+                                            singleLine = true,
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        if (!offlinePinError.isNullOrBlank()) {
+                                            Text(
+                                                text = offlinePinError!!,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = HisaabDebitRed,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            if (offlinePin1.length < 4) {
+                                                offlinePinError = "PIN must be at least 4 digits"
+                                                return@Button
+                                            }
+                                            if (offlinePin1 != offlinePin2) {
+                                                offlinePinError = "PINs do not match"
+                                                return@Button
+                                            }
+                                            val res = onSetupPinAndEnterOffline(offlinePin1, offlineLocalName)
+                                            if (res.isSuccess) {
+                                                showOfflinePinSetupDialog = false
+                                            } else {
+                                                offlinePinError = res.exceptionOrNull()?.message ?: "Could not save PIN"
+                                            }
+                                        }
+                                    ) {
+                                        Text("Enable PIN & Open Offline")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showOfflinePinSetupDialog = false }) {
+                                        Text("Cancel")
+                                    }
+                                }
+                            )
                         }
                     }
                 }

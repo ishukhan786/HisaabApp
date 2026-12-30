@@ -1,6 +1,6 @@
 # HisaabApp — Mobile Accounting, Customer Khata & Encrypted Team Chat
 
-**Current Version:** `v2.5.50` (`versionCode: 166`)  
+**Current Version:** `v2.5.51` (`versionCode: 167`)  
 **Platform:** Android (Kotlin, Jetpack Compose, Material 3)  
 **Languages:** Urdu (RTL) & English (LTR) with Light & Dark Mode
 

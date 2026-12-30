@@ -280,6 +280,41 @@ internal class PerDateDebouncer(
     }
 }
 
+internal object OfflineAccessPolicy {
+    /**
+     * Determines whether the app is in read-only mode.
+     * - Normal active session: writable (false)
+     * - PIN-verified offline full mode or PIN-protected local offline mode: writable (false)
+     * - Expired session in unverified read-only fallback: read-only (true)
+     */
+    fun isReadOnly(
+        needsReLogin: Boolean,
+        offlineReadOnlyMode: Boolean,
+        offlinePinUnlocked: Boolean,
+        isLocalOfflineMode: Boolean
+    ): Boolean {
+        if (isLocalOfflineMode || offlinePinUnlocked) return false
+        return needsReLogin && offlineReadOnlyMode
+    }
+
+    /**
+     * Determines whether LoginScreen should be shown instead of the main workspace.
+     */
+    fun shouldShowLoginScreen(
+        isLoggedIn: Boolean,
+        needsReLogin: Boolean,
+        offlineReadOnlyMode: Boolean,
+        offlinePinUnlocked: Boolean,
+        isLocalOfflineMode: Boolean,
+        promptingCloudSignIn: Boolean = false
+    ): Boolean {
+        if (promptingCloudSignIn) return true
+        if (isLocalOfflineMode) return false
+        if (!isLoggedIn) return true
+        return needsReLogin && !offlineReadOnlyMode && !offlinePinUnlocked
+    }
+}
+
 internal object AppLockPolicy {
     const val EXTERNAL_FLOW_GRACE_MS = 5 * 60 * 1000L
 
@@ -370,17 +405,78 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _offlineReadOnlyMode = MutableStateFlow(false)
     val offlineReadOnlyMode: StateFlow<Boolean> = _offlineReadOnlyMode.asStateFlow()
 
+    private val _offlinePinUnlocked = MutableStateFlow(false)
+    val offlinePinUnlocked: StateFlow<Boolean> = _offlinePinUnlocked.asStateFlow()
+
+    private val _promptingCloudSignIn = MutableStateFlow(false)
+    val promptingCloudSignIn: StateFlow<Boolean> = _promptingCloudSignIn.asStateFlow()
+
     fun enterOfflineReadOnlyMode() {
         if (_isLoggedIn.value && _needsReLogin.value) {
             _offlineReadOnlyMode.value = true
+            _offlinePinUnlocked.value = false
+            _promptingCloudSignIn.value = false
         }
+    }
+
+    /**
+     * Allows a previously signed-in user whose session expired (e.g. MongoDB server down)
+     * to unlock FULL offline accounting access after verifying their App Lock PIN.
+     */
+    fun enterOfflineFullModeWithExistingPin() {
+        if (!_appLockEnabled.value) return
+        if (_isLoggedIn.value && _needsReLogin.value) {
+            _offlineReadOnlyMode.value = false
+            _offlinePinUnlocked.value = true
+            _promptingCloudSignIn.value = false
+            // Always require actual AppLockPinScreen verification before revealing workspace
+            _isAppLocked.value = true
+        }
+    }
+
+    /**
+     * Sets an encrypted App Lock PIN (Android Keystore-backed) and activates PIN-protected
+     * Offline Full Mode — works both when session expired and when starting fresh while MongoDB is down.
+     */
+    fun setupPinAndEnterOfflineFullMode(pin: String, localName: String = ""): Result<Unit> {
+        val pinRes = setAppLockPin(pin)
+        if (pinRes.isFailure) return pinRes
+        _offlineReadOnlyMode.value = false
+        _promptingCloudSignIn.value = false
+        if (_isLoggedIn.value && _needsReLogin.value) {
+            _offlinePinUnlocked.value = true
+        } else if (!_isLoggedIn.value) {
+            val cleanName = localName.trim().ifBlank { "Offline" }
+            appLockPrefs.edit()
+                .putBoolean("local_offline_mode", true)
+                .putString("local_offline_username", cleanName)
+                .apply()
+            _isLocalOfflineMode.value = true
+            if (_loggedInUsername.value.isBlank()) {
+                _loggedInUsername.value = cleanName
+            }
+        }
+        return Result.success(Unit)
     }
 
     fun openReLoginPrompt() {
         _offlineReadOnlyMode.value = false
+        _offlinePinUnlocked.value = false
+        _promptingCloudSignIn.value = true
     }
 
-    private fun isOfflineReadOnlyActive(): Boolean = _needsReLogin.value && _offlineReadOnlyMode.value
+    fun cancelCloudSignInPrompt() {
+        if (_isLocalOfflineMode.value) {
+            _promptingCloudSignIn.value = false
+        }
+    }
+
+    private fun isOfflineReadOnlyActive(): Boolean = OfflineAccessPolicy.isReadOnly(
+        needsReLogin = _needsReLogin.value,
+        offlineReadOnlyMode = _offlineReadOnlyMode.value,
+        offlinePinUnlocked = _offlinePinUnlocked.value,
+        isLocalOfflineMode = _isLocalOfflineMode.value
+    )
 
     private fun guardWritable(onError: ((String) -> Unit)? = null): Boolean {
         val err = WriteGuard.checkWritable(isOfflineReadOnlyActive(), _isEnglish.value).exceptionOrNull()
@@ -427,12 +523,17 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- App Lock (PIN stored encrypted via AndroidKeyStore + persistent brute-force lockout) ---
     private val appLockPrefs = application.getSharedPreferences("hisaab_app_lock", android.content.Context.MODE_PRIVATE)
+    private val _isLocalOfflineMode = MutableStateFlow(
+        !cloudSync.isLoggedIn && appLockPrefs.getBoolean("local_offline_mode", false)
+    )
+    val isLocalOfflineMode: StateFlow<Boolean> = _isLocalOfflineMode.asStateFlow()
+
     private val _appLockEnabled = MutableStateFlow(appLockPrefs.getBoolean("enabled", false))
     val appLockEnabled: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
 
     // Fail-closed without blocking cold startup on Android Keystore IPC; verified asynchronously in init {}
     private val _isAppLocked = MutableStateFlow(
-        cloudSync.isLoggedIn && appLockPrefs.getBoolean("enabled", false)
+        (cloudSync.isLoggedIn || _isLocalOfflineMode.value) && appLockPrefs.getBoolean("enabled", false)
     )
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
 
@@ -662,6 +763,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         launchSafely {
             // Defer non-critical Play Services / Keystore IPC off cold-start main thread
             withContext(Dispatchers.IO) {
+                if (_isLocalOfflineMode.value && _loggedInUsername.value.isBlank()) {
+                    val savedLocalName = appLockPrefs.getString("local_offline_username", "Offline").orEmpty().ifBlank { "Offline" }
+                    _loggedInUsername.value = savedLocalName
+                }
                 if (_isAppLocked.value && SecureCredentialStore.getSecret(appLockPrefs, "pin_sec").isBlank()) {
                     _isAppLocked.value = false
                 }
@@ -2003,7 +2108,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 val elapsed = (nowMs - backgroundedAtMs).coerceAtLeast(0L)
                 val hasPin = SecureCredentialStore.getSecret(appLockPrefs, "pin_sec").isNotBlank()
                 val shouldLock = AppLockPolicy.shouldLockOnForegroundReturn(
-                    isLoggedIn = _isLoggedIn.value,
+                    isLoggedIn = _isLoggedIn.value || _isLocalOfflineMode.value,
                     appLockEnabled = _appLockEnabled.value,
                     hasPin = hasPin,
                     wasBackgrounded = wasBackgroundedForLock,
@@ -2050,6 +2155,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _isLoggedIn.value = true
                         _needsReLogin.value = false
                         _offlineReadOnlyMode.value = false
+                        _offlinePinUnlocked.value = false
+                        _isLocalOfflineMode.value = false
+                        _promptingCloudSignIn.value = false
+                        appLockPrefs.edit().putBoolean("local_offline_mode", false).apply()
                         _isAdmin.value = cloudSync.isAdmin
                         _loggedInUsername.value = confirmedUser
                         _loginError.value = null
@@ -2177,6 +2286,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _hasExportedBackup.value = false
                         _needsReLogin.value = false
                         _offlineReadOnlyMode.value = false
+                        _offlinePinUnlocked.value = false
+                        _isLocalOfflineMode.value = false
+                        _promptingCloudSignIn.value = false
+                        appLockPrefs.edit().putBoolean("local_offline_mode", false).apply()
                         _isLoggedIn.value = false
                         _isAdmin.value = false
                         _loggedInUsername.value = ""

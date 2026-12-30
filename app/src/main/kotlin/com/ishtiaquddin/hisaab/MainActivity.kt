@@ -155,6 +155,10 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
     val isLoggedIn by viewModel.isLoggedIn.collectAsStateWithLifecycle()
     val needsReLogin by viewModel.needsReLogin.collectAsStateWithLifecycle()
     val offlineReadOnlyMode by viewModel.offlineReadOnlyMode.collectAsStateWithLifecycle()
+    val offlinePinUnlocked by viewModel.offlinePinUnlocked.collectAsStateWithLifecycle()
+    val isLocalOfflineMode by viewModel.isLocalOfflineMode.collectAsStateWithLifecycle()
+    val promptingCloudSignIn by viewModel.promptingCloudSignIn.collectAsStateWithLifecycle()
+    val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
     val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
     val appLockFailedAttempts by viewModel.appLockFailedAttempts.collectAsStateWithLifecycle()
     val appLockoutUntilMs by viewModel.appLockoutUntilMs.collectAsStateWithLifecycle()
@@ -195,7 +199,20 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
         }
     }
 
-    val isReadOnlyMode = needsReLogin && offlineReadOnlyMode
+    val isReadOnlyMode = com.ishtiaquddin.hisaab.ui.OfflineAccessPolicy.isReadOnly(
+        needsReLogin = needsReLogin,
+        offlineReadOnlyMode = offlineReadOnlyMode,
+        offlinePinUnlocked = offlinePinUnlocked,
+        isLocalOfflineMode = isLocalOfflineMode
+    )
+    val showLogin = com.ishtiaquddin.hisaab.ui.OfflineAccessPolicy.shouldShowLoginScreen(
+        isLoggedIn = isLoggedIn,
+        needsReLogin = needsReLogin,
+        offlineReadOnlyMode = offlineReadOnlyMode,
+        offlinePinUnlocked = offlinePinUnlocked,
+        isLocalOfflineMode = isLocalOfflineMode,
+        promptingCloudSignIn = promptingCloudSignIn
+    )
     val activeChatPeer by viewModel.activeChatPeer.collectAsStateWithLifecycle()
     val inActiveChat = filters.activeTab == MainTab.CHAT && activeChatPeer != null
     CompositionLocalProvider(
@@ -203,13 +220,24 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
         LocalIsReadOnly provides isReadOnlyMode
     ) {
     HisaabTheme(darkTheme = state.settings.darkTheme, isEnglish = isEnglish) {
-        if (!isLoggedIn || (needsReLogin && !offlineReadOnlyMode)) {
+        if (showLogin) {
             LoginScreen(
                 isLoading = isLoggingIn,
                 errorMessage = loginError,
                 reLoginUsername = if (isLoggedIn && needsReLogin) loggedInUsername else null,
+                hasAppLockPin = appLockEnabled,
+                canReturnToLocalOffline = isLocalOfflineMode,
                 onContinueOfflineReadOnly = if (isLoggedIn && needsReLogin) {
                     { viewModel.enterOfflineReadOnlyMode() }
+                } else null,
+                onUnlockOfflineWithPin = if (isLoggedIn && needsReLogin && appLockEnabled) {
+                    { viewModel.enterOfflineFullModeWithExistingPin() }
+                } else null,
+                onSetupPinAndEnterOffline = { pin, localName ->
+                    viewModel.setupPinAndEnterOfflineFullMode(pin, localName)
+                },
+                onReturnToLocalOffline = if (isLocalOfflineMode) {
+                    { viewModel.cancelCloudSignInPrompt() }
                 } else null,
                 onExportBackupOffline = if (isLoggedIn && needsReLogin) {
                     {
@@ -221,7 +249,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
             )
             return@HisaabTheme
         }
-        if (isLoggedIn && isAppLocked) {
+        if ((isLoggedIn || isLocalOfflineMode) && isAppLocked) {
             AppLockPinScreen(
                 username = loggedInUsername,
                 failedAttempts = appLockFailedAttempts,
@@ -426,20 +454,28 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                         }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-                    if (needsReLogin && offlineReadOnlyMode) {
+                    if (isLocalOfflineMode || (needsReLogin && (offlineReadOnlyMode || offlinePinUnlocked))) {
+                        val isPinProtectedFullOffline = isLocalOfflineMode || offlinePinUnlocked
                         Surface(
                             onClick = { viewModel.openReLoginPrompt() },
                             modifier = Modifier.fillMaxWidth(),
-                            color = Color(0xFFFEF3C7)
+                            color = if (isPinProtectedFullOffline) Color(0xFFDCFCE7) else Color(0xFFFEF3C7)
                         ) {
                             Text(
-                                text = tr(
-                                    "سیشن ختم — آف لائن موڈ (دوبارہ لاگ اِن کے لیے یہاں دبائیں)",
-                                    "Session expired — Offline Read-Only · Tap here to Sign In"
-                                ),
+                                text = if (isPinProtectedFullOffline) {
+                                    tr(
+                                        "آف لائن مکمل موڈ (پن لاک محفوظ) — سرور بحال ہونے پر کلاؤڈ لاگ اِن کے لیے یہاں دبائیں",
+                                        "Offline Full Mode (PIN Protected) · Tap here to Sign In to Cloud"
+                                    )
+                                } else {
+                                    tr(
+                                        "سیشن ختم — آف لائن ریڈ اونلی موڈ (دوبارہ لاگ اِن کے لیے یہاں دبائیں)",
+                                        "Session expired — Offline Read-Only · Tap here to Sign In"
+                                    )
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF92400E),
+                                color = if (isPinProtectedFullOffline) Color(0xFF166534) else Color(0xFF92400E),
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                             )
                         }

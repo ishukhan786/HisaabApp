@@ -2500,4 +2500,76 @@ class HisaabCoreTest {
             .toSet()
         assertEquals(setOf("d4", "d5"), pruned)
     }
+
+    @Test
+    fun offlineAccessPolicyEnforcesPinProtectedFullOfflineModeAndReadOnlyFallback() {
+        // 1. Expired session + Read-Only fallback -> read-only = true, showLogin = false
+        assertTrue(
+            com.ishtiaquddin.hisaab.ui.OfflineAccessPolicy.isReadOnly(
+                needsReLogin = true,
+                offlineReadOnlyMode = true,
+                offlinePinUnlocked = false,
+                isLocalOfflineMode = false
+            )
+        )
+        assertFalse(
+            com.ishtiaquddin.hisaab.ui.OfflineAccessPolicy.shouldShowLoginScreen(
+                isLoggedIn = true,
+                needsReLogin = true,
+                offlineReadOnlyMode = true,
+                offlinePinUnlocked = false,
+                isLocalOfflineMode = false
+            )
+        )
+
+        // 2. Expired session + PIN-verified offline full mode -> read-only = false (full accounting works!)
+        assertFalse(
+            com.ishtiaquddin.hisaab.ui.OfflineAccessPolicy.isReadOnly(
+                needsReLogin = true,
+                offlineReadOnlyMode = false,
+                offlinePinUnlocked = true,
+                isLocalOfflineMode = false
+            )
+        )
+        assertFalse(
+            com.ishtiaquddin.hisaab.ui.OfflineAccessPolicy.shouldShowLoginScreen(
+                isLoggedIn = true,
+                needsReLogin = true,
+                offlineReadOnlyMode = false,
+                offlinePinUnlocked = true,
+                isLocalOfflineMode = false
+            )
+        )
+
+        // 3. Fresh install / logged out + Server down -> Local PIN-protected offline mode -> writable, no login wall
+        assertFalse(
+            com.ishtiaquddin.hisaab.ui.OfflineAccessPolicy.isReadOnly(
+                needsReLogin = false,
+                offlineReadOnlyMode = false,
+                offlinePinUnlocked = false,
+                isLocalOfflineMode = true
+            )
+        )
+        assertFalse(
+            com.ishtiaquddin.hisaab.ui.OfflineAccessPolicy.shouldShowLoginScreen(
+                isLoggedIn = false,
+                needsReLogin = false,
+                offlineReadOnlyMode = false,
+                offlinePinUnlocked = false,
+                isLocalOfflineMode = true
+            )
+        )
+
+        // 4. Explicit cloud sign-in prompt from offline mode -> shows LoginScreen
+        assertTrue(
+            com.ishtiaquddin.hisaab.ui.OfflineAccessPolicy.shouldShowLoginScreen(
+                isLoggedIn = false,
+                needsReLogin = false,
+                offlineReadOnlyMode = false,
+                offlinePinUnlocked = false,
+                isLocalOfflineMode = true,
+                promptingCloudSignIn = true
+            )
+        )
+    }
 }
