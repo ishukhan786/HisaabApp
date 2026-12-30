@@ -234,7 +234,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                 errorMessage = loginError,
                 reLoginUsername = if (isLoggedIn && needsReLogin) loggedInUsername else null,
                 hasAppLockPin = appLockEnabled,
-                canReturnToLocalOffline = isLocalOfflineMode,
+                canReturnToLocalOffline = isLocalOfflineMode || (isLoggedIn && promptingCloudSignIn),
                 onContinueOfflineReadOnly = if (isLoggedIn && needsReLogin) {
                     { viewModel.enterOfflineReadOnlyMode() }
                 } else null,
@@ -244,7 +244,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                 onSetupPinAndEnterOffline = { pin, localName ->
                     viewModel.setupPinAndEnterOfflineFullMode(pin, localName)
                 },
-                onReturnToLocalOffline = if (isLocalOfflineMode) {
+                onReturnToLocalOffline = if (isLocalOfflineMode || (isLoggedIn && promptingCloudSignIn)) {
                     { viewModel.cancelCloudSignInPrompt() }
                 } else null,
                 onExportBackupOffline = if (isLoggedIn && needsReLogin) {
@@ -475,8 +475,8 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                             Text(
                                 text = if (isPinProtectedFullOffline) {
                                     tr(
-                                        "آف لائن مکمل موڈ (پن لاک محفوظ) — سرور بحال ہونے پر کلاؤڈ لاگ اِن کے لیے یہاں دبائیں",
-                                        "Offline Full Mode (PIN Protected) · Tap here to Sign In to Cloud"
+                                        "کلاؤڈ سنک رُکا ہوا ہے (آپ کا مقامی کام جاری ہے) — دوبارہ جوڑنے کے لیے یہاں دبائیں",
+                                        "Cloud sync paused (full offline active) · Tap here to reconnect"
                                     )
                                 } else {
                                     tr(

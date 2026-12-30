@@ -444,7 +444,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _offlineReadOnlyMode = MutableStateFlow(false)
     val offlineReadOnlyMode: StateFlow<Boolean> = _offlineReadOnlyMode.asStateFlow()
 
-    private val _offlinePinUnlocked = MutableStateFlow(false)
+    // Never kick an already-signed-in user out to a Session Expired wall; keep full offline access active
+    private val _offlinePinUnlocked = MutableStateFlow(cloudSync.isLoggedIn && cloudSync.needsReLogin)
     val offlinePinUnlocked: StateFlow<Boolean> = _offlinePinUnlocked.asStateFlow()
 
     private val _promptingCloudSignIn = MutableStateFlow(false)
@@ -505,8 +506,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelCloudSignInPrompt() {
-        if (_isLocalOfflineMode.value) {
+        if (_isLocalOfflineMode.value || _isLoggedIn.value) {
             _promptingCloudSignIn.value = false
+            if (_isLoggedIn.value && _needsReLogin.value) {
+                _offlinePinUnlocked.value = true
+            }
         }
     }
 
@@ -928,6 +932,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         cloudSync.onTokenExpired = {
             if (_isLoggedIn.value) {
                 _needsReLogin.value = true
+                _offlinePinUnlocked.value = true
             }
         }
         cloudSync.onSyncNotices = { notices ->
@@ -950,7 +955,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 syncDriveUserState(_loggedInUsername.value)
             }
             repository.load()
-            _needsReLogin.value = cloudSync.needsReLogin
+            val expired = cloudSync.needsReLogin
+            _needsReLogin.value = expired
+            if (_isLoggedIn.value && expired) {
+                _offlinePinUnlocked.value = true
+            }
             if (_isLoggedIn.value && cloudSync.isEnabled) {
                 startBackgroundSyncLoop()
                 startChatPollingLoop()
@@ -2300,6 +2309,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (_isLoggedIn.value && cloudSync.needsReLogin) {
                 _needsReLogin.value = true
+                _offlinePinUnlocked.value = true
             }
             if (_isLoggedIn.value && cloudSync.isEnabled) {
                 ChatNotificationWorker.clearNotification(getApplication())
