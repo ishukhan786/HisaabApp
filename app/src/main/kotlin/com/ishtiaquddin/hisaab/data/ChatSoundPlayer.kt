@@ -36,6 +36,10 @@ class ChatSoundPlayer(context: Context) {
         soundPool?.load(appCtx, R.raw.tone_voice_send, 1) ?: 0
     }.getOrDefault(0)
 
+    private val pinUnlockId: Int = runCatching {
+        soundPool?.load(appCtx, R.raw.tone_pin_unlock, 1) ?: 0
+    }.getOrDefault(0)
+
     fun playIncomingMessage() {
         if (!isMuted(appCtx) && incomingId != 0) {
             runCatching { soundPool?.play(incomingId, 0.95f, 0.95f, 1, 0, 1.0f) }
@@ -51,6 +55,12 @@ class ChatSoundPlayer(context: Context) {
     fun playVoiceSend() {
         if (!isMuted(appCtx) && voiceSendId != 0) {
             runCatching { soundPool?.play(voiceSendId, 0.95f, 0.95f, 1, 0, 1.0f) }
+        }
+    }
+
+    fun playPinUnlock() {
+        if (!isMuted(appCtx) && pinUnlockId != 0) {
+            runCatching { soundPool?.play(pinUnlockId, 0.85f, 0.85f, 1, 0, 1.0f) }
         }
     }
 

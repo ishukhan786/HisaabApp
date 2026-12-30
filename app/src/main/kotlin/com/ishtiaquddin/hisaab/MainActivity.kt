@@ -257,7 +257,10 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                 username = loggedInUsername,
                 failedAttempts = appLockFailedAttempts,
                 lockoutUntilMs = appLockoutUntilMs,
-                onVerify = { pin -> viewModel.verifyAppLockPin(pin) }
+                canResetWithPassword = isLoggedIn && loggedInUsername.isNotBlank(),
+                onTryAutoUnlock = { pin -> viewModel.tryAutoUnlockAppLockPin(pin) },
+                onVerify = { pin -> viewModel.verifyAppLockPin(pin) },
+                onResetWithPassword = { pwd, cb -> viewModel.resetAppLockPinWithAccountPassword(pwd, cb) }
             )
             return@HisaabTheme
         }
@@ -670,10 +673,18 @@ private fun AppLockPinScreen(
     username: String,
     failedAttempts: Int,
     lockoutUntilMs: Long,
-    onVerify: (String) -> Boolean
+    canResetWithPassword: Boolean,
+    onTryAutoUnlock: (String) -> Boolean,
+    onVerify: (String) -> Boolean,
+    onResetWithPassword: (password: String, onResult: (Result<Unit>) -> Unit) -> Unit
 ) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var showForgotDialog by remember { mutableStateOf(false) }
+    var forgotPassword by remember { mutableStateOf("") }
+    var forgotShowPassword by remember { mutableStateOf(false) }
+    var forgotBusy by remember { mutableStateOf(false) }
+    var forgotError by remember { mutableStateOf<String?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val remainingSec = ((lockoutUntilMs - nowMs).coerceAtLeast(0L) + 999L) / 1000L
     val isLockedOut = remainingSec > 0L
@@ -905,7 +916,13 @@ private fun AppLockPinScreen(
                                                     when (key) {
                                                         "C" -> pin = ""
                                                         "⌫" -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
-                                                        else -> if (pin.length < 8) pin += key
+                                                        else -> if (pin.length < 8) {
+                                                            val nextPin = pin + key
+                                                            pin = nextPin
+                                                            if (nextPin.length >= 4 && onTryAutoUnlock(nextPin)) {
+                                                                return@Surface
+                                                            }
+                                                        }
                                                     }
                                                 },
                                                 enabled = !isLockedOut,
@@ -984,9 +1001,117 @@ private fun AppLockPinScreen(
                                 )
                             }
                         }
+
+                        if (canResetWithPassword) {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    forgotPassword = ""
+                                    forgotError = null
+                                    forgotBusy = false
+                                    showForgotDialog = true
+                                }
+                            ) {
+                                Text(
+                                    text = tr("پن بھول گئے؟ اکاؤنٹ پاس ورڈ سے کھولیں", "Forgot PIN? Verify with Account Password"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showForgotDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!forgotBusy) showForgotDialog = false },
+            title = {
+                Text(
+                    text = tr("ایپ لاک پن ری سیٹ کریں", "Reset Forgotten PIN"),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = tr(
+                            "اپنے اکاؤنٹ ($username) کا پاس ورڈ درج کریں۔ تصدیق ہوتے ہی پرانا پن ہٹ جائے گا اور آپ کا مقامی ڈیٹا 100% محفوظ رہے گا۔",
+                            "Enter the password for account ($username). Once verified, the forgotten PIN will be cleared and all local data remains 100% safe."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = forgotPassword,
+                        onValueChange = { forgotPassword = it; forgotError = null },
+                        enabled = !forgotBusy,
+                        label = { Text(tr("اکاؤنٹ پاس ورڈ", "Account Password")) },
+                        singleLine = true,
+                        visualTransformation = if (forgotShowPassword) {
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        } else {
+                            androidx.compose.ui.text.input.PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            androidx.compose.material3.TextButton(
+                                onClick = { forgotShowPassword = !forgotShowPassword }
+                            ) {
+                                Text(
+                                    text = if (forgotShowPassword) tr("چھپائیں", "Hide") else tr("دکھائیں", "Show"),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!forgotError.isNullOrBlank()) {
+                        Text(
+                            text = forgotError!!,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    enabled = !forgotBusy && forgotPassword.isNotBlank(),
+                    onClick = {
+                        forgotBusy = true
+                        forgotError = null
+                        onResetWithPassword(forgotPassword) { result ->
+                            forgotBusy = false
+                            result.fold(
+                                onSuccess = { showForgotDialog = false },
+                                onFailure = { err -> forgotError = err.message ?: "Verification failed" }
+                            )
+                        }
+                    }
+                ) {
+                    if (forgotBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Text(tr("تصدیق اور ان لاک", "Verify & Unlock"), fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    enabled = !forgotBusy,
+                    onClick = { showForgotDialog = false }
+                ) {
+                    Text(tr("منسوخ", "Cancel"))
+                }
+            }
+        )
     }
 }

@@ -2572,4 +2572,19 @@ class HisaabCoreTest {
             )
         )
     }
+
+    @Test
+    fun offlinePasswordVerifierRoundTripAndConstantTimeRejection() {
+        val hash1 = com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.createHash("mussafah", "SecRet#2026")
+        val hash2 = com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.createHash("mussafah", "SecRet#2026")
+        // Random salt ensures two hashes for the same password are never identical
+        assertTrue(hash1 != hash2)
+        assertTrue(com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.verify("mussafah", "SecRet#2026", hash1))
+        assertTrue(com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.verify("MUSSAFAH", "SecRet#2026", hash1))
+        // Wrong password or wrong username must fail
+        assertFalse(com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.verify("mussafah", "wrong-pass", hash1))
+        assertFalse(com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.verify("otheruser", "SecRet#2026", hash1))
+        assertFalse(com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.verify("mussafah", "SecRet#2026", ""))
+        assertFalse(com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.verify("mussafah", "SecRet#2026", "PBKDF2_V1:bad:data"))
+    }
 }

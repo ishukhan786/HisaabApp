@@ -332,6 +332,45 @@ internal object AppLockPolicy {
     }
 }
 
+internal object OfflinePasswordVerifier {
+    private const val PREFIX = "PBKDF2_V1:"
+    private const val ITERATIONS = 100_000
+    private const val KEY_BITS = 256
+    private const val SALT_BYTES = 16
+
+    fun createHash(username: String, password: String): String {
+        val salt = ByteArray(SALT_BYTES).also { java.security.SecureRandom().nextBytes(it) }
+        val derived = deriveKey(username, password, salt)
+        val b64Salt = java.util.Base64.getEncoder().encodeToString(salt)
+        val b64Key = java.util.Base64.getEncoder().encodeToString(derived)
+        return "$PREFIX$b64Salt:$b64Key"
+    }
+
+    fun verify(username: String, password: String, storedHash: String): Boolean {
+        if (username.isBlank() || password.isEmpty() || !storedHash.startsWith(PREFIX)) return false
+        val parts = storedHash.removePrefix(PREFIX).split(':')
+        if (parts.size != 2) return false
+        val salt = runCatching { java.util.Base64.getDecoder().decode(parts[0]) }.getOrNull() ?: return false
+        val expected = runCatching { java.util.Base64.getDecoder().decode(parts[1]) }.getOrNull() ?: return false
+        if (salt.size != SALT_BYTES || expected.size != KEY_BITS / 8) return false
+        val actual = deriveKey(username, password, salt)
+        return java.security.MessageDigest.isEqual(actual, expected)
+    }
+
+    private fun deriveKey(username: String, password: String, salt: ByteArray): ByteArray {
+        val boundInput = "${username.trim().lowercase(java.util.Locale.ENGLISH)}:$password".toCharArray()
+        val spec = javax.crypto.spec.PBEKeySpec(boundInput, salt, ITERATIONS, KEY_BITS)
+        return try {
+            javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec)
+                .encoded
+        } finally {
+            spec.clearPassword()
+            boundInput.fill('\u0000')
+        }
+    }
+}
+
 internal object PinAttemptLimiter {
     fun lockoutDelayMsForFailures(failedAttempts: Int): Long = when {
         failedAttempts < 3 -> 0L
@@ -588,6 +627,141 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         showMessage(msg("ایپ لاک بند کر دیا گیا", "App Lock disabled"))
     }
 
+    /**
+     * Forgot-PIN recovery:
+     * 1. First attempts online password verification against the server.
+     * 2. If the server is unreachable / down, falls back to the local Android Keystore-backed
+     *    PBKDF2-SHA256 salted password hash saved at the last online login.
+     * 3. Never falls back if the server explicitly rejected the password as invalid.
+     * 4. Enforces [PinAttemptLimiter] lockout and never deletes any local accounting data.
+     */
+    fun resetAppLockPinWithAccountPassword(
+        password: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val remaining = PinAttemptLimiter.remainingLockoutMs(_appLockoutUntilMs.value, nowMs)
+        if (remaining > 0L) {
+            val sec = (remaining + 999L) / 1000L
+            onResult(Result.failure(IllegalStateException(msg("براہ کرم $sec سیکنڈ انتظار کریں", "Please wait ${sec}s before trying again"))))
+            return
+        }
+        val currentUser = _loggedInUsername.value.trim()
+        if (!_isLoggedIn.value || currentUser.isBlank()) {
+            onResult(Result.failure(IllegalStateException(msg("کلاؤڈ اکاؤنٹ لاگ ان نہیں ہے", "No signed-in cloud account available"))))
+            return
+        }
+        if (password.isBlank()) {
+            onResult(Result.failure(IllegalArgumentException(msg("اپنا اکاؤنٹ پاس ورڈ درج کریں", "Please enter your account password"))))
+            return
+        }
+        viewModelScope.launch {
+            val res = cloudSync.loginWithCredentials(currentUser, password)
+            res.fold(
+                onSuccess = {
+                    val freshHash = withContext(Dispatchers.Default) {
+                        OfflinePasswordVerifier.createHash(currentUser, password)
+                    }
+                    SecureCredentialStore.putSecret(appLockPrefs, "offline_pwd_hash", freshHash)
+                    SecureCredentialStore.removeSecret(appLockPrefs, "pin_sec")
+                    appLockPrefs.edit().putBoolean("enabled", false).apply()
+                    resetPinAttempts()
+                    _appLockEnabled.value = false
+                    _isAppLocked.value = false
+                    _needsReLogin.value = false
+                    _offlineReadOnlyMode.value = false
+                    _offlinePinUnlocked.value = false
+                    _promptingCloudSignIn.value = false
+                    chatSounds.playPinUnlock()
+                    showMessage(
+                        msg(
+                            "✓ اکاؤنٹ تصدیق ہو گیا — ایپ لاک پن ہٹا دیا گیا، ترتیبات سے نیا پن سیٹ کر سکتے ہیں",
+                            "✓ Account verified — App Lock PIN cleared. You can set a new PIN in Settings."
+                        )
+                    )
+                    onResult(Result.success(Unit))
+                },
+                onFailure = { err ->
+                    val errText = err.message.orEmpty()
+                    val explicitInvalidPassword = errText.contains("invalid", ignoreCase = true) ||
+                        errText.contains("incorrect", ignoreCase = true) ||
+                        errText.contains("wrong", ignoreCase = true) ||
+                        errText.contains("401") ||
+                        errText.contains("غلط")
+                    if (!explicitInvalidPassword) {
+                        // Server unreachable / offline -> verify against salted PBKDF2 hash stored in Keystore
+                        val storedHash = SecureCredentialStore.getSecret(appLockPrefs, "offline_pwd_hash")
+                        val offlineMatched = if (storedHash.isNotBlank()) {
+                            withContext(Dispatchers.Default) {
+                                OfflinePasswordVerifier.verify(currentUser, password, storedHash)
+                            }
+                        } else false
+                        if (offlineMatched) {
+                            SecureCredentialStore.removeSecret(appLockPrefs, "pin_sec")
+                            appLockPrefs.edit().putBoolean("enabled", false).apply()
+                            resetPinAttempts()
+                            _appLockEnabled.value = false
+                            _isAppLocked.value = false
+                            if (_needsReLogin.value) {
+                                _offlineReadOnlyMode.value = false
+                                _offlinePinUnlocked.value = true
+                            }
+                            _promptingCloudSignIn.value = false
+                            chatSounds.playPinUnlock()
+                            showMessage(
+                                msg(
+                                    "✓ آف لائن پاس ورڈ تصدیق ہو گیا — ایپ لاک پن ہٹا دیا گیا، ترتیبات سے نیا پن سیٹ کریں",
+                                    "✓ Verified offline — App Lock PIN cleared. You can set a new PIN in Settings."
+                                )
+                            )
+                            onResult(Result.success(Unit))
+                            return@launch
+                        }
+                    }
+                    // Record failed attempt in persistent PinAttemptLimiter
+                    val failNow = System.currentTimeMillis()
+                    val (nextAttempts, nextLockoutUntil) = PinAttemptLimiter.recordFailure(_appLockFailedAttempts.value, failNow)
+                    appLockPrefs.edit()
+                        .putInt("pin_failed_attempts", nextAttempts)
+                        .putLong("pin_lockout_until_ms", nextLockoutUntil)
+                        .commit()
+                    _appLockFailedAttempts.value = nextAttempts
+                    _appLockoutUntilMs.value = nextLockoutUntil
+                    onResult(
+                        Result.failure(
+                            IllegalArgumentException(
+                                err.message ?: msg("غلط پاس ورڈ یا سرور دستیاب نہیں", "Invalid password or server unreachable")
+                            )
+                        )
+                    )
+                }
+            )
+        }
+    }
+
+    /**
+     * Silent auto-unlock check while typing on the PIN keypad:
+     * unlocks immediately (with soft unlock tone) as soon as the entered digits exactly match
+     * the saved PIN, without penalizing users with 5–8 digit PINs mid-entry.
+     */
+    fun tryAutoUnlockAppLockPin(input: String): Boolean {
+        val nowMs = System.currentTimeMillis()
+        if (PinAttemptLimiter.remainingLockoutMs(_appLockoutUntilMs.value, nowMs) > 0L) return false
+        val clean = UrduUtils.normalizeDigits(input).trim()
+        if (clean.length < 4) return false
+        val saved = SecureCredentialStore.getSecret(appLockPrefs, "pin_sec")
+        if (saved.isBlank() || clean.length != saved.length) return false
+        val matched = java.security.MessageDigest.isEqual(
+            clean.toByteArray(Charsets.UTF_8),
+            saved.toByteArray(Charsets.UTF_8)
+        )
+        if (!matched) return false
+        resetPinAttempts()
+        chatSounds.playPinUnlock()
+        _isAppLocked.value = false
+        return true
+    }
+
     fun verifyAppLockPin(input: String): Boolean {
         val nowMs = System.currentTimeMillis()
         val remaining = PinAttemptLimiter.remainingLockoutMs(_appLockoutUntilMs.value, nowMs)
@@ -596,6 +770,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val clean = UrduUtils.normalizeDigits(input).trim()
         if (saved.isNotBlank() && clean == saved) {
             resetPinAttempts()
+            chatSounds.playPinUnlock()
             _isAppLocked.value = false
             return true
         }
@@ -770,6 +945,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 if (_isAppLocked.value && SecureCredentialStore.getSecret(appLockPrefs, "pin_sec").isBlank()) {
                     _isAppLocked.value = false
                 }
+                // Preload SoundPool tones (including PIN unlock click) off the main thread
+                chatSounds
                 syncDriveUserState(_loggedInUsername.value)
             }
             repository.load()
@@ -2159,6 +2336,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _isLocalOfflineMode.value = false
                         _promptingCloudSignIn.value = false
                         appLockPrefs.edit().putBoolean("local_offline_mode", false).apply()
+                        // Store salted PBKDF2-SHA256 hash in Android Keystore for offline Forgot-PIN recovery
+                        val offlineHash = withContext(Dispatchers.Default) {
+                            OfflinePasswordVerifier.createHash(confirmedUser, password)
+                        }
+                        SecureCredentialStore.putSecret(appLockPrefs, "offline_pwd_hash", offlineHash)
                         _isAdmin.value = cloudSync.isAdmin
                         _loggedInUsername.value = confirmedUser
                         _loginError.value = null
@@ -2289,6 +2471,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _offlinePinUnlocked.value = false
                         _isLocalOfflineMode.value = false
                         _promptingCloudSignIn.value = false
+                        SecureCredentialStore.removeSecret(appLockPrefs, "offline_pwd_hash")
                         appLockPrefs.edit().putBoolean("local_offline_mode", false).apply()
                         _isLoggedIn.value = false
                         _isAdmin.value = false
