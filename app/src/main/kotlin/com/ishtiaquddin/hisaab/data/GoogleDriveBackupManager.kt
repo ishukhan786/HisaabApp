@@ -154,6 +154,7 @@ class GoogleDriveBackupManager(context: Context) {
         private const val DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files"
         private const val RETENTION_DAYS = 30
         internal const val MAX_COPIES_PER_DAY = 3
+        internal const val MAX_TOTAL_COPIES = 3
         private const val AUTO_BACKUP_INTERVAL_MS = 24L * 60L * 60L * 1000L // 24 hours
         internal const val MAX_BACKUP_BYTES = 32L * 1024L * 1024L // 32 MiB safety cap
         internal const val MAX_API_JSON_BYTES = 4L * 1024L * 1024L
@@ -405,8 +406,9 @@ class GoogleDriveBackupManager(context: Context) {
         }
 
         /**
-         * Retention policy: keeps up to [maxCopiesPerDay] (default 3) copies per day for [retentionDays] (30 days),
-         * pruned strictly per (account, device). Other accounts and other devices are NEVER touched.
+         * Retention policy: keeps strictly the latest [maxTotalCopies] (default 3) backups
+         * (also bounded by [maxCopiesPerDay] per day and [retentionDays] age), pruned strictly per
+         * (account, device). Other accounts and other devices are NEVER touched.
          * Always preserves at least the newest backup for this (account, device).
          */
         internal fun selectFilesToPrune(
@@ -415,7 +417,8 @@ class GoogleDriveBackupManager(context: Context) {
             deviceId: String,
             nowMs: Long,
             retentionDays: Int = RETENTION_DAYS,
-            maxCopiesPerDay: Int = MAX_COPIES_PER_DAY
+            maxCopiesPerDay: Int = MAX_COPIES_PER_DAY,
+            maxTotalCopies: Int = MAX_TOTAL_COPIES
         ): List<DriveBackupFile> {
             val prefix = backupPrefixFor(username, deviceId)
             val matching = allFiles
@@ -423,15 +426,22 @@ class GoogleDriveBackupManager(context: Context) {
                 .sortedByDescending { parseFileTimeMs(it) }
             if (matching.size <= 1) return emptyList()
 
+            val effectiveMaxTotal = maxTotalCopies.coerceAtLeast(1)
             val cutoffMs = nowMs - retentionDays.toLong() * 24L * 60L * 60L * 1000L
             val newestId = matching.first().id
             val dayCounts = HashMap<String, Int>()
             val toDelete = mutableListOf<DriveBackupFile>()
+            var keptCount = 0
 
             for (file in matching) {
                 val dayKey = extractDayKey(file)
                 if (file.id == newestId) {
                     if (dayKey != null) dayCounts[dayKey] = (dayCounts[dayKey] ?: 0) + 1
+                    keptCount++
+                    continue
+                }
+                if (keptCount >= effectiveMaxTotal) {
+                    toDelete.add(file)
                     continue
                 }
                 val ts = parseFileTimeMs(file)
@@ -443,10 +453,12 @@ class GoogleDriveBackupManager(context: Context) {
                     val count = dayCounts[dayKey] ?: 0
                     if (count >= maxCopiesPerDay) {
                         toDelete.add(file) // Keep up to maxCopiesPerDay newest copies for each day
+                        continue
                     } else {
                         dayCounts[dayKey] = count + 1
                     }
                 }
+                keptCount++
             }
             return toDelete
         }
@@ -828,7 +840,7 @@ class GoogleDriveBackupManager(context: Context) {
                         sizeBytes = obj.optString("size", byteSize.toString()).toLongOrNull() ?: byteSize
                     )
 
-                    // Prune daily copies older than 30 days strictly for this (account, device)
+                    // Auto-delete older backups, keeping only the latest 3 copies for this (account, device)
                     runCatching { pruneOldBackups(token, folderId, username, deviceId, nowMs) }
 
                     file

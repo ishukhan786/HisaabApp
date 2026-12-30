@@ -2480,4 +2480,24 @@ class HisaabCoreTest {
         assertEquals(4, com.ishtiaquddin.hisaab.util.BitmapMemoryCache.computeInSampleSize(4000, 3000, 512))
         assertEquals(1, com.ishtiaquddin.hisaab.util.BitmapMemoryCache.computeInSampleSize(0, 0, 512))
     }
+
+    @Test
+    fun driveRetentionKeepsOnlyLatestThreeBackupsAcrossMultipleDays() {
+        val nowMs = java.time.Instant.parse("2026-12-30T10:00:00Z").toEpochMilli()
+        val files = listOf(
+            DriveBackupFile("d1", "Hisaab-admin-devA-2026-12-30_09-00-00.json", "2026-12-30T09:00:00Z", 1000),
+            DriveBackupFile("d2", "Hisaab-admin-devA-2026-12-29_09-00-00.json", "2026-12-29T09:00:00Z", 1000),
+            DriveBackupFile("d3", "Hisaab-admin-devA-2026-12-28_09-00-00.json", "2026-12-28T09:00:00Z", 1000),
+            DriveBackupFile("d4", "Hisaab-admin-devA-2026-12-27_09-00-00.json", "2026-12-27T09:00:00Z", 1000),
+            DriveBackupFile("d5", "Hisaab-admin-devA-2026-12-26_09-00-00.json", "2026-12-26T09:00:00Z", 1000),
+            // Different device & different account must NEVER be touched
+            DriveBackupFile("otherDev", "Hisaab-admin-devB-2026-12-20_09-00-00.json", "2026-12-20T09:00:00Z", 1000),
+            DriveBackupFile("otherAcc", "Hisaab-yasir-devA-2026-12-20_09-00-00.json", "2026-12-20T09:00:00Z", 1000)
+        )
+        val pruned = GoogleDriveBackupManager
+            .selectFilesToPrune(files, username = "admin", deviceId = "devA", nowMs = nowMs)
+            .map { it.id }
+            .toSet()
+        assertEquals(setOf("d4", "d5"), pruned)
+    }
 }
