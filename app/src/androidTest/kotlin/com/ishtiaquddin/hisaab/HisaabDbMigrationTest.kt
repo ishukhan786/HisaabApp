@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 /**
  * Instrumented SQLite migration verification covering:
  * - Fresh DB installation & integrity/FK checks.
- * - Non-destructive transactional upgrades from EVERY historical schema version (v1..v8) to v9.
+ * - Non-destructive transactional upgrades from EVERY historical schema version (v1..v10) to v11.
  * - Preservation of parties, register entries, journal entries, khata accounts, khata entries, and settings.
  * - Idempotent duplicate migration execution.
  */
@@ -28,6 +28,10 @@ class HisaabDbMigrationTest {
         assertTrue("Fresh DB must pass integrity & FK checks", helper.verifyDatabaseIntegrity(db))
         assertTrue(helper.hasColumn(db, "khata_entries", "entry_time"))
         assertTrue(helper.hasColumn(db, "app_settings", "profile_photo"))
+        assertTrue(helper.hasColumn(db, "khata_accounts", "opened_date"))
+        assertTrue(helper.hasColumn(db, "khata_accounts", "opened_time"))
+        assertTrue(helper.hasColumn(db, "khata_account_trash", "opened_date"))
+        assertTrue(helper.hasColumn(db, "khata_account_trash", "opened_time"))
         helper.close()
     }
 
@@ -46,9 +50,13 @@ class HisaabDbMigrationTest {
                     // Duplicate/idempotent re-run must not fail or alter data
                     helper.onUpgrade(db, fromVersion, HisaabDbHelper.DB_VERSION)
 
-                    assertTrue("v$fromVersion -> v9 failed integrity/FK check", helper.verifyDatabaseIntegrity(db))
+                    assertTrue("v$fromVersion -> v${HisaabDbHelper.DB_VERSION} failed integrity/FK check", helper.verifyDatabaseIntegrity(db))
                     assertTrue("v$fromVersion missing khata_entries.entry_time", helper.hasColumn(db, "khata_entries", "entry_time"))
                     assertTrue("v$fromVersion missing app_settings.profile_photo", helper.hasColumn(db, "app_settings", "profile_photo"))
+                    assertTrue("v$fromVersion missing khata_accounts.opened_date", helper.hasColumn(db, "khata_accounts", "opened_date"))
+                    assertTrue("v$fromVersion missing khata_accounts.opened_time", helper.hasColumn(db, "khata_accounts", "opened_time"))
+                    assertTrue("v$fromVersion missing khata_account_trash.opened_date", helper.hasColumn(db, "khata_account_trash", "opened_date"))
+                    assertTrue("v$fromVersion missing khata_account_trash.opened_time", helper.hasColumn(db, "khata_account_trash", "opened_time"))
 
                     // Verify every seeded accounting record survived intact
                     db.rawQuery("SELECT title FROM app_settings WHERE id = 1", null).use { c ->

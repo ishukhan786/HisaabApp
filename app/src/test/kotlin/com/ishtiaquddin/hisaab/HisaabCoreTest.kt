@@ -2801,4 +2801,115 @@ class HisaabCoreTest {
         assertFalse(com.ishtiaquddin.hisaab.data.ChatSoundPlayer.isRingerNormal(android.media.AudioManager.RINGER_MODE_SILENT))
         assertFalse(com.ishtiaquddin.hisaab.data.ChatSoundPlayer.isRingerNormal(android.media.AudioManager.RINGER_MODE_VIBRATE))
     }
+
+    @Test
+    fun auditFix_e2eeMultilineVersionedPrefixDetected() {
+        assertTrue(com.ishtiaquddin.hisaab.data.ChatE2EECrypto.hasAnyVersionedEncryptionPrefix("E2EE2:iv:ct\nline2"))
+        assertTrue(com.ishtiaquddin.hisaab.data.ChatE2EECrypto.hasAnyVersionedEncryptionPrefix("E2EE1:abc:def\r\nsecond"))
+        assertFalse(com.ishtiaquddin.hisaab.data.ChatE2EECrypto.hasAnyVersionedEncryptionPrefix("Hello\nE2EE2:fake"))
+        assertFalse(com.ishtiaquddin.hisaab.data.ChatE2EECrypto.hasAnyVersionedEncryptionPrefix("Plain message"))
+    }
+
+    @Test
+    fun auditFix_googleDriveBackupHyphenatedUsernameIsolation() {
+        val aliLatest = com.ishtiaquddin.hisaab.data.DriveBackupFile(
+            id = "id-ali",
+            name = "Hisaab-ali-Auto-2026-12-31_10-00-00.json",
+            modifiedTime = "2026-12-31T10:00:00Z",
+            sizeBytes = 1000L
+        )
+        val aliShopLatest = com.ishtiaquddin.hisaab.data.DriveBackupFile(
+            id = "id-ali-shop",
+            name = "Hisaab-ali-shop-Auto-2026-12-31_12-00-00.json",
+            modifiedTime = "2026-12-31T12:00:00Z",
+            sizeBytes = 2000L
+        )
+        assertEquals(
+            "ali",
+            com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager.extractUsernameFromBackupName(aliLatest.name)
+        )
+        assertEquals(
+            "ali-shop",
+            com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager.extractUsernameFromBackupName(aliShopLatest.name)
+        )
+        val pickedForAli = com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager.selectLatestBackupForUser(
+            listOf(aliShopLatest, aliLatest),
+            "ali"
+        )
+        assertEquals("id-ali", pickedForAli?.id)
+        val pickedForAliShop = com.ishtiaquddin.hisaab.data.GoogleDriveBackupManager.selectLatestBackupForUser(
+            listOf(aliShopLatest, aliLatest),
+            "ali-shop"
+        )
+        assertEquals("id-ali-shop", pickedForAliShop?.id)
+    }
+
+    @Test
+    fun auditFix_khataAccountTrashPreservesOpenedDateAndTimeInBackup() {
+        val trashItem = KhataAccountTrashItem(
+            id = "ak-open-1",
+            code = "KH-0009",
+            name = "Archived Customer",
+            mobile = "03001112222",
+            address = "Dubai",
+            currency = "pkr",
+            openedDate = "2026-01-15",
+            openedTime = "09:45",
+            entries = emptyList(),
+            deletedAtMs = 1_700_000_000_000L
+        )
+        val state = HisaabState(khataAccountTrash = listOf(trashItem))
+        val json = BackupManager.exportToDesktopV4Json(state, "2026-12-31")
+        val (restored, _) = BackupManager.parseDesktopV4Json(json, state.settings)
+        assertEquals(1, restored.khataAccountTrash.size)
+        assertEquals("2026-01-15", restored.khataAccountTrash.first().openedDate)
+        assertEquals("09:45", restored.khataAccountTrash.first().openedTime)
+    }
+
+    @Test
+    fun auditFix_journalCsvOpeningCashRowAlignedToDetailColumn() {
+        val entries = listOf(
+            JournalEntry("j2", 0, "2026-12-31", detail = "Today Sale", credit = "5000")
+        )
+        val csv = BackupManager.exportJournalCsv(entries, openingCash = 10000.0)
+        val lines = csv.removePrefix("\uFEFF").trim().lines()
+        // Header: نمبر شمار,تاریخ,تفصیل,بنام,جمع,بقایا
+        // Opening row should place سابقہ کیش in column index 2 (تفصیل), not index 1 (تاریخ)
+        assertEquals(",,سابقہ کیش,,,\"10,000\"", lines[1])
+    }
+
+    @Test
+    fun auditFix_khataPrintPreservesOpeningBalanceRowAndEscapesHtml() {
+        val acc = KhataAccount(
+            id = "k-print-1",
+            position = 0,
+            code = "KH-0002",
+            name = "O'Connor <script>",
+            currency = "pkr"
+        )
+        val html = com.ishtiaquddin.hisaab.util.HisaabPrintManager.buildKhataHtml(
+            account = acc,
+            entries = emptyList(),
+            openingBalance = 12500.0,
+            showOpeningRow = true
+        )
+        assertTrue("Opening balance row must render even when filtered entries are empty", html.contains("سابقہ بیلنس"))
+        assertTrue("Opening balance amount must appear", html.contains("12,500"))
+        assertFalse("Raw <script> tag must be escaped in customer name", html.contains("<script>"))
+        assertTrue("Single quote in customer name must be escaped", html.contains("O&#39;Connor"))
+    }
+
+    @Test
+    fun auditFix_khataSummaryAggregatorUsesExactBigDecimal() {
+        val acc = KhataAccount(id = "k-dec", position = 0, code = "KH-0003", name = "Decimal Test")
+        val entries = List(100) { i ->
+            KhataEntry(id = "d$i", khataId = "k-dec", position = i, date = "2026-12-31", debit = "0.10")
+        } + List(100) { i ->
+            KhataEntry(id = "c$i", khataId = "k-dec", position = 100 + i, date = "2026-12-31", credit = "0.10")
+        }
+        val summary = com.ishtiaquddin.hisaab.data.KhataSummaryAggregator.aggregate(listOf(acc), entries, "2026-12-31").single()
+        assertEquals(0.0, summary.netBalance, 0.0)
+        assertEquals(10.0, summary.totalDebit, 0.0)
+        assertEquals(10.0, summary.totalCredit, 0.0)
+    }
 }
