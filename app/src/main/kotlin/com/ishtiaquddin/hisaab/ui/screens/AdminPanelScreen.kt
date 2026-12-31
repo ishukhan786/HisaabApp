@@ -3,6 +3,7 @@ package com.ishtiaquddin.hisaab.ui.screens
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -131,9 +132,9 @@ fun AdminPanelScreen(
     mode: AdminSectionMode = AdminSectionMode.INSPECTION,
     onBack: (() -> Unit)? = null
 ) {
-    val users by viewModel.adminUsers.collectAsState()
-    val isLoading by viewModel.adminLoading.collectAsState()
-    val inspected by viewModel.inspectedUser.collectAsState()
+    val users by viewModel.adminUsers.collectAsStateWithLifecycle()
+    val isLoading by viewModel.adminLoading.collectAsStateWithLifecycle()
+    val inspected by viewModel.inspectedUser.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.loadAdminUsers()
@@ -1221,16 +1222,26 @@ private fun UserDataInspectorView(
     val registerDates = remember(userState?.registerEntries) {
         userState?.registerEntries.orEmpty().map { it.entryDate }.filter { it.isNotBlank() }.distinct().sortedDescending()
     }
-    var selectedRegisterDate by remember(username, registerDates) {
+    var selectedRegisterDate by remember(username) {
         mutableStateOf(registerDates.firstOrNull() ?: UrduUtils.todayIso())
+    }
+    LaunchedEffect(registerDates) {
+        if (registerDates.isNotEmpty() && selectedRegisterDate !in registerDates) {
+            selectedRegisterDate = registerDates.first()
+        }
     }
 
     // Journal filter states
     val journalDates = remember(userState?.journalEntries) {
         userState?.journalEntries.orEmpty().map { it.date }.filter { it.isNotBlank() }.distinct().sortedDescending()
     }
-    var selectedJournalDate by remember(username, journalDates) {
+    var selectedJournalDate by remember(username) {
         mutableStateOf(journalDates.firstOrNull() ?: UrduUtils.todayIso())
+    }
+    LaunchedEffect(journalDates) {
+        if (journalDates.isNotEmpty() && selectedJournalDate !in journalDates) {
+            selectedJournalDate = journalDates.first()
+        }
     }
 
     val inspectingKhata = selectedKhata
@@ -1288,6 +1299,23 @@ private fun UserDataInspectorView(
     val journalTotalDebit = remember(dayJournalEntries) { dayJournalEntries.sumOf { UrduUtils.parseAmount(it.debit) } }
     val journalTotalCredit = remember(dayJournalEntries) { dayJournalEntries.sumOf { UrduUtils.parseAmount(it.credit) } }
     val journalExpectedClosing = journalOpeningCash + journalTotalCredit - journalTotalDebit
+
+    val khataSummaryTotals = remember(userState?.khataAccounts, entriesByKhata) {
+        var totalRecv = BigDecimal.ZERO
+        var totalPay = BigDecimal.ZERO
+        val accounts = userState?.khataAccounts.orEmpty()
+        val statsByAccount = HashMap<String, DoubleArray>(accounts.size)
+        accounts.forEach { acc ->
+            val rows = entriesByKhata[acc.id].orEmpty()
+            val d = UrduUtils.sumAmounts(rows.map { it.debit })
+            val c = UrduUtils.sumAmounts(rows.map { it.credit })
+            val net = d.subtract(c)
+            statsByAccount[acc.id] = doubleArrayOf(d.toDouble(), c.toDouble(), net.toDouble())
+            if (net > BigDecimal("0.005")) totalRecv = totalRecv.add(net)
+            else if (net < BigDecimal("-0.005")) totalPay = totalPay.add(net.abs())
+        }
+        Triple(UrduUtils.formatAmount(totalRecv), UrduUtils.formatAmount(totalPay), statsByAccount)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1429,18 +1457,8 @@ private fun UserDataInspectorView(
                     } else {
                         // Khata Totals (exact BigDecimal, clean numbers only)
                         item {
-                            var totalRecv = BigDecimal.ZERO
-                            var totalPay = BigDecimal.ZERO
-                            userState.khataAccounts.forEach { acc ->
-                                val rows = entriesByKhata[acc.id].orEmpty()
-                                val d = UrduUtils.sumAmounts(rows.map { it.debit })
-                                val c = UrduUtils.sumAmounts(rows.map { it.credit })
-                                val net = d.subtract(c)
-                                if (net > BigDecimal("0.005")) totalRecv = totalRecv.add(net)
-                                else if (net < BigDecimal("-0.005")) totalPay = totalPay.add(net.abs())
-                            }
-                            val recvText = UrduUtils.formatAmount(totalRecv)
-                            val payText = UrduUtils.formatAmount(totalPay)
+                            val recvText = khataSummaryTotals.first
+                            val payText = khataSummaryTotals.second
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
@@ -1539,9 +1557,10 @@ private fun UserDataInspectorView(
                         // Individual Customer Khata Cards
                         items(filteredKhatas, key = { it.id }) { acc ->
                             val rows = entriesByKhata[acc.id].orEmpty()
-                            val totalDebit = rows.sumOf { UrduUtils.parseAmount(it.debit) }
-                            val totalCredit = rows.sumOf { UrduUtils.parseAmount(it.credit) }
-                            val net = totalDebit - totalCredit
+                            val stats = khataSummaryTotals.third[acc.id]
+                            val totalDebit = stats?.get(0) ?: 0.0
+                            val totalCredit = stats?.get(1) ?: 0.0
+                            val net = stats?.get(2) ?: 0.0
                             val (statusText, statusColor, statusBg) = when {
                                 net > 0.005 -> Triple(tr("لینا ہے (بنام)", "Receivable"), HisaabDebitRed, HisaabDebitRedBg)
                                 net < -0.005 -> Triple(tr("دینا ہے (جمع)", "Payable"), HisaabCreditGreen, HisaabCreditGreenBg)
@@ -1775,7 +1794,10 @@ private fun UserDataInspectorView(
                             )
                         }
                     } else {
-                        items(filteredRegisterEntries.take(120), key = { it.id }) { r ->
+                        val partyCurrencyMap = userState.parties.associate { it.name to it.currency }
+                        items(filteredRegisterEntries, key = { it.id }) { r ->
+                            val rowCurrCode = (partyCurrencyMap[r.branch] ?: "pkr").lowercase(java.util.Locale.ENGLISH)
+                            val rowCurrLabel = UrduUtils.currencyLabel(rowCurrCode)
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
@@ -1806,7 +1828,7 @@ private fun UserDataInspectorView(
                                     ) {
                                         Text("${tr("درہم:", "AED:")} ${UrduUtils.formatAmountString(r.aed).ifBlank { "0" }}", style = MaterialTheme.typography.bodySmall)
                                         Text(
-                                            "${tr("روپیہ:", "PKR:")} ${UrduUtils.formatAmountString(r.pkr).ifBlank { "0" }}",
+                                            "$rowCurrLabel: ${UrduUtils.formatAmountString(r.pkr).ifBlank { "0" }}",
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.primary

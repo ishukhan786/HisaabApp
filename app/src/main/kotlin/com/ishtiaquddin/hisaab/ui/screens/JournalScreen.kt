@@ -113,27 +113,37 @@ fun JournalScreen(
     val cashTimeline = remember(state.journalEntries, state.cashCounts) {
         CashBalanceTimeline(state)
     }
-    val openingCash = remember(cashTimeline, filters.journalDate) {
-        cashTimeline.openingCash(filters.journalDate)
+    val openingCashDec = remember(cashTimeline, filters.journalDate) {
+        cashTimeline.openingCashDecimal(filters.journalDate)
     }
+    val openingCash = openingCashDec.toDouble()
 
-    val totalDebit = remember(dayEntries) { dayEntries.sumOf { UrduUtils.parseAmount(it.debit) } }
-    val totalCredit = remember(dayEntries) { dayEntries.sumOf { UrduUtils.parseAmount(it.credit) } }
-    val expectedBalance = openingCash + totalCredit - totalDebit
-
-    val runningBalances = remember(dayEntries, openingCash) {
-        var bal = openingCash
-        dayEntries.map { e ->
-            bal = bal + UrduUtils.parseAmount(e.credit) - UrduUtils.parseAmount(e.debit)
-            bal
+    val (totalDebitDec, totalCreditDec, runningBalances) = remember(dayEntries, openingCashDec) {
+        var dSum = java.math.BigDecimal.ZERO
+        var cSum = java.math.BigDecimal.ZERO
+        var bal = openingCashDec
+        val runs = ArrayList<Double>(dayEntries.size)
+        for (e in dayEntries) {
+            val d = UrduUtils.parseAmountBigDecimal(e.debit)
+            val c = UrduUtils.parseAmountBigDecimal(e.credit)
+            dSum = dSum.add(d)
+            cSum = cSum.add(c)
+            bal = bal.add(c).subtract(d)
+            runs.add(bal.toDouble())
         }
+        Triple(dSum, cSum, runs)
     }
+    val totalDebit = totalDebitDec.toDouble()
+    val totalCredit = totalCreditDec.toDouble()
+    val expectedBalance = openingCashDec.add(totalCreditDec).subtract(totalDebitDec).toDouble()
 
     val savedCashCount = state.cashCounts[filters.journalDate].orEmpty()
     var cashCountInput by remember(filters.journalDate) { mutableStateOf(savedCashCount) }
+    var lastLocalCashCount by remember(filters.journalDate) { mutableStateOf(savedCashCount) }
     LaunchedEffect(filters.journalDate, savedCashCount) {
-        if (UrduUtils.normalizeNumericInput(cashCountInput) != savedCashCount) {
+        if (savedCashCount != lastLocalCashCount && UrduUtils.normalizeNumericInput(cashCountInput) != savedCashCount) {
             cashCountInput = savedCashCount
+            lastLocalCashCount = savedCashCount
         }
     }
 
@@ -307,6 +317,7 @@ fun JournalScreen(
                             onValueChange = {
                                 if (!isReadOnly) {
                                     cashCountInput = it
+                                    lastLocalCashCount = UrduUtils.normalizeNumericInput(it)
                                     viewModel.setCashCount(filters.journalDate, it)
                                 }
                             },

@@ -248,9 +248,18 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                     { viewModel.cancelCloudSignInPrompt() }
                 } else null,
                 onExportBackupOffline = if (isLoggedIn && needsReLogin) {
+                    val hostCtx = LocalContext.current
                     {
                         viewModel.suppressNextAppLockForExternalFlow()
-                        offlineBackupExportLauncher.launch("Hisaab-Offline-Backup-${com.ishtiaquddin.hisaab.util.UrduUtils.todayIso()}.json")
+                        try {
+                            offlineBackupExportLauncher.launch("Hisaab-Offline-Backup-${com.ishtiaquddin.hisaab.util.UrduUtils.todayIso()}.json")
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            Toast.makeText(
+                                hostCtx,
+                                "فائل محفوظ کرنے کے لیے کوئی ایپ دستیاب نہیں",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 } else null,
                 onLogin = { u, p -> viewModel.login(u, p) }
@@ -317,7 +326,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                                 Text(
                                         text = when (filters.activeTab) {
                                             MainTab.DASHBOARD -> state.settings.title.ifBlank { tr("ڈیش بورڈ", "Dashboard") }
-                                            MainTab.REGISTER -> state.settings.title
+                                            MainTab.REGISTER -> state.settings.title.ifBlank { tr("رجسٹر", "Register") }
                                             MainTab.JOURNAL -> tr("روزنامچہ", "Roznamcha")
                                             MainTab.KHATA -> tr("کسٹمرز کھاتے", "Customer Khata")
                                             MainTab.ADMIN -> tr("ایڈمن پینل", "Admin Panel")

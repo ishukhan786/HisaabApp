@@ -75,8 +75,10 @@ object BitmapMemoryCache {
         cache.evictAll()
     }
 
-    private fun avatarKey(base64: String): String =
-        "av:${base64.length}:${base64.hashCode()}"
+    private fun avatarKey(base64: String): String {
+        val clean = base64.trim()
+        return "av:${clean.length}:${clean.hashCode()}"
+    }
 
     internal fun computeInSampleSize(width: Int, height: Int, maxDimPx: Int): Int {
         if (width <= 0 || height <= 0 || maxDimPx <= 0) return 1

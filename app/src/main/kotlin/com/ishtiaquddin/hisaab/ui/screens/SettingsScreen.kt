@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -119,21 +120,33 @@ fun SettingsScreen(
     filters: UiFilters,
     viewModel: HisaabViewModel
 ) {
-    val pendingRestore by viewModel.pendingRestore.collectAsState()
-    val loggedInUsername by viewModel.loggedInUsername.collectAsState()
-    val isAdmin by viewModel.isAdmin.collectAsState()
-    val isEnglish by viewModel.isEnglish.collectAsState()
-    val usePakistaniCommas by viewModel.usePakistaniCommas.collectAsState()
-    val driveAccount by viewModel.driveAccount.collectAsState()
-    val driveAutoBackup by viewModel.driveAutoBackup.collectAsState()
-    val driveLastBackupAt by viewModel.driveLastBackupAt.collectAsState()
-    val driveBusy by viewModel.driveBusy.collectAsState()
-    val driveBackups by viewModel.driveBackups.collectAsState()
-    val driveConsentIntent by viewModel.driveConsentIntent.collectAsState()
-    val isLoggingOut by viewModel.isLoggingOut.collectAsState()
-    val appLockEnabled by viewModel.appLockEnabled.collectAsState()
-    val appLockTimeoutMs by viewModel.appLockTimeoutMs.collectAsState()
-    val chatSoundsMuted by viewModel.chatSoundsMuted.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val safeLaunch: (() -> Unit) -> Unit = { action ->
+        try {
+            action()
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(
+                context,
+                "یہ عمل کھولنے کے لیے کوئی ایپ دستیاب نہیں",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+    val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
+    val loggedInUsername by viewModel.loggedInUsername.collectAsStateWithLifecycle()
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val isEnglish by viewModel.isEnglish.collectAsStateWithLifecycle()
+    val usePakistaniCommas by viewModel.usePakistaniCommas.collectAsStateWithLifecycle()
+    val driveAccount by viewModel.driveAccount.collectAsStateWithLifecycle()
+    val driveAutoBackup by viewModel.driveAutoBackup.collectAsStateWithLifecycle()
+    val driveLastBackupAt by viewModel.driveLastBackupAt.collectAsStateWithLifecycle()
+    val driveBusy by viewModel.driveBusy.collectAsStateWithLifecycle()
+    val driveBackups by viewModel.driveBackups.collectAsStateWithLifecycle()
+    val driveConsentIntent by viewModel.driveConsentIntent.collectAsStateWithLifecycle()
+    val isLoggingOut by viewModel.isLoggingOut.collectAsStateWithLifecycle()
+    val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
+    val appLockTimeoutMs by viewModel.appLockTimeoutMs.collectAsStateWithLifecycle()
+    val chatSoundsMuted by viewModel.chatSoundsMuted.collectAsStateWithLifecycle()
     val isReadOnly = LocalIsReadOnly.current
     var showAppLockPinDialog by remember { mutableStateOf(false) }
     var showProfilePhotoDialog by remember { mutableStateOf(false) }
@@ -210,7 +223,7 @@ fun SettingsScreen(
         if (intent != null) {
             viewModel.consumeDriveConsentIntent()
             viewModel.suppressNextAppLockForExternalFlow()
-            driveConsentLauncher.launch(intent)
+            safeLaunch { driveConsentLauncher.launch(intent) }
         }
     }
 
@@ -263,9 +276,11 @@ fun SettingsScreen(
                                             showProfilePhotoDialog = true
                                         } else {
                                             viewModel.suppressNextAppLockForExternalFlow()
-                    photoPickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
+                                            safeLaunch {
+                                                photoPickerLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            }
                                         }
                                     }
                             ) {
@@ -427,9 +442,11 @@ fun SettingsScreen(
                                         showProfilePhotoDialog = true
                                     } else {
                                         viewModel.suppressNextAppLockForExternalFlow()
-                    photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
+                                        safeLaunch {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        }
                                     }
                                 },
                                 enabled = !isReadOnly,
@@ -1027,7 +1044,8 @@ fun SettingsScreen(
                         }
                     }
 
-                    if (driveAccount == null) {
+                    val currentDriveAccount = driveAccount
+                    if (currentDriveAccount == null) {
                         Text(
                             tr(
                                 "اپنا Gmail اکاؤنٹ لاگ ان کریں تاکہ آپ کے تمام کھاتے، رجسٹر اور روزنامچہ کا بیک اَپ آپ کی اپنی گوگل ڈرائیو (Hisaab App Backups فولڈر) میں محفوظ رہے۔",
@@ -1039,7 +1057,7 @@ fun SettingsScreen(
                         Button(
                             onClick = {
                                 viewModel.suppressNextAppLockForExternalFlow()
-                                viewModel.launchGoogleDriveSignIn { intent -> googleSignInLauncher.launch(intent) }
+                                viewModel.launchGoogleDriveSignIn { intent -> safeLaunch { googleSignInLauncher.launch(intent) } }
                             },
                             enabled = !driveBusy,
                             shape = RoundedCornerShape(10.dp),
@@ -1050,7 +1068,7 @@ fun SettingsScreen(
                             Text(tr("گوگل اکاؤنٹ سے لاگ ان کریں", "Sign in with Google"))
                         }
                     } else {
-                        val acct = driveAccount!!
+                        val acct = currentDriveAccount
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1198,7 +1216,7 @@ fun SettingsScreen(
                         Button(
                             onClick = {
                                 viewModel.suppressNextAppLockForExternalFlow()
-                                exportJsonLauncher.launch("Hisaab-Backup-${UrduUtils.todayIso()}.json")
+                                safeLaunch { exportJsonLauncher.launch("Hisaab-Backup-${UrduUtils.todayIso()}.json") }
                             },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
@@ -1208,7 +1226,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 viewModel.suppressNextAppLockForExternalFlow()
-                                importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                safeLaunch { importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
                             },
                             enabled = !isReadOnly,
                             shape = RoundedCornerShape(10.dp),
@@ -1221,7 +1239,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 viewModel.suppressNextAppLockForExternalFlow()
-                                exportRegCsvLauncher.launch("Hisaab-Register-${UrduUtils.todayIso()}.csv")
+                                safeLaunch { exportRegCsvLauncher.launch("Hisaab-Register-${UrduUtils.todayIso()}.csv") }
                             },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
@@ -1231,7 +1249,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 viewModel.suppressNextAppLockForExternalFlow()
-                                exportJournalCsvLauncher.launch("Hisaab-Journal-${UrduUtils.todayIso()}.csv")
+                                safeLaunch { exportJournalCsvLauncher.launch("Hisaab-Journal-${UrduUtils.todayIso()}.csv") }
                             },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
@@ -1361,9 +1379,11 @@ fun SettingsScreen(
                 Button(onClick = {
                     showProfilePhotoDialog = false
                     viewModel.suppressNextAppLockForExternalFlow()
-                    photoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
+                    safeLaunch {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
                 }) {
                     Text(tr("نیا فوٹو منتخب کریں", "Choose New Photo"))
                 }
@@ -1570,7 +1590,10 @@ fun SettingsScreen(
             onDismissRequest = { viewModel.cancelRestore() },
             title = { Text(tr("بیک اَپ بحال کریں؟", "Restore Backup?")) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     if (safetyWarning != null) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),

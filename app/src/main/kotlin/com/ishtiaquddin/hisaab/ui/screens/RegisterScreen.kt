@@ -193,15 +193,15 @@ fun RegisterScreen(
     }
 
     val registerTotals = remember(filteredEntries) {
-        var bal = 0.0
-        var aed = 0.0
-        var pkr = 0.0
+        var bal = java.math.BigDecimal.ZERO
+        var aed = java.math.BigDecimal.ZERO
+        var pkr = java.math.BigDecimal.ZERO
         for (r in filteredEntries) {
-            if (r.balance.isNotEmpty()) bal += UrduUtils.parseAmount(r.balance)
-            if (r.aed.isNotEmpty()) aed += UrduUtils.parseAmount(r.aed)
-            if (r.pkr.isNotEmpty()) pkr += UrduUtils.parseAmount(r.pkr)
+            if (r.balance.isNotEmpty()) bal = bal.add(UrduUtils.parseAmountBigDecimal(r.balance))
+            if (r.aed.isNotEmpty()) aed = aed.add(UrduUtils.parseAmountBigDecimal(r.aed))
+            if (r.pkr.isNotEmpty()) pkr = pkr.add(UrduUtils.parseAmountBigDecimal(r.pkr))
         }
-        Triple(bal, aed, pkr)
+        Triple(bal.toDouble(), aed.toDouble(), pkr.toDouble())
     }
     val totalBalance = registerTotals.first
     val totalAed = registerTotals.second
@@ -741,9 +741,10 @@ fun RegisterScreen(
                     )
                 }
             } else {
+                val partyCurrencyByName = state.parties.associate { it.name to it.currency }
                 itemsIndexed(filteredEntries, key = { _, item -> item.id }) { index, entry ->
                     val rowCurr = if (entry.branch.isNotBlank()) {
-                        state.parties.find { it.name == entry.branch }?.currency ?: currencyCode
+                        partyCurrencyByName[entry.branch] ?: currencyCode
                     } else currencyCode
                     val entryLocked = state.settings.lockedDates.contains(entry.entryDate)
                     RegisterEntryCard(
@@ -1096,8 +1097,9 @@ private fun AuditPanelContent(
     feeText: String,
     onUpdateParams: (String, String) -> Unit
 ) {
-    var localRate by remember { mutableStateOf(rateText) }
-    var localFee by remember { mutableStateOf(feeText) }
+    val isReadOnly = LocalIsReadOnly.current
+    var localRate by remember(rateText) { mutableStateOf(rateText) }
+    var localFee by remember(feeText) { mutableStateOf(feeText) }
 
     val rate = UrduUtils.parseAmount(localRate)
     val calculatedPkr = if (rate > 0) netAed * rate else null
@@ -1111,9 +1113,12 @@ private fun AuditPanelContent(
             OutlinedTextField(
                 value = localRate,
                 onValueChange = {
-                    localRate = it
-                    onUpdateParams(it, localFee)
+                    if (!isReadOnly) {
+                        localRate = it
+                        onUpdateParams(it, localFee)
+                    }
                 },
+                enabled = !isReadOnly,
                 label = { Text(tr("ریٹ (Rate)", "Rate")) },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
@@ -1122,9 +1127,12 @@ private fun AuditPanelContent(
             OutlinedTextField(
                 value = localFee,
                 onValueChange = {
-                    localFee = it
-                    onUpdateParams(localRate, it)
+                    if (!isReadOnly) {
+                        localFee = it
+                        onUpdateParams(localRate, it)
+                    }
                 },
+                enabled = !isReadOnly,
                 label = { Text(tr("فیس / انٹری (درہم)", "Fee / Entry (AED)")) },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
@@ -2024,11 +2032,24 @@ private fun RegisterSummarySheet(
             }
     }
 
-    val grandCount = displayedDailyRows.sumOf { it.count }
-    val grandBal = displayedDailyRows.sumOf { it.totalBalance }
-    val grandAed = displayedDailyRows.sumOf { it.totalAed }
+    val grandTotals = remember(displayedDailyRows) {
+        var c = 0
+        var b = java.math.BigDecimal.ZERO
+        var a = java.math.BigDecimal.ZERO
+        var p = java.math.BigDecimal.ZERO
+        for (row in displayedDailyRows) {
+            c += row.count
+            b = b.add(java.math.BigDecimal.valueOf(row.totalBalance))
+            a = a.add(java.math.BigDecimal.valueOf(row.totalAed))
+            p = p.add(java.math.BigDecimal.valueOf(row.totalPkr))
+        }
+        Pair(c, doubleArrayOf(b.toDouble(), a.toDouble(), p.toDouble()))
+    }
+    val grandCount = grandTotals.first
+    val grandBal = grandTotals.second[0]
+    val grandAed = grandTotals.second[1]
     val grandNetAed = grandAed - grandBal
-    val grandPkr = displayedDailyRows.sumOf { it.totalPkr }
+    val grandPkr = grandTotals.second[2]
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2299,7 +2320,7 @@ private fun RegisterSummarySheet(
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         MetricChip(balLbl, UrduUtils.formatAmount(grp.totalBalance), Modifier.weight(1f))
                                         MetricChip(netAedLbl, UrduUtils.formatAmount(grpNetAed), Modifier.weight(1f))
-                                        MetricChip(currLabel, UrduUtils.formatAmount(grp.totalPkr), Modifier.weight(1f), MaterialTheme.colorScheme.primary)
+                                        MetricChip(currLabel, UrduUtils.formatAmount(grp.totalPkr), Modifier.weight(1f), valueColor = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }
@@ -2345,7 +2366,7 @@ private fun RegisterSummarySheet(
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         MetricChip(balLbl, UrduUtils.formatAmount(row.totalBalance), Modifier.weight(1f))
                                         MetricChip(netAedLbl, UrduUtils.formatAmount(rowNetAed), Modifier.weight(1f))
-                                        MetricChip(currLabel, UrduUtils.formatAmount(row.totalPkr), Modifier.weight(1f), MaterialTheme.colorScheme.primary)
+                                        MetricChip(currLabel, UrduUtils.formatAmount(row.totalPkr), Modifier.weight(1f), valueColor = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }

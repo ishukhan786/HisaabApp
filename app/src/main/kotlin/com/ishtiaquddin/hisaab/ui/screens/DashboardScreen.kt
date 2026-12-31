@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -154,7 +155,7 @@ fun DashboardScreen(
     state: HisaabState,
     viewModel: HisaabViewModel
 ) {
-    val today = remember { UrduUtils.todayIso() }
+    val today by viewModel.todayIso.collectAsStateWithLifecycle()
     val todayDisplay = remember(today) { UrduUtils.formatDisplayDate(today) }
     val isEnglish = LocalIsEnglish.current
     val usePakistaniCommas = LocalUsePakistaniCommas.current
@@ -299,8 +300,9 @@ fun DashboardScreen(
 
     // 6. Recent Activity (O(N) top-8 extraction across Khata, Journal, Register + category filter)
     var activityFilter by remember { mutableStateOf("all") } // "all", "khata", "journal", "register"
-    val allRecentActivity = remember(state.khataEntries, state.khataAccounts, state.journalEntries, state.registerEntries, isEnglish, usePakistaniCommas, isDark) {
+    val allRecentActivity = remember(state.khataEntries, state.khataAccounts, state.journalEntries, state.registerEntries, state.parties, isEnglish, usePakistaniCommas, emeraldPrimary, dangerRed, successGreen, warningAmber, slateAccent) {
         val accMap = state.khataAccounts.associateBy { it.id }
+        val partyCurrencyMap = state.parties.associate { it.name to it.currency }
         val items = ArrayList<DashActivityItem>(24)
 
         val khataComp = Comparator<com.ishtiaquddin.hisaab.data.KhataEntry> { a, b ->
@@ -379,9 +381,10 @@ fun DashboardScreen(
                 .ifBlank { r.branch.ifBlank { if (isEnglish) "Register Order" else "رجسٹر آرڈر" } }
             val aedVal = UrduUtils.parseAmount(r.aed)
             val pkrVal = UrduUtils.parseAmount(r.pkr)
+            val partyCurCode = (partyCurrencyMap[r.branch] ?: "pkr").uppercase(java.util.Locale.ENGLISH)
             val amtDisplay = when {
                 aedVal > 0.005 -> "${UrduUtils.formatAmount(aedVal)} AED"
-                pkrVal > 0.005 -> "${UrduUtils.formatAmount(pkrVal)} PKR"
+                pkrVal > 0.005 -> "${UrduUtils.formatAmount(pkrVal)} $partyCurCode"
                 else -> "0"
             }
             items += DashActivityItem(
@@ -751,7 +754,12 @@ fun DashboardScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     viewModel.openKhata(null)
-                                    viewModel.setKhataFilterTab(KhataFilterTab.RECEIVABLES)
+                                    val targetTab = if (khataSummaries.any { it.netBalance > 0.005 }) {
+                                        KhataFilterTab.RECEIVABLES
+                                    } else {
+                                        KhataFilterTab.ALL
+                                    }
+                                    viewModel.setKhataFilterTab(targetTab)
                                     viewModel.selectTab(MainTab.KHATA)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)

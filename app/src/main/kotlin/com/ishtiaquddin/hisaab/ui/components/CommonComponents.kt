@@ -641,5 +641,18 @@ fun sharePlainText(context: Context, subject: String, text: String) {
         putExtra(Intent.EXTRA_SUBJECT, subject)
         putExtra(Intent.EXTRA_TEXT, text)
     }
-    context.startActivity(Intent.createChooser(intent, subject))
+    val chooser = Intent.createChooser(intent, subject).apply {
+        if (context !is android.app.Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    try {
+        context.startActivity(chooser)
+    } catch (_: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(
+            context,
+            "شیئر کرنے کے لیے کوئی ایپ دستیاب نہیں",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
 }

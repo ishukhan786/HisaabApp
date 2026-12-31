@@ -1,6 +1,7 @@
 package com.ishtiaquddin.hisaab.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -211,7 +212,7 @@ private fun KhataDirectoryView(
     viewModel: HisaabViewModel
 ) {
     val context = LocalContext.current
-    val today = remember { UrduUtils.todayIso() }
+    val today by viewModel.todayIso.collectAsStateWithLifecycle()
     var showAllTrashSheet by remember { mutableStateOf(false) }
     var showAllKhataReport by remember { mutableStateOf(false) }
     val summaries = remember(state.khataAccounts, state.khataEntries, today) {
@@ -415,9 +416,17 @@ private fun KhataDirectoryView(
 
             // 3. Modern Customer Filter Chips with Category Counts
             item {
-                val recCount = summaries.count { it.netBalance > 0.005 }
-                val payCount = summaries.count { it.netBalance < -0.005 }
-                val overCount = summaries.count { it.isOverdue30Days }
+                val (recCount, payCount, overCount) = remember(summaries) {
+                    var r = 0
+                    var p = 0
+                    var o = 0
+                    for (s in summaries) {
+                        if (s.netBalance > 0.005) r++
+                        else if (s.netBalance < -0.005) p++
+                        if (s.isOverdue30Days) o++
+                    }
+                    Triple(r, p, o)
+                }
                 val filterSpecs = listOf(
                     Triple(KhataFilterTab.ALL, tr("تمام کسٹمرز", "All Customers"), summaries.size),
                     Triple(KhataFilterTab.RECEIVABLES, tr("قابلِ وصول", "Receivable"), recCount),
@@ -932,19 +941,19 @@ private fun KhataDetailView(
     val currLabel = UrduUtils.currencyLabel(account.currency)
     val ledgerMetrics = remember(entries) {
         val balances = DoubleArray(entries.size)
-        var dSum = 0.0
-        var cSum = 0.0
-        var bal = 0.0
+        var dSum = BigDecimal.ZERO
+        var cSum = BigDecimal.ZERO
+        var bal = BigDecimal.ZERO
         for (i in entries.indices) {
             val e = entries[i]
-            val d = UrduUtils.parseAmount(e.debit)
-            val c = UrduUtils.parseAmount(e.credit)
-            dSum += d
-            cSum += c
-            bal += d - c
-            balances[i] = bal
+            val d = UrduUtils.parseAmountBigDecimal(e.debit)
+            val c = UrduUtils.parseAmountBigDecimal(e.credit)
+            dSum = dSum.add(d)
+            cSum = cSum.add(c)
+            bal = bal.add(d).subtract(c)
+            balances[i] = bal.toDouble()
         }
-        Triple(dSum, cSum, balances)
+        Triple(dSum.toDouble(), cSum.toDouble(), balances)
     }
     val totalDebit = ledgerMetrics.first
     val totalCredit = ledgerMetrics.second
@@ -1903,7 +1912,7 @@ private fun KhataReportPreviewDialog(
     onPrint: (List<KhataEntry>, Double, Boolean, Int) -> Unit
 ) {
     val context = LocalContext.current
-    val today = remember { UrduUtils.todayIso() }
+    val today = remember(account.id, entries.size) { UrduUtils.todayIso() }
     var fontPx by remember { mutableIntStateOf(HisaabPrintManager.getSavedKhataFontSize(context)) }
     var mode by remember { mutableStateOf(KhataPrintMode.ALL) }
     var singleDate by remember { mutableStateOf(entries.lastOrNull()?.date ?: today) }
@@ -3165,8 +3174,8 @@ private fun KhataEntryDialog(
                 }
 
                 // Urdu words pill (when amount entered)
-                val resolvedForWords = evaluateAmountExpression(amount) ?: amount
-                val words = UrduUtils.amountToUrduShort(resolvedForWords)
+                val resolvedForWords = remember(amount) { evaluateAmountExpression(amount) ?: amount }
+                val words = remember(resolvedForWords) { UrduUtils.amountToUrduShort(resolvedForWords) }
                 if (words.isNotBlank()) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -4314,14 +4323,7 @@ private fun KhataEntryDetailSheet(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
-                                    val dateTimeLabel = buildString {
-                                        append(UrduUtils.formatDisplayDate(entry.date))
-                                        val t = entry.time.trim()
-                                        if (t.isNotEmpty()) {
-                                            append(" · ")
-                                            append(t)
-                                        }
-                                    }
+                                    val dateTimeLabel = UrduUtils.formatDisplayDateTime(entry.date, entry.time)
                                     LtrText(
                                         text = dateTimeLabel,
                                         style = MaterialTheme.typography.labelSmall,
