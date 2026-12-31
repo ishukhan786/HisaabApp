@@ -899,6 +899,7 @@ object HisaabPrintManager {
         val headerFont = bodyFont + 0.5
         val totalFont = bodyFont + 1.0
         val wordsFont = (bodyFont - 0.5).coerceAtLeast(7.5)
+        val baqayaRefFont = (bodyFont - 3.2).coerceIn(5.8, 10.5)
         val currLabel = UrduUtils.currencyLabel(currencyCode)
         var totalBal = BigDecimal.ZERO
         var totalAed = BigDecimal.ZERO
@@ -910,13 +911,24 @@ object HisaabPrintManager {
                 totalAed = totalAed.add(UrduUtils.parseAmountBigDecimal(r.aed))
                 totalPkr = totalPkr.add(UrduUtils.parseAmountBigDecimal(r.pkr))
                 val words = UrduUtils.amountToUrduShort(r.pkr)
+                val balFormatted = UrduUtils.formatAmountString(r.balance)
+                val balRef = r.balanceType.trim()
                 append("<tr>")
                 append("<td class='num'>${idx + 1}</td>")
                 append("<td>${esc(r.sender)}</td>")
                 append("<td class='num'>${esc(r.mobile)}</td>")
                 append("<td>${esc(r.receiver)}</td>")
                 append("<td>${esc(r.place)}</td>")
-                append("<td class='num'>${esc(UrduUtils.formatAmountString(r.balance))}</td>")
+                if (balRef.isNotEmpty()) {
+                    append("<td class='baqaya-cell'>")
+                    append("<div class='baqaya-ref' dir='auto'>${esc(balRef)}</div>")
+                    if (balFormatted.isNotEmpty()) {
+                        append("<div class='num'>${esc(balFormatted)}</div>")
+                    }
+                    append("</td>")
+                } else {
+                    append("<td class='num'>${esc(balFormatted)}</td>")
+                }
                 append("<td class='num'>${esc(UrduUtils.formatAmountString(r.aed))}</td>")
                 append("<td class='num bold'>${esc(UrduUtils.formatAmountString(r.pkr))}</td>")
                 append("<td class='col-words'>${esc(words)}</td>")
@@ -957,10 +969,12 @@ $CALIBRI_FONT_CSS
               table { width: 100%; border-collapse: collapse; margin-top: 6px; table-layout: fixed; }
               th, td { border: 1px solid #8fa495; padding: 3px 4px; text-align: center; vertical-align: middle; overflow-wrap: break-word; font-weight: bold; box-sizing: border-box; font-size: ${bodyFont}px; }
               thead th { background: #e6f0ea; color: #174c3b; font-weight: 900; font-size: ${headerFont}px; height: 1.20cm; -webkit-text-stroke: 0.4px currentColor; }
-              tbody td { height: 1.00cm; }
+              tbody td { height: 1.10cm; }
               tbody tr:nth-child(even) { background: #f8fbf9; }
               tfoot th, tfoot td { background: #dcebe1; font-weight: bold; font-size: ${totalFont}px; border-top: 2px solid #17634C; height: 1.20cm; }
               .col-words { font-size: ${wordsFont}px; padding: 5px 3px; }
+              .baqaya-cell { line-height: 1.08; padding: 2px 2px; }
+              .baqaya-ref { font-size: ${baqayaRefFont}px; line-height: 1.08; font-weight: 600; color: #174c3b; margin-bottom: 1px; overflow-wrap: anywhere; word-break: break-word; }
               .foot { margin-top: 8px; display: flex; justify-content: space-between; font-size: 11px; color: #555; }
             </style>
             </head>
@@ -1269,6 +1283,18 @@ $CALIBRI_FONT_CSS
         val now = LocalDateTime.now()
         val printDate = now.format(DateTimeFormatter.ofPattern("dd-MM-yyyy"))
         val printTime = now.format(DateTimeFormatter.ofPattern("hh:mm a"))
+        val openedIso = account.openedDate.ifBlank { sortedDates.firstOrNull().orEmpty() }
+        val openedDetailHtml = if (openedIso.isNotBlank()) {
+            val t = UrduUtils.formatDisplayTime(account.openedTime)
+            val openDisp = if (account.openedDate.isNotBlank() && t.isNotBlank()) {
+                "${formatDashDate(openedIso)} · $t"
+            } else {
+                formatDashDate(openedIso)
+            }
+            """<div class="detail-item"><span class="detail-label">تاریخِ آغاز:</span><span class="detail-val num">${esc(openDisp)}</span></div>"""
+        } else {
+            ""
+        }
 
         return """
             <!doctype html>
@@ -1307,9 +1333,9 @@ $CALIBRI_FONT_CSS
               .detail-label { color: #466156; min-width: 94px; font-weight: bold; white-space: nowrap; }
               .detail-val { color: #000000; font-weight: bold; }
               .summary-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
-              .sum-box { border: 1.5px solid #c9dcd1; border-radius: 7px; padding: 4px 5px; text-align: center; background: #fff; line-height: 1.25; }
-              .sum-box .lbl { font-size: 10px; color: #5c7267; margin-bottom: 1px; white-space: nowrap; }
-              .sum-box .val { font-size: 12px; font-weight: bold; white-space: nowrap; }
+              .sum-box { border: 1.5px solid #c9dcd1; border-radius: 7px; padding: 6px 5px; text-align: center; background: #fff; line-height: 1.3; }
+              .sum-box .lbl { font-size: 16px; color: #5c7267; margin-bottom: 2px; white-space: nowrap; }
+              .sum-box .val { font-size: 16px; font-weight: bold; white-space: nowrap; }
               .sum-debit { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
               .sum-credit { background: #ecfdf5; border-color: #bbf7d0; color: #15803d; }
               .sum-net { background: $statusBg; border-color: ${statusColor}55; color: $statusColor; }
@@ -1368,6 +1394,7 @@ $CALIBRI_FONT_CSS
                   <div class="detail-item"><span class="detail-label">موبائیل نمبر:</span><span class="detail-val num">${esc(account.mobile.ifBlank { "—" })}</span></div>
                   <div class="detail-item"><span class="detail-label">پتہ / مقام:</span><span class="detail-val">${esc(account.address.ifBlank { "—" })}</span></div>
                   <div class="detail-item"><span class="detail-label">دورانیہ:</span><span class="detail-val num">$periodText</span></div>
+                  $openedDetailHtml
                 </div>
               </div>
 

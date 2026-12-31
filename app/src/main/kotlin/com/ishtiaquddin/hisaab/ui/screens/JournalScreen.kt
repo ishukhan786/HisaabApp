@@ -257,7 +257,7 @@ fun JournalScreen(
             // 3. Entries Section Header
             item {
                 SectionHeader(
-                    title = tr("روزنامچہ اندراجات", "Journal Entries"),
+                    title = tr("روزنامچہ اندراجات", "Roznamcha Entries"),
                     count = dayEntries.size
                 )
             }
@@ -267,7 +267,7 @@ fun JournalScreen(
                 item {
                     EmptyStateCard(
                         icon = Icons.Default.AccountBalanceWallet,
-                        title = tr("اس تاریخ کا کوئی روزنامچہ اندراج نہیں", "No Journal Entries for This Date"),
+                        title = tr("اس تاریخ کا کوئی روزنامچہ اندراج نہیں", "No Roznamcha Entries for This Date"),
                         subtitle = tr("بنام میں ادائیگی اور جمع میں وصولی درج کرنے کے لیے + دبائیں", "Tap + to record a debit or credit entry")
                     )
                 }
@@ -366,7 +366,7 @@ fun JournalScreen(
                 Text(
                     tr(
                         "کیا آپ واقعی روزنامچہ کا یہ اندراج (${target.detail.ifBlank { tr("اندراج", "Entry") }}) حذف کرنا چاہتے ہیں؟",
-                        "Are you sure you want to delete this journal entry (${target.detail.ifBlank { "Entry" }})?"
+                        "Are you sure you want to delete this roznamcha entry (${target.detail.ifBlank { "Entry" }})?"
                     ),
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -420,7 +420,7 @@ fun JournalScreen(
             )
         }
         PrintPreviewDialog(
-            title = "${tr("روزنامچہ رپورٹ", "Journal Report")} — ${UrduUtils.formatDisplayDate(filters.journalDate)}",
+            title = "${tr("روزنامچہ رپورٹ", "Roznamcha Report")} — ${UrduUtils.formatDisplayDate(filters.journalDate)}",
             html = journalHtml,
             onDismiss = { showReportPreview = false },
             onShareJpg = {
@@ -681,7 +681,7 @@ private fun JournalEntryDialog(
             ) {
                 Column {
                     Text(
-                        text = if (initial == null) tr("نیا روزنامچہ اندراج", "New Journal Entry") else tr("روزنامچہ ترمیم", "Edit Journal Entry"),
+                        text = if (initial == null) tr("نیا روزنامچہ اندراج", "New Roznamcha Entry") else tr("روزنامچہ ترمیم", "Edit Roznamcha Entry"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary

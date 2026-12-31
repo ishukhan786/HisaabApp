@@ -91,6 +91,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
@@ -232,16 +234,22 @@ fun RegisterScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             if (!isDayLocked && !isReadOnly) {
+                val noPartyMsg = tr("پہلے پارٹی بنائیں، پھر اندراج شامل کریں", "Create a party first before adding an entry")
+                val pickPartyMsg = tr("نیا اندراج شامل کرنے کے لیے اوپر سے پارٹی منتخب کریں", "Select a party from the top bar first")
                 FloatingActionButton(
                     onClick = {
-                        if (state.parties.isEmpty()) {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("پہلے پارٹی بنائیں، پھر اندراج شامل کریں")
+                        when {
+                            state.parties.isEmpty() -> {
+                                scope.launch { snackbarHostState.showSnackbar(noPartyMsg) }
+                                showPartyManager = true
                             }
-                            showPartyManager = true
-                        } else {
-                            editingEntry = null
-                            showAddDialog = true
+                            activeParty == null || activeParty == UNASSIGNED_PARTY_KEY -> {
+                                scope.launch { snackbarHostState.showSnackbar(pickPartyMsg) }
+                            }
+                            else -> {
+                                editingEntry = null
+                                showAddDialog = true
+                            }
                         }
                     },
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -365,7 +373,7 @@ fun RegisterScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         HeroMetricTile(
-                            label = tr("بقایا", "Balance"),
+                            label = tr("بقایا", "Baqaya"),
                             value = UrduUtils.formatAmount(totalBalance),
                             modifier = Modifier.weight(1f)
                         )
@@ -827,9 +835,14 @@ fun RegisterScreen(
             defaultBranch = activeParty.orEmpty(),
             parties = state.parties,
             onDismiss = { showAddDialog = false },
-            onSave = { entry, onError ->
-                // The sheet stays open on a rejected save (e.g. a locked day) so the reason can be shown in it
-                viewModel.saveRegisterEntry(entry, onSuccess = { showAddDialog = false }, onError = onError)
+            onSave = { entry, onError, onDuplicate ->
+                // The sheet stays open on a rejected save (locked day or duplicate order) so the alert/reason is shown
+                viewModel.saveRegisterEntry(
+                    entry = entry,
+                    onSuccess = { showAddDialog = false },
+                    onError = onError,
+                    onDuplicate = onDuplicate
+                )
             }
         )
     }
@@ -1293,12 +1306,54 @@ private fun RegisterEntryCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (entry.balance.isNotBlank()) {
-                    MetricChip(
-                        label = tr("بقایا", "Balance"),
-                        value = UrduUtils.formatAmountString(entry.balance),
-                        modifier = Modifier.weight(1f)
-                    )
+                if (entry.balance.isNotBlank() || entry.balanceType.isNotBlank()) {
+                    if (entry.balanceType.isBlank()) {
+                        MetricChip(
+                            label = tr("بقایا", "Baqaya"),
+                            value = UrduUtils.formatAmountString(entry.balance),
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = tr("بقایا", "Baqaya"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = entry.balanceType,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        lineHeight = 11.sp
+                                    ),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (entry.balance.isNotBlank()) {
+                                    LtrText(
+                                        text = UrduUtils.formatAmountString(entry.balance),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 MetricChip(
                     label = tr("درہم", "AED"),
@@ -1332,29 +1387,33 @@ private fun RegisterEntryDialog(
     defaultBranch: String,
     parties: List<Party>,
     onDismiss: () -> Unit,
-    onSave: (RegisterEntry, onError: (String) -> Unit) -> Unit
+    onSave: (RegisterEntry, onError: (String) -> Unit, onDuplicate: (RegisterEntry) -> Unit) -> Unit
 ) {
     var sender by remember { mutableStateOf(initial?.sender.orEmpty()) }
     var mobile by remember { mutableStateOf(initial?.mobile.orEmpty()) }
     var receiver by remember { mutableStateOf(initial?.receiver.orEmpty()) }
     var place by remember { mutableStateOf(initial?.place.orEmpty()) }
-    var branch by remember {
-        mutableStateOf(
-            initial?.branch?.takeIf { b -> parties.any { it.name == b } }
-                ?: defaultBranch.takeIf { it.isNotBlank() }
-                ?: parties.firstOrNull()?.name.orEmpty()
-        )
+    val branch = remember(initial, defaultBranch, parties) {
+        when {
+            initial != null && initial.branch.isNotBlank() && parties.any { it.name == initial.branch } -> initial.branch
+            defaultBranch.isNotBlank() && defaultBranch != UNASSIGNED_PARTY_KEY -> defaultBranch
+            initial != null && initial.branch.isNotBlank() -> initial.branch
+            else -> parties.firstOrNull()?.name.orEmpty()
+        }
     }
     var balance by remember { mutableStateOf(initial?.balance.orEmpty()) }
+    var balanceType by remember { mutableStateOf(initial?.balanceType.orEmpty()) }
     var aed by remember { mutableStateOf(initial?.aed.orEmpty()) }
     var pkr by remember { mutableStateOf(initial?.pkr.orEmpty()) }
     var entryDate by remember { mutableStateOf(initial?.entryDate ?: defaultDate) }
     var showDatePicker by remember { mutableStateOf(false) }
-    var showPartyMenu by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+    var duplicateAlertEntry by remember { mutableStateOf<RegisterEntry?>(null) }
 
     val activeCurr = parties.find { it.name == branch }?.currency ?: "pkr"
-    val currLabel = UrduUtils.currencyLabel(activeCurr)
+    val currLabelUr = UrduUtils.currencyLabel(activeCurr)
+    val currLabel = if (LocalIsEnglish.current) activeCurr.uppercase() else currLabelUr
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     if (showDatePicker) {
@@ -1362,6 +1421,73 @@ private fun RegisterEntryDialog(
             initialIsoDate = entryDate,
             onDismiss = { showDatePicker = false },
             onDateSelected = { entryDate = it }
+        )
+    }
+
+    if (duplicateAlertEntry != null) {
+        val dup = duplicateAlertEntry!!
+        val dispDate = UrduUtils.formatDisplayDate(dup.entryDate)
+        val partyText = dup.branch.ifBlank { "—" }
+        val namesText = listOf(dup.sender, dup.receiver).filter { it.isNotBlank() }.joinToString(" → ")
+        val amtParts = buildList {
+            if (dup.aed.isNotBlank()) add("AED ${UrduUtils.formatAmountString(dup.aed)}")
+            if (dup.pkr.isNotBlank()) add("$currLabel ${UrduUtils.formatAmountString(dup.pkr)}")
+            if (dup.balance.isNotBlank() || dup.balanceType.isNotBlank()) {
+                val refTag = if (dup.balanceType.isNotBlank()) " (${dup.balanceType})" else ""
+                val balVal = if (dup.balance.isNotBlank()) " ${UrduUtils.formatAmountString(dup.balance)}" else ""
+                add("${tr("بقایا", "Baqaya")}$refTag$balVal")
+            }
+        }.joinToString(" · ")
+
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { duplicateAlertEntry = null },
+            title = {
+                Text(
+                    text = tr("⚠️ ڈپلیکیٹ آرڈر موجود ہے", "⚠️ Duplicate Order Detected"),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = HisaabDebitRed
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = tr(
+                            "اس تاریخ ($dispDate) اور پارٹی ($partyText) میں بالکل یہی آرڈر پہلے سے محفوظ ہے:",
+                            "An identical order already exists on $dispDate for party \"$partyText\":"
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (namesText.isNotBlank()) {
+                        Text(
+                            text = "• $namesText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (amtParts.isNotBlank()) {
+                        LtrText(
+                            text = "• $amtParts",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Text(
+                        text = tr(
+                            "ڈبل اندراج سے بچنے کے لیے یہ آرڈر دوبارہ محفوظ نہیں کیا گیا۔",
+                            "To prevent duplicate records, this order was not saved again."
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = HisaabDebitRed
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { duplicateAlertEntry = null }) {
+                    Text(tr("ٹھیک ہے", "OK"), fontWeight = FontWeight.Bold)
+                }
+            }
         )
     }
 
@@ -1393,8 +1519,13 @@ private fun RegisterEntryDialog(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = tr("تفصیلات درج کر کے محفوظ کریں", "Enter details and save"),
+                        text = if (branch.isNotBlank()) {
+                            tr("پارٹی: $branch · تفصیلات درج کریں", "Party: $branch · Enter details & save")
+                        } else {
+                            tr("تفصیلات درج کر کے محفوظ کریں", "Enter details and save")
+                        },
                         style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -1481,40 +1612,6 @@ private fun RegisterEntryDialog(
                             modifier = Modifier.weight(0.9f)
                         )
                     }
-                    if (parties.isNotEmpty()) {
-                        ExposedDropdownMenuBox(
-                            expanded = showPartyMenu,
-                            onExpandedChange = { showPartyMenu = it }
-                        ) {
-                            OutlinedTextField(
-                                value = branch.ifBlank { tr("پارٹی منتخب کریں *", "Select Party *") },
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text(tr("پارٹی *", "Party *")) },
-                                leadingIcon = { Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = showPartyMenu) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                            )
-                            ExposedDropdownMenu(
-                                expanded = showPartyMenu,
-                                onDismissRequest = { showPartyMenu = false }
-                            ) {
-                                parties.forEach { p ->
-                                    DropdownMenuItem(
-                                        text = { Text("${p.name} (${UrduUtils.currencyLabel(p.currency)})") },
-                                        onClick = {
-                                            branch = p.name
-                                            errorMsg = null
-                                            showPartyMenu = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -1535,20 +1632,31 @@ private fun RegisterEntryDialog(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    OutlinedTextField(
+                        value = balanceType,
+                        onValueChange = { balanceType = it; errorMsg = null },
+                        label = { Text(tr("بقایا حوالہ (بقایا کے اوپر ٹیکسٹ)", "Baqaya Reference (above amount)")) },
+                        placeholder = { Text(tr("مثلاً: سابقہ / حوالہ نوٹ...", "e.g. Previous / reference note...")) },
+                        leadingIcon = { Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = balance,
-                            onValueChange = { balance = it; errorMsg = null },
-                            label = { Text(tr("بقایا", "Balance")) },
+                            value = aed,
+                            onValueChange = { aed = it; errorMsg = null },
+                            label = { Text(tr("درہم", "AED")) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
-                            value = aed,
-                            onValueChange = { aed = it; errorMsg = null },
-                            label = { Text(tr("درہم", "AED")) },
+                            value = balance,
+                            onValueChange = { balance = it; errorMsg = null },
+                            label = { Text(tr("بقایا", "Baqaya")) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             shape = RoundedCornerShape(12.dp),
@@ -1572,7 +1680,7 @@ private fun RegisterEntryDialog(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
                         ) {
                             Text(
-                                text = "لفظوں میں: $words $currLabel",
+                                text = "لفظوں میں: $words $currLabelUr",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1612,13 +1720,17 @@ private fun RegisterEntryDialog(
                     Text(tr("منسوخ", "Cancel"))
                 }
                 Button(
+                    enabled = !isSaving,
                     onClick = {
-                        val hasContent = listOf(sender, mobile, receiver, place, balance, aed, pkr).any { it.isNotBlank() }
+                        if (isSaving) return@Button
+                        val hasContent = listOf(sender, mobile, receiver, place, balance, balanceType, aed, pkr).any { it.isNotBlank() }
                         if (branch.isBlank()) {
                             errorMsg = "اندراج کے لیے پارٹی منتخب کرنا لازمی ہے"
                         } else if (!hasContent) {
                             errorMsg = "کم از کم ایک خانہ (نام یا رقم) درج کریں"
                         } else {
+                            isSaving = true
+                            errorMsg = null
                             onSave(
                                 RegisterEntry(
                                     id = initial?.id.orEmpty(),
@@ -1633,9 +1745,17 @@ private fun RegisterEntryDialog(
                                     aed = aed.trim(),
                                     pkr = pkr.trim(),
                                     orderType = initial?.orderType.orEmpty(),
-                                    balanceType = initial?.balanceType.orEmpty()
-                                )
-                            ) { errorMsg = it }
+                                    balanceType = balanceType.trim().replace(Regex("\\s+"), " ")
+                                ),
+                                { err ->
+                                    isSaving = false
+                                    errorMsg = err
+                                },
+                                { dup ->
+                                    isSaving = false
+                                    duplicateAlertEntry = dup
+                                }
+                            )
                         }
                     },
                     modifier = Modifier
@@ -2102,7 +2222,7 @@ private fun RegisterSummarySheet(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HeroMetricTile(tr("بقایا", "Balance"), UrduUtils.formatAmount(grandBal), Modifier.weight(1f))
+                    HeroMetricTile(tr("بقایا", "Baqaya"), UrduUtils.formatAmount(grandBal), Modifier.weight(1f))
                     HeroMetricTile(tr("موجودہ درہم", "Net AED"), UrduUtils.formatAmount(grandNetAed), Modifier.weight(1f))
                     HeroMetricTile(currLabel, UrduUtils.formatAmount(grandPkr), Modifier.weight(1f), HisaabGold)
                 }
@@ -2116,7 +2236,7 @@ private fun RegisterSummarySheet(
                     subtitle = tr("منتخب مدت کے لیے کوئی اندراج نہیں ملا", "No entries found for the selected period")
                 )
             } else {
-                val balLbl = tr("بقایا", "Balance")
+                val balLbl = tr("بقایا", "Baqaya")
                 val netAedLbl = tr("موجودہ درہم", "Net AED")
                 val daysLbl = tr("دن", "days")
                 val ordersLbl = tr("آرڈرز", "orders")

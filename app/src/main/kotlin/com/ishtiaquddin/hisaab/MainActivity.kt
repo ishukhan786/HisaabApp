@@ -318,7 +318,7 @@ fun HisaabAppRoot(viewModel: HisaabViewModel) {
                                         text = when (filters.activeTab) {
                                             MainTab.DASHBOARD -> state.settings.title.ifBlank { tr("ڈیش بورڈ", "Dashboard") }
                                             MainTab.REGISTER -> state.settings.title
-                                            MainTab.JOURNAL -> tr("روزنامچہ", "Journal")
+                                            MainTab.JOURNAL -> tr("روزنامچہ", "Roznamcha")
                                             MainTab.KHATA -> tr("کسٹمرز کھاتے", "Customer Khata")
                                             MainTab.ADMIN -> tr("ایڈمن پینل", "Admin Panel")
                                             MainTab.CHAT -> tr("یوزر چیٹ", "Team Chat")
@@ -551,7 +551,7 @@ private fun Hisaab3DBottomBar(
         listOf(
             NavTabSpec(MainTab.DASHBOARD, "ڈیش بورڈ", "Home", Icons.Default.Dashboard, Color(0xFF0A876D), Color(0xFF065F46)),
             NavTabSpec(MainTab.REGISTER, "رجسٹر", "Register", Icons.Default.Book, Color(0xFF0A876D), Color(0xFF065F46)),
-            NavTabSpec(MainTab.JOURNAL, "روزنامچہ", "Journal", Icons.Default.AccountBalanceWallet, Color(0xFF0A876D), Color(0xFF065F46)),
+            NavTabSpec(MainTab.JOURNAL, "روزنامچہ", "Roznamcha", Icons.Default.AccountBalanceWallet, Color(0xFF0A876D), Color(0xFF065F46)),
             NavTabSpec(MainTab.KHATA, "کھاتے", "Khata", Icons.Default.People, Color(0xFF0A876D), Color(0xFF065F46)),
             NavTabSpec(MainTab.SETTINGS, "مزید", "Settings", Icons.Default.Settings, Color(0xFF0A876D), Color(0xFF065F46))
         )

@@ -317,6 +317,7 @@ internal object OfflineAccessPolicy {
 
 internal object AppLockPolicy {
     const val EXTERNAL_FLOW_GRACE_MS = 5 * 60 * 1000L
+    const val DEFAULT_AUTO_LOCK_TIMEOUT_MS = 5 * 60 * 1000L // 5 minutes default
 
     fun shouldLockOnForegroundReturn(
         isLoggedIn: Boolean,
@@ -324,11 +325,26 @@ internal object AppLockPolicy {
         hasPin: Boolean,
         wasBackgrounded: Boolean,
         externalFlowSuppressed: Boolean,
-        elapsedBackgroundMs: Long
+        elapsedBackgroundMs: Long,
+        autoLockTimeoutMs: Long = 0L
     ): Boolean {
         if (!isLoggedIn || !appLockEnabled || !hasPin || !wasBackgrounded) return false
         if (externalFlowSuppressed && elapsedBackgroundMs in 0L..EXTERNAL_FLOW_GRACE_MS) return false
+        if (autoLockTimeoutMs > 0L && elapsedBackgroundMs in 0L until autoLockTimeoutMs) return false
         return true
+    }
+
+    fun shouldLockOnColdStart(
+        isLoggedIn: Boolean,
+        appLockEnabled: Boolean,
+        autoLockTimeoutMs: Long,
+        lastUnlockedActiveMs: Long,
+        nowMs: Long
+    ): Boolean {
+        if (!isLoggedIn || !appLockEnabled) return false
+        if (autoLockTimeoutMs <= 0L || lastUnlockedActiveMs <= 0L) return true
+        val elapsed = nowMs - lastUnlockedActiveMs
+        return elapsed < 0L || elapsed >= autoLockTimeoutMs
     }
 }
 
@@ -574,9 +590,36 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     private val _appLockEnabled = MutableStateFlow(appLockPrefs.getBoolean("enabled", false))
     val appLockEnabled: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
 
-    // Fail-closed without blocking cold startup on Android Keystore IPC; verified asynchronously in init {}
+    private val _appLockTimeoutMs = MutableStateFlow(
+        appLockPrefs.getLong("auto_lock_timeout_ms", AppLockPolicy.DEFAULT_AUTO_LOCK_TIMEOUT_MS)
+    )
+    val appLockTimeoutMs: StateFlow<Long> = _appLockTimeoutMs.asStateFlow()
+
+    fun setAppLockTimeoutMs(timeoutMs: Long) {
+        val safe = timeoutMs.coerceIn(0L, 30 * 60 * 1000L)
+        _appLockTimeoutMs.value = safe
+        val editor = appLockPrefs.edit().putLong("auto_lock_timeout_ms", safe)
+        if (safe == 0L) editor.putLong("last_unlocked_active_ms", 0L)
+        editor.apply()
+    }
+
+    private fun recordUnlockedActivityTimestamp(nowMs: Long = System.currentTimeMillis()) {
+        appLockPrefs.edit().putLong("last_unlocked_active_ms", nowMs).apply()
+    }
+
+    private fun clearUnlockedActivityTimestamp() {
+        appLockPrefs.edit().putLong("last_unlocked_active_ms", 0L).apply()
+    }
+
+    // Fail-closed without blocking cold startup on Android Keystore IPC; honors auto-lock grace window
     private val _isAppLocked = MutableStateFlow(
-        (cloudSync.isLoggedIn || _isLocalOfflineMode.value) && appLockPrefs.getBoolean("enabled", false)
+        AppLockPolicy.shouldLockOnColdStart(
+            isLoggedIn = cloudSync.isLoggedIn || _isLocalOfflineMode.value,
+            appLockEnabled = appLockPrefs.getBoolean("enabled", false),
+            autoLockTimeoutMs = _appLockTimeoutMs.value,
+            lastUnlockedActiveMs = appLockPrefs.getLong("last_unlocked_active_ms", 0L),
+            nowMs = System.currentTimeMillis()
+        )
     )
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
 
@@ -616,6 +659,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         return SecureCredentialStore.putSecret(appLockPrefs, "pin_sec", clean).map {
             appLockPrefs.edit().putBoolean("enabled", true).apply()
             resetPinAttempts()
+            recordUnlockedActivityTimestamp()
             _appLockEnabled.value = true
             _isAppLocked.value = false
             showMessage(msg("✓ ایپ لاک پن فعال ہو گیا", "✓ App Lock PIN enabled"))
@@ -625,6 +669,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun disableAppLock() {
         SecureCredentialStore.removeSecret(appLockPrefs, "pin_sec")
         appLockPrefs.edit().putBoolean("enabled", false).apply()
+        clearUnlockedActivityTimestamp()
         resetPinAttempts()
         _appLockEnabled.value = false
         _isAppLocked.value = false
@@ -761,6 +806,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         )
         if (!matched) return false
         resetPinAttempts()
+        recordUnlockedActivityTimestamp(nowMs)
         chatSounds.playPinUnlock()
         _isAppLocked.value = false
         return true
@@ -774,6 +820,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val clean = UrduUtils.normalizeDigits(input).trim()
         if (saved.isNotBlank() && clean == saved) {
             resetPinAttempts()
+            recordUnlockedActivityTimestamp(nowMs)
             chatSounds.playPinUnlock()
             _isAppLocked.value = false
             return true
@@ -1989,14 +2036,31 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     } ?: error("Could not read photo")
                     val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                    val targetMaxDim = 2048
                     val maxDim = maxOf(opts.outWidth, opts.outHeight).coerceAtLeast(1)
                     var sample = 1
-                    while (maxDim / sample > 1280) sample *= 2
+                    while (maxDim / (sample * 2) >= targetMaxDim) sample *= 2
                     val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-                    val bmp = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                    val rawBmp = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
                         ?: error("Invalid image")
-                    val scale = if (maxOf(bmp.width, bmp.height) > 1280) {
-                        1280f / maxOf(bmp.width, bmp.height).toFloat()
+                    // Fix camera EXIF rotation so portrait photos never arrive sideways
+                    val rotationDeg = runCatching {
+                        val exif = android.media.ExifInterface(java.io.ByteArrayInputStream(rawBytes))
+                        when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                            else -> 0f
+                        }
+                    }.getOrDefault(0f)
+                    val bmp = if (rotationDeg != 0f) {
+                        val m = android.graphics.Matrix().apply { postRotate(rotationDeg) }
+                        val rotated = android.graphics.Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                        if (rotated !== rawBmp) rawBmp.recycle()
+                        rotated
+                    } else rawBmp
+                    val scale = if (maxOf(bmp.width, bmp.height) > targetMaxDim) {
+                        targetMaxDim.toFloat() / maxOf(bmp.width, bmp.height).toFloat()
                     } else 1f
                     val scaled = if (scale < 1f) {
                         android.graphics.Bitmap.createScaledBitmap(
@@ -2007,11 +2071,13 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     } else bmp
                     val out = java.io.ByteArrayOutputStream()
-                    var quality = 78
+                    // Full HD+ quality (90% JPEG) bounded safely below ChatE2EECrypto.MAX_MEDIA_BYTES (2 MiB)
+                    val maxCompressedBytes = 1_900_000
+                    var quality = 90
                     scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
-                    while (out.size() > 850_000 && quality > 40) {
+                    while (out.size() > maxCompressedBytes && quality > 70) {
                         out.reset()
-                        quality -= 12
+                        quality -= 6
                         scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
                     }
                     if (scaled !== bmp) scaled.recycle()
@@ -2299,12 +2365,16 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     hasPin = hasPin,
                     wasBackgrounded = wasBackgroundedForLock,
                     externalFlowSuppressed = suppressNextBackgroundLock,
-                    elapsedBackgroundMs = elapsed
+                    elapsedBackgroundMs = elapsed,
+                    autoLockTimeoutMs = _appLockTimeoutMs.value
                 )
                 wasBackgroundedForLock = false
                 suppressNextBackgroundLock = false
                 if (shouldLock) {
+                    clearUnlockedActivityTimestamp()
                     _isAppLocked.value = true
+                } else if (!_isAppLocked.value && _appLockEnabled.value) {
+                    recordUnlockedActivityTimestamp(nowMs)
                 }
             }
             if (_isLoggedIn.value && cloudSync.needsReLogin) {
@@ -2319,6 +2389,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             wasBackgroundedForLock = true
             backgroundedAtMs = nowMs
+            if (!_isAppLocked.value && _appLockEnabled.value) {
+                recordUnlockedActivityTimestamp(nowMs)
+            } else if (_isAppLocked.value) {
+                clearUnlockedActivityTimestamp()
+            }
             pusherSocket.disconnect()
             flushPendingDriveBackupOnClose()
         }
@@ -2458,6 +2533,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _chatPeerTyping.value = false
                         chatMediaDb.clearAllChatMedia(getApplication<Application>().filesDir)
                         chatMediaDb.clearAllChatCache()
+                        clearUnlockedActivityTimestamp()
                         com.ishtiaquddin.hisaab.util.BitmapMemoryCache.evictAll()
                         autoPushJob?.cancel()
                         autoDriveBackupJob?.cancel()
@@ -2851,7 +2927,8 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 r.receiver.lowercase().contains(q) ||
                 r.mobile.lowercase().contains(q) ||
                 r.place.lowercase().contains(q) ||
-                r.branch.lowercase().contains(q)
+                r.branch.lowercase().contains(q) ||
+                r.balanceType.lowercase().contains(q)
             partyOk && dateOk && searchOk
         }
     }
@@ -2941,16 +3018,37 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun saveRegisterEntry(entry: RegisterEntry, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
+    private val registerSaveInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val journalSaveInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val khataAccountSaveInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val khataEntrySaveInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun saveRegisterEntry(
+        entry: RegisterEntry,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {},
+        onDuplicate: (RegisterEntry) -> Unit = {}
+    ) {
         if (!guardWritable(onError)) return
+        if (!registerSaveInFlight.compareAndSet(false, true)) return
         launchSafely {
-            repository.upsertRegisterEntry(entry).fold(
-                onSuccess = {
-                    onSuccess()
-                    scheduleAutoPush()
-                },
-                onFailure = { onError(it.message ?: "خرابی") }
-            )
+            try {
+                repository.upsertRegisterEntry(entry).fold(
+                    onSuccess = {
+                        onSuccess()
+                        scheduleAutoPush()
+                    },
+                    onFailure = { err ->
+                        if (err is com.ishtiaquddin.hisaab.data.DuplicateRegisterOrderException) {
+                            onDuplicate(err.existing)
+                        } else {
+                            onError(err.message ?: "خرابی")
+                        }
+                    }
+                )
+            } finally {
+                registerSaveInFlight.set(false)
+            }
         }
     }
 
@@ -2999,18 +3097,23 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveJournalEntry(entry: JournalEntry, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         if (!guardWritable(onError)) return
+        if (!journalSaveInFlight.compareAndSet(false, true)) return
         launchSafely {
-            repository.upsertJournalEntry(entry).fold(
-                onSuccess = {
-                    onSuccess()
-                    scheduleAutoPush()
-                },
-                onFailure = {
-                    val err = it.message ?: "غلط رقم"
-                    showMessage(err)
-                    onError(err)
-                }
-            )
+            try {
+                repository.upsertJournalEntry(entry).fold(
+                    onSuccess = {
+                        onSuccess()
+                        scheduleAutoPush()
+                    },
+                    onFailure = {
+                        val err = it.message ?: "غلط رقم"
+                        showMessage(err)
+                        onError(err)
+                    }
+                )
+            } finally {
+                journalSaveInFlight.set(false)
+            }
         }
     }
 
@@ -3066,14 +3169,19 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveKhataAccount(account: KhataAccount, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         if (!guardWritable(onError)) return
+        if (!khataAccountSaveInFlight.compareAndSet(false, true)) return
         launchSafely {
-            repository.upsertKhataAccount(account).fold(
-                onSuccess = {
-                    onSuccess()
-                    scheduleAutoPush()
-                },
-                onFailure = { onError(it.message ?: "خرابی") }
-            )
+            try {
+                repository.upsertKhataAccount(account).fold(
+                    onSuccess = {
+                        onSuccess()
+                        scheduleAutoPush()
+                    },
+                    onFailure = { onError(it.message ?: "خرابی") }
+                )
+            } finally {
+                khataAccountSaveInFlight.set(false)
+            }
         }
     }
 
@@ -3138,14 +3246,19 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveKhataEntry(entry: KhataEntry, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         if (!guardWritable(onError)) return
+        if (!khataEntrySaveInFlight.compareAndSet(false, true)) return
         launchSafely {
-            repository.upsertKhataEntry(entry).fold(
-                onSuccess = {
-                    onSuccess()
-                    scheduleAutoPush()
-                },
-                onFailure = { onError(it.message ?: "خرابی") }
-            )
+            try {
+                repository.upsertKhataEntry(entry).fold(
+                    onSuccess = {
+                        onSuccess()
+                        scheduleAutoPush()
+                    },
+                    onFailure = { onError(it.message ?: "خرابی") }
+                )
+            } finally {
+                khataEntrySaveInFlight.set(false)
+            }
         }
     }
 

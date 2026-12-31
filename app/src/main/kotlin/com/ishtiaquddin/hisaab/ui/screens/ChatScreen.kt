@@ -1457,12 +1457,12 @@ private fun ChatConversationView(
     val openPath = previewPhotoPath
     if (openPath != null) {
         val fullBmp by produceState(
-            initialValue = BitmapMemoryCache.getFileThumbnailCached(openPath, 1600),
+            initialValue = BitmapMemoryCache.getFileThumbnailCached(openPath, 2048),
             key1 = openPath
         ) {
             if (value == null) {
                 value = withContext(Dispatchers.IO) {
-                    BitmapMemoryCache.decodeFileThumbnail(openPath, 1600)
+                    BitmapMemoryCache.decodeFileThumbnail(openPath, 2048)
                 }
             }
         }
@@ -2132,13 +2132,13 @@ private fun ChatBubble(
                     val localPath = mediaPaths[mediaId]
                     if (mediaType == "image") {
                         val thumbBmp by produceState(
-                            initialValue = localPath?.let { BitmapMemoryCache.getFileThumbnailCached(it, 512) },
+                            initialValue = localPath?.let { BitmapMemoryCache.getFileThumbnailCached(it, 768) },
                             key1 = localPath
                         ) {
                             value = if (localPath.isNullOrBlank()) null
-                            else BitmapMemoryCache.getFileThumbnailCached(localPath, 512)
+                            else BitmapMemoryCache.getFileThumbnailCached(localPath, 768)
                                 ?: withContext(Dispatchers.IO) {
-                                    BitmapMemoryCache.decodeFileThumbnail(localPath, 512)
+                                    BitmapMemoryCache.decodeFileThumbnail(localPath, 768)
                                 }
                         }
                         if (thumbBmp != null && localPath != null) {

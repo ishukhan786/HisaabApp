@@ -896,7 +896,7 @@ private fun AdminInspectUserCard(
                         }
                     }
                     Text(
-                        text = tr("کھاتہ، روزنامچہ اور رجسٹر دیکھیں", "Khata, Journal & Register records"),
+                        text = tr("کھاتہ، روزنامچہ اور رجسٹر دیکھیں", "Khata, Roznamcha & Register records"),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -929,7 +929,7 @@ private fun AdminInspectUserCard(
                     }
                     Box(modifier = Modifier.width(1.dp).height(22.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)))
                     Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(tr("روزنامچہ", "Journal"), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("روزنامچہ", "Roznamcha"), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         LtrText(user.journalCount.toString(), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
@@ -1355,7 +1355,7 @@ private fun UserDataInspectorView(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         HeroMetricTile(tr("کھاتے", "Khatas"), userState.khataAccounts.size.toString(), Modifier.weight(1f), HisaabGold)
                         HeroMetricTile(tr("رجسٹر", "Register"), userState.registerEntries.size.toString(), Modifier.weight(1f))
-                        HeroMetricTile(tr("روزنامچہ", "Journal"), userState.journalEntries.size.toString(), Modifier.weight(1f))
+                        HeroMetricTile(tr("روزنامچہ", "Roznamcha"), userState.journalEntries.size.toString(), Modifier.weight(1f))
                     }
                 }
             }
@@ -1377,7 +1377,7 @@ private fun UserDataInspectorView(
                         val tabSpecs = listOf(
                             Triple(InspectorTab.KHATAS, tr("کھاتے", "Khatas"), userState.khataAccounts.size),
                             Triple(InspectorTab.REGISTER, tr("رجسٹر", "Register"), userState.registerEntries.size),
-                            Triple(InspectorTab.JOURNAL, tr("روزنامچہ", "Journal"), userState.journalEntries.size)
+                            Triple(InspectorTab.JOURNAL, tr("روزنامچہ", "Roznamcha"), userState.journalEntries.size)
                         )
                         tabSpecs.forEach { (tab, lbl, cnt) ->
                             val selected = activeTab == tab
@@ -1917,7 +1917,7 @@ private fun UserDataInspectorView(
                         item {
                             EmptyStateCard(
                                 icon = Icons.Default.AccountBalanceWallet,
-                                title = tr("اس تاریخ کا کوئی روزنامچہ نہیں", "No Journal Entries for This Date"),
+                                title = tr("اس تاریخ کا کوئی روزنامچہ نہیں", "No Roznamcha Entries for This Date"),
                                 subtitle = tr("اوپر تیر کے بٹن سے دوسری تاریخ منتخب کریں", "Use the date arrows above to view another date")
                             )
                         }
@@ -2116,7 +2116,7 @@ private fun UserDataInspectorView(
             )
         }
         PrintPreviewDialog(
-            title = "${tr("روزنامچہ رپورٹ", "Journal Report")} — $username",
+            title = "${tr("روزنامچہ رپورٹ", "Roznamcha Report")} — $username",
             html = html,
             onDismiss = { showJournalReport = false },
             onSharePdf = {

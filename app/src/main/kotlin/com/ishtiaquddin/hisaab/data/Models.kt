@@ -45,7 +45,9 @@ data class KhataAccount(
     val name: String,
     val mobile: String = "",
     val address: String = "",
-    val currency: String = "pkr" // "pkr" or "aed"
+    val currency: String = "pkr", // "pkr" or "aed"
+    val openedDate: String = "",
+    val openedTime: String = ""
 )
 
 @Immutable
@@ -106,6 +108,8 @@ data class KhataAccountTrashItem(
     val mobile: String = "",
     val address: String = "",
     val currency: String = "pkr",
+    val openedDate: String = "",
+    val openedTime: String = "",
     val entries: List<KhataEntry> = emptyList(),
     val deletedAtMs: Long
 )

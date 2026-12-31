@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -131,6 +132,7 @@ fun SettingsScreen(
     val driveConsentIntent by viewModel.driveConsentIntent.collectAsState()
     val isLoggingOut by viewModel.isLoggingOut.collectAsState()
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
+    val appLockTimeoutMs by viewModel.appLockTimeoutMs.collectAsState()
     val chatSoundsMuted by viewModel.chatSoundsMuted.collectAsState()
     val isReadOnly = LocalIsReadOnly.current
     var showAppLockPinDialog by remember { mutableStateOf(false) }
@@ -670,7 +672,7 @@ fun SettingsScreen(
                     ) {
                         SettingsStatTile(tr("پارٹیاں", "Parties"), state.parties.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
                         SettingsStatTile(tr("رجسٹر", "Register"), state.registerEntries.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
-                        SettingsStatTile(tr("روزنامچہ", "Journal"), state.journalEntries.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
+                        SettingsStatTile(tr("روزنامچہ", "Roznamcha"), state.journalEntries.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
                         SettingsStatTile(tr("کھاتے", "Ledgers"), state.khataAccounts.size.toString(), emeraldPrimary, emeraldSoftBg, Modifier.weight(1f))
                     }
 
@@ -1234,7 +1236,7 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(tr("روزنامچہ CSV", "Journal CSV"), maxLines = 1)
+                            Text(tr("روزنامچہ CSV", "Roznamcha CSV"), maxLines = 1)
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
@@ -1243,6 +1245,13 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val timeoutDesc = when (appLockTimeoutMs) {
+                            0L -> tr("ایپ بند کرتے ہی فوراً پن مانگے گا", "Locks immediately on background/close")
+                            60_000L -> tr("1 منٹ بعد خودکار لاک", "Auto-locks after 1 minute")
+                            5 * 60_000L -> tr("5 منٹ بعد خودکار لاک", "Auto-locks after 5 minutes")
+                            15 * 60_000L -> tr("15 منٹ بعد خودکار لاک", "Auto-locks after 15 minutes")
+                            else -> tr("30 منٹ بعد خودکار لاک", "Auto-locks after 30 minutes")
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 tr("ایپ لاک پن (App Lock PIN)", "App Lock PIN"),
@@ -1250,7 +1259,7 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                if (appLockEnabled) tr("ایپ کھولتے وقت پن مانگا جائے گا", "PIN required whenever opening the app")
+                                if (appLockEnabled) timeoutDesc
                                 else tr("اضافی حفاظت کے لیے 4-8 ہندسوں کا پن لگائیں", "Protect local records with a 4-8 digit PIN"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1263,6 +1272,55 @@ fun SettingsScreen(
                                 else viewModel.disableAppLock()
                             }
                         )
+                    }
+                    if (appLockEnabled) {
+                        val timeoutOptions = listOf(
+                            0L to tr("فوراً", "Immediately"),
+                            60_000L to tr("1 منٹ", "1 min"),
+                            5 * 60_000L to tr("5 منٹ", "5 min"),
+                            15 * 60_000L to tr("15 منٹ", "15 min"),
+                            30 * 60_000L to tr("30 منٹ", "30 min")
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = tr("خودکار لاک کا وقت (Auto-Lock After)", "Auto-Lock After"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                timeoutOptions.forEach { (ms, label) ->
+                                    val selected = appLockTimeoutMs == ms
+                                    Surface(
+                                        onClick = { viewModel.setAppLockTimeoutMs(ms) },
+                                        shape = RoundedCornerShape(50),
+                                        color = if (selected) emeraldSoftBg else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) emeraldPrimary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                        )
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) emeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

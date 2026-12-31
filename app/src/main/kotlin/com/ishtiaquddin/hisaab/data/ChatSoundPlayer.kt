@@ -2,6 +2,7 @@ package com.ishtiaquddin.hisaab.data
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.SoundPool
 import com.ishtiaquddin.hisaab.R
 
@@ -40,26 +41,32 @@ class ChatSoundPlayer(context: Context) {
         soundPool?.load(appCtx, R.raw.tone_pin_unlock, 1) ?: 0
     }.getOrDefault(0)
 
+    private fun canPlayTone(): Boolean {
+        if (isMuted(appCtx)) return false
+        val am = runCatching { appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
+        return am == null || isRingerNormal(am.ringerMode)
+    }
+
     fun playIncomingMessage() {
-        if (!isMuted(appCtx) && incomingId != 0) {
+        if (canPlayTone() && incomingId != 0) {
             runCatching { soundPool?.play(incomingId, 0.95f, 0.95f, 1, 0, 1.0f) }
         }
     }
 
     fun playVoiceStart() {
-        if (!isMuted(appCtx) && voiceStartId != 0) {
+        if (canPlayTone() && voiceStartId != 0) {
             runCatching { soundPool?.play(voiceStartId, 0.95f, 0.95f, 1, 0, 1.0f) }
         }
     }
 
     fun playVoiceSend() {
-        if (!isMuted(appCtx) && voiceSendId != 0) {
+        if (canPlayTone() && voiceSendId != 0) {
             runCatching { soundPool?.play(voiceSendId, 0.95f, 0.95f, 1, 0, 1.0f) }
         }
     }
 
     fun playPinUnlock() {
-        if (!isMuted(appCtx) && pinUnlockId != 0) {
+        if (canPlayTone() && pinUnlockId != 0) {
             runCatching { soundPool?.play(pinUnlockId, 0.85f, 0.85f, 1, 0, 1.0f) }
         }
     }
@@ -71,6 +78,8 @@ class ChatSoundPlayer(context: Context) {
     companion object {
         private const val PREFS_NAME = "hisaab_chat_sound_prefs"
         private const val KEY_MUTED = "chat_sounds_muted"
+
+        fun isRingerNormal(ringerMode: Int): Boolean = ringerMode == AudioManager.RINGER_MODE_NORMAL
 
         fun isMuted(context: Context): Boolean {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

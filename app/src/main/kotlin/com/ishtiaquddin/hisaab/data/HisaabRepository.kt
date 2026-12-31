@@ -126,6 +126,64 @@ object KhataSummaryAggregator {
     }
 }
 
+class DuplicateRegisterOrderException(
+    val existing: RegisterEntry,
+    message: String
+) : IllegalArgumentException(message)
+
+/**
+ * Detects duplicate Register orders on the exact same [RegisterEntry.entryDate]
+ * using canonical normalized text, digits, and monetary values.
+ */
+object RegisterDuplicateDetector {
+    private fun normText(s: String): String =
+        s.trim().replace(Regex("\\s+"), " ").lowercase(java.util.Locale.ENGLISH)
+
+    private fun normDigitsText(s: String): String =
+        UrduUtils.normalizeDigits(s).trim().replace(Regex("\\s+"), "")
+
+    private fun normAmountKey(s: String): String {
+        val trimmed = s.trim()
+        if (trimmed.isEmpty()) return ""
+        val bd = UrduUtils.parseAmountStrict(trimmed, allowNegative = true, maxDecimalPlaces = 6).getOrNull()
+            ?: return normDigitsText(trimmed)
+        val stripped = bd.stripTrailingZeros()
+        return if (stripped.compareTo(BigDecimal.ZERO) == 0) "0" else stripped.toPlainString()
+    }
+
+    fun findDuplicateOnSameDate(
+        existingEntries: List<RegisterEntry>,
+        candidate: RegisterEntry
+    ): RegisterEntry? {
+        val cDate = candidate.entryDate.trim()
+        val cBranch = normText(candidate.branch)
+        val cSender = normText(candidate.sender)
+        val cReceiver = normText(candidate.receiver)
+        val cMobile = normDigitsText(candidate.mobile)
+        val cPlace = normText(candidate.place)
+        val cBalance = normAmountKey(candidate.balance)
+        val cBalanceType = normText(candidate.balanceType)
+        val cAed = normAmountKey(candidate.aed)
+        val cPkr = normAmountKey(candidate.pkr)
+        val cOrderType = normText(candidate.orderType)
+
+        return existingEntries.firstOrNull { e ->
+            e.id != candidate.id &&
+                e.entryDate.trim() == cDate &&
+                normText(e.branch) == cBranch &&
+                normText(e.sender) == cSender &&
+                normText(e.receiver) == cReceiver &&
+                normDigitsText(e.mobile) == cMobile &&
+                normText(e.place) == cPlace &&
+                normAmountKey(e.balance) == cBalance &&
+                normText(e.balanceType) == cBalanceType &&
+                normAmountKey(e.aed) == cAed &&
+                normAmountKey(e.pkr) == cPkr &&
+                normText(e.orderType) == cOrderType
+        }
+    }
+}
+
 class HisaabRepository(context: Context) {
 
     private val db = HisaabDbHelper(context.applicationContext)
@@ -284,9 +342,20 @@ class HisaabRepository(context: Context) {
                 position = existing?.position ?: ((current.registerEntries.maxOfOrNull { it.position } ?: -1) + 1),
                 mobile = UrduUtils.normalizeDigits(entry.mobile),
                 balance = normBalance,
+                balanceType = entry.balanceType.trim(),
                 aed = normAed,
                 pkr = normPkr
             )
+            val duplicate = RegisterDuplicateDetector.findDuplicateOnSameDate(current.registerEntries, normalized)
+            if (duplicate != null) {
+                val dispDate = UrduUtils.formatDisplayDate(normalized.entryDate)
+                return@withLock Result.failure(
+                    DuplicateRegisterOrderException(
+                        existing = duplicate,
+                        message = "اس تاریخ ($dispDate) میں بالکل یہی آرڈر پہلے سے محفوظ ہے — ڈپلیکیٹ اندراج روک دیا گیا ہے"
+                    )
+                )
+            }
             db.upsertRegisterRow(normalized)
             val list = if (existing != null) {
                 current.registerEntries.map { if (it.id == rawId) normalized else it }
@@ -425,7 +494,9 @@ class HisaabRepository(context: Context) {
             // - New accounts ALWAYS get the next unused sequential code (YYYY-NNN).
             // - Existing accounts keep their original unique code (or a verified unique normalized code).
             val code = if (isNewAccount) {
-                UrduUtils.nextKhataCode(current.khataAccounts.map { it.code })
+                UrduUtils.nextKhataCode(
+                    current.khataAccounts.map { it.code } + current.khataAccountTrash.map { it.code }
+                )
             } else {
                 UrduUtils.normalizeDigits(existing.code).trim().uppercase()
                     .ifBlank { UrduUtils.normalizeDigits(account.code).trim().uppercase() }
@@ -440,13 +511,26 @@ class HisaabRepository(context: Context) {
                 return@withLock Result.failure(IllegalArgumentException("یہ اکاؤنٹ نمبر پہلے سے موجود ہے — ایک نمبر پر دو کھاتے نہیں بن سکتے"))
             }
             val rawId = existing?.id ?: UUID.randomUUID().toString()
+            // Opening date & time are immutable once created (auto-stamped on creation, never editable).
+            val resolvedOpenedDate = if (isNewAccount) {
+                account.openedDate.trim().takeIf { UrduUtils.isValidIsoDate(it) } ?: UrduUtils.todayIso()
+            } else {
+                existing.openedDate
+            }
+            val resolvedOpenedTime = if (isNewAccount) {
+                account.openedTime.trim().ifBlank { UrduUtils.nowTime24() }
+            } else {
+                existing.openedTime
+            }
             val normalized = account.copy(
                 id = rawId,
                 position = existing?.position ?: ((current.khataAccounts.maxOfOrNull { it.position } ?: -1) + 1),
                 code = code,
                 name = name,
                 mobile = UrduUtils.normalizeDigits(account.mobile),
-                currency = if (account.currency == "aed") "aed" else "pkr"
+                currency = if (account.currency == "aed") "aed" else "pkr",
+                openedDate = resolvedOpenedDate,
+                openedTime = resolvedOpenedTime
             )
             try {
                 db.upsertKhataAccountRow(normalized)
@@ -477,6 +561,8 @@ class HisaabRepository(context: Context) {
                 mobile = target.mobile,
                 address = target.address,
                 currency = target.currency,
+                openedDate = target.openedDate,
+                openedTime = target.openedTime,
                 entries = targetEntries,
                 deletedAtMs = nowMs
             )
@@ -512,7 +598,9 @@ class HisaabRepository(context: Context) {
                 UrduUtils.normalizeDigits(it.code).trim().equals(normalizedCode, ignoreCase = true)
             }
             val finalCode = if (codeTaken) {
-                UrduUtils.nextKhataCode(current.khataAccounts.map { it.code })
+                UrduUtils.nextKhataCode(
+                    current.khataAccounts.map { it.code } + current.khataAccountTrash.map { it.code }
+                )
             } else {
                 normalizedCode
             }
@@ -523,7 +611,9 @@ class HisaabRepository(context: Context) {
                 name = item.name,
                 mobile = item.mobile,
                 address = item.address,
-                currency = if (item.currency == "aed") "aed" else "pkr"
+                currency = if (item.currency == "aed") "aed" else "pkr",
+                openedDate = item.openedDate,
+                openedTime = item.openedTime
             )
             val basePos = current.khataEntries.size
             val existingEntryIds = current.khataEntries.map { it.id }.toSet()

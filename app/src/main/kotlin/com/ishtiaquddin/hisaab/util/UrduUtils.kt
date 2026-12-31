@@ -471,11 +471,13 @@ object UrduUtils {
     }
 
     /**
-     * Next auto khata code in "YYYY-NNN" format (2026-001, 2026-002, ...).
-     * Sequence restarts at 001 every new year and never reuses a number already taken.
+     * Next auto khata code in "KH-NNNN" format (KH-0001, KH-0002, ...).
+     * Fixed-length 4-digit zero-padded for clean sorting, scales past 9,999,
+     * and never reuses a code already taken.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun nextKhataCode(existingCodes: List<String>, year: Int = LocalDate.now().year): String {
-        val prefix = "$year-"
+        val prefix = "KH-"
         val used = existingCodes
             .map { normalizeDigits(it).trim().uppercase() }
             .filter { it.isNotEmpty() }
@@ -485,10 +487,10 @@ object UrduUtils {
             .mapNotNull { it.removePrefix(prefix).toIntOrNull() }
             .maxOrNull() ?: 0
         var next = highest + 1
-        var candidate = prefix + next.toString().padStart(3, '0')
+        var candidate = prefix + next.toString().padStart(4, '0')
         while (candidate in used) {
             next++
-            candidate = prefix + next.toString().padStart(3, '0')
+            candidate = prefix + next.toString().padStart(4, '0')
         }
         return candidate
     }

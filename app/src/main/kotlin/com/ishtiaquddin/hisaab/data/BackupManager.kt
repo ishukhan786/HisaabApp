@@ -192,6 +192,8 @@ object BackupManager {
                 put("mobile", k.mobile)
                 put("address", k.address)
                 put("currency", if (k.currency == "aed") "aed" else "pkr")
+                if (k.openedDate.isNotBlank()) put("openedDate", k.openedDate)
+                if (k.openedTime.isNotBlank()) put("openedTime", k.openedTime)
                 put("rows", kRows)
             })
         }
@@ -391,7 +393,7 @@ object BackupManager {
                 orderType = obj.optString("orderType", ""),
                 balanceType = obj.optString("balanceType", "")
             )
-            if (listOf(entry.sender, entry.mobile, entry.receiver, entry.place, entry.balance, entry.aed, entry.pkr).any { it.isNotBlank() }) {
+            if (listOf(entry.sender, entry.mobile, entry.receiver, entry.place, entry.balance, entry.balanceType, entry.aed, entry.pkr).any { it.isNotBlank() }) {
                 registerEntries.add(entry)
             }
         }
@@ -462,6 +464,8 @@ object BackupManager {
                 }
                 val name = obj.optString("name", "").trim().ifBlank { "کھاتہ $code" }
                 val curr = obj.optString("currency", "pkr")
+                val openedDate = obj.optString("openedDate", "").trim()
+                val openedTime = obj.optString("openedTime", "").trim()
                 khataAccounts.add(
                     KhataAccount(
                         id = id,
@@ -470,7 +474,9 @@ object BackupManager {
                         name = name,
                         mobile = obj.optString("mobile", ""),
                         address = obj.optString("address", ""),
-                        currency = if (curr == "aed") "aed" else "pkr"
+                        currency = if (curr == "aed") "aed" else "pkr",
+                        openedDate = openedDate,
+                        openedTime = openedTime
                     )
                 )
                 val kRows = obj.optJSONArray("rows") ?: JSONArray()
@@ -759,7 +765,12 @@ object BackupManager {
             if (entry.mobile.isNotBlank()) appendLine("موبائیل: ${entry.mobile}")
             if (entry.place.isNotBlank()) appendLine("مقام: ${entry.place}")
             appendLine("━━━━━━━━━━━━━━━━━━")
-            if (balFormatted.isNotBlank()) appendLine("بقایا: $balFormatted")
+            val balRef = entry.balanceType.trim()
+            when {
+                balRef.isNotBlank() && balFormatted.isNotBlank() -> appendLine("بقایا ($balRef): $balFormatted")
+                balFormatted.isNotBlank() -> appendLine("بقایا: $balFormatted")
+                balRef.isNotBlank() -> appendLine("بقایا حوالہ: $balRef")
+            }
             appendLine("درہم: $aedFormatted")
             appendLine("$currLabel: $pkrFormatted")
             if (urduWords.isNotBlank()) appendLine("لفظوں میں: $urduWords $currLabel")

@@ -101,7 +101,9 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 name TEXT NOT NULL,
                 mobile TEXT NOT NULL DEFAULT '',
                 address TEXT NOT NULL DEFAULT '',
-                currency TEXT NOT NULL DEFAULT 'pkr' CHECK(currency IN ('pkr', 'aed'))
+                currency TEXT NOT NULL DEFAULT 'pkr' CHECK(currency IN ('pkr', 'aed')),
+                opened_date TEXT NOT NULL DEFAULT '',
+                opened_time TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -154,6 +156,12 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
             if (oldVersion < 10) {
                 createChatCacheTables(db)
+            }
+            if (oldVersion < 11) {
+                addColumnIfMissing(db, "khata_accounts", "opened_date", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "khata_accounts", "opened_time", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "khata_account_trash", "opened_date", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "khata_account_trash", "opened_time", "TEXT NOT NULL DEFAULT ''")
             }
             if (ownTransaction) db.setTransactionSuccessful()
         } finally {
@@ -297,6 +305,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 mobile TEXT NOT NULL DEFAULT '',
                 address TEXT NOT NULL DEFAULT '',
                 currency TEXT NOT NULL DEFAULT 'pkr',
+                opened_date TEXT NOT NULL DEFAULT '',
+                opened_time TEXT NOT NULL DEFAULT '',
                 entries_json TEXT NOT NULL DEFAULT '[]',
                 deleted_at_ms INTEGER NOT NULL
             )
@@ -500,7 +510,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.delete("khata_accounts", null, null)
             if (state.khataAccounts.isNotEmpty()) {
                 val accStmt = db.compileStatement(
-                    "INSERT INTO khata_accounts (id, position, code, name, mobile, address, currency) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                    "INSERT INTO khata_accounts (id, position, code, name, mobile, address, currency, opened_date, opened_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 )
                 try {
                     state.khataAccounts.forEachIndexed { idx, k ->
@@ -512,6 +522,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         accStmt.bindString(5, k.mobile)
                         accStmt.bindString(6, k.address)
                         accStmt.bindString(7, if (k.currency == "aed") "aed" else "pkr")
+                        accStmt.bindString(8, k.openedDate)
+                        accStmt.bindString(9, k.openedTime)
                         accStmt.executeInsert()
                     }
                 } finally {
@@ -621,6 +633,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("mobile", account.mobile)
             put("address", account.address)
             put("currency", if (account.currency == "aed") "aed" else "pkr")
+            put("opened_date", account.openedDate)
+            put("opened_time", account.openedTime)
         }
         val db = writableDatabase
         // Use UPDATE-first instead of CONFLICT_REPLACE so ON DELETE CASCADE never wipes child khata_entries
@@ -752,6 +766,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 put("mobile", item.mobile)
                 put("address", item.address)
                 put("currency", if (item.currency == "aed") "aed" else "pkr")
+                put("opened_date", item.openedDate)
+                put("opened_time", item.openedTime)
                 put("entries_json", entriesArr.toString())
                 put("deleted_at_ms", item.deletedAtMs)
             },
@@ -888,6 +904,8 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 put("mobile", account.mobile)
                 put("address", account.address)
                 put("currency", if (account.currency == "aed") "aed" else "pkr")
+                put("opened_date", account.openedDate)
+                put("opened_time", account.openedTime)
             })
             entries.forEach { e ->
                 db.insertWithOnConflict(
@@ -1043,7 +1061,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     private fun readKhataAccounts(db: SQLiteDatabase): List<KhataAccount> {
         db.rawQuery(
-            "SELECT id, position, code, name, mobile, address, currency FROM khata_accounts ORDER BY position ASC, id ASC",
+            "SELECT id, position, code, name, mobile, address, currency, opened_date, opened_time FROM khata_accounts ORDER BY position ASC, id ASC",
             null
         ).use { c ->
             val list = ArrayList<KhataAccount>(c.count)
@@ -1056,7 +1074,9 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         name = c.getString(3),
                         mobile = c.getString(4),
                         address = c.getString(5),
-                        currency = c.getString(6)
+                        currency = c.getString(6),
+                        openedDate = c.getString(7),
+                        openedTime = c.getString(8)
                     )
                 )
             }
@@ -1116,14 +1136,14 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     private fun readKhataAccountTrash(db: SQLiteDatabase): List<KhataAccountTrashItem> {
         db.rawQuery(
-            "SELECT id, code, name, mobile, address, currency, entries_json, deleted_at_ms FROM khata_account_trash ORDER BY deleted_at_ms DESC",
+            "SELECT id, code, name, mobile, address, currency, opened_date, opened_time, entries_json, deleted_at_ms FROM khata_account_trash ORDER BY deleted_at_ms DESC",
             null
         ).use { c ->
             val list = ArrayList<KhataAccountTrashItem>(c.count)
             while (c.moveToNext()) {
                 val entries = mutableListOf<KhataEntry>()
                 runCatching {
-                    val arr = JSONArray(c.getString(6))
+                    val arr = JSONArray(c.getString(8))
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
                         entries.add(
@@ -1148,8 +1168,10 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         mobile = c.getString(3),
                         address = c.getString(4),
                         currency = c.getString(5),
+                        openedDate = c.getString(6),
+                        openedTime = c.getString(7),
                         entries = entries,
-                        deletedAtMs = c.getLong(7)
+                        deletedAtMs = c.getLong(9)
                     )
                 )
             }
@@ -1484,7 +1506,7 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         private const val DB_NAME = "hisaab_mobile.db"
-        const val DB_VERSION = 10
+        const val DB_VERSION = 11
         const val TOMBSTONE_KHATA_ENTRY = "khata_entry"
         const val TOMBSTONE_KHATA_ACCOUNT = "khata_account"
     }

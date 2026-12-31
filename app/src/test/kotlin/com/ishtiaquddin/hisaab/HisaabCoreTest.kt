@@ -66,13 +66,15 @@ class HisaabCoreTest {
 
     @Test
     fun khataCodesAutoGenerateInYearSequenceFormat() {
-        assertEquals("2026-001", UrduUtils.nextKhataCode(emptyList(), 2026))
-        assertEquals("2026-002", UrduUtils.nextKhataCode(listOf("2026-001"), 2026))
-        assertEquals("2026-010", UrduUtils.nextKhataCode(listOf("2026-009", "2026-003", "K-101"), 2026))
-        // New year restarts the sequence
-        assertEquals("2027-001", UrduUtils.nextKhataCode(listOf("2026-001", "2026-002"), 2027))
+        assertEquals("KH-0001", UrduUtils.nextKhataCode(emptyList()))
+        assertEquals("KH-0002", UrduUtils.nextKhataCode(listOf("KH-0001")))
+        assertEquals("KH-0010", UrduUtils.nextKhataCode(listOf("KH-0009", "KH-0003", "K-101")))
+        // Coexists cleanly with legacy YYYY-NNN codes without resetting or colliding
+        assertEquals("KH-0001", UrduUtils.nextKhataCode(listOf("2026-001", "2026-002")))
+        // Scales past 9,999 seamlessly
+        assertEquals("KH-10000", UrduUtils.nextKhataCode(listOf("KH-9999")))
         // Never reuses a number even if there is a gap
-        assertEquals("2026-006", UrduUtils.nextKhataCode(listOf("2026-001", "2026-005"), 2026))
+        assertEquals("KH-0006", UrduUtils.nextKhataCode(listOf("KH-0001", "KH-0005")))
     }
 
     @Test
@@ -1080,7 +1082,7 @@ class HisaabCoreTest {
 
     @Test
     fun audit_07_dbVersionNonDestructiveUpgrade() {
-        assertEquals(10, HisaabDbHelper.DB_VERSION)
+        assertEquals(11, HisaabDbHelper.DB_VERSION)
     }
 
     @Test
@@ -2586,5 +2588,217 @@ class HisaabCoreTest {
         assertFalse(com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.verify("otheruser", "SecRet#2026", hash1))
         assertFalse(com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.verify("mussafah", "SecRet#2026", ""))
         assertFalse(com.ishtiaquddin.hisaab.ui.OfflinePasswordVerifier.verify("mussafah", "SecRet#2026", "PBKDF2_V1:bad:data"))
+    }
+
+    @Test
+    fun appLockAutoLockTimeoutHonorsFiveMinuteDefaultOnResumeAndColdStart() {
+        val fiveMin = com.ishtiaquddin.hisaab.ui.AppLockPolicy.DEFAULT_AUTO_LOCK_TIMEOUT_MS
+        assertEquals(5 * 60 * 1000L, fiveMin)
+
+        // 1. Background resume within 5 minutes -> must NOT lock
+        assertFalse(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnForegroundReturn(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                hasPin = true,
+                wasBackgrounded = true,
+                externalFlowSuppressed = false,
+                elapsedBackgroundMs = 4 * 60 * 1000L,
+                autoLockTimeoutMs = fiveMin
+            )
+        )
+        // 2. Background resume at/after 5 minutes -> MUST lock
+        assertTrue(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnForegroundReturn(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                hasPin = true,
+                wasBackgrounded = true,
+                externalFlowSuppressed = false,
+                elapsedBackgroundMs = fiveMin,
+                autoLockTimeoutMs = fiveMin
+            )
+        )
+        // 3. Cold start within 5 minutes of last unlocked close -> must NOT lock
+        val t0 = 1_000_000L
+        assertFalse(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnColdStart(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                autoLockTimeoutMs = fiveMin,
+                lastUnlockedActiveMs = t0,
+                nowMs = t0 + 2 * 60 * 1000L
+            )
+        )
+        // 4. Cold start after 5 minutes (or clock rollback / missing timestamp / 0ms immediate) -> MUST lock
+        assertTrue(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnColdStart(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                autoLockTimeoutMs = fiveMin,
+                lastUnlockedActiveMs = t0,
+                nowMs = t0 + fiveMin
+            )
+        )
+        assertTrue(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnColdStart(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                autoLockTimeoutMs = fiveMin,
+                lastUnlockedActiveMs = t0,
+                nowMs = t0 - 1_000L
+            )
+        )
+        assertTrue(
+            com.ishtiaquddin.hisaab.ui.AppLockPolicy.shouldLockOnColdStart(
+                isLoggedIn = true,
+                appLockEnabled = true,
+                autoLockTimeoutMs = 0L,
+                lastUnlockedActiveMs = t0,
+                nowMs = t0 + 1_000L
+            )
+        )
+    }
+
+    @Test
+    fun registerDuplicateDetectorBlocksSameDateDuplicateAndAllowsDistinctDateOrEdit() {
+        val existing = RegisterEntry(
+            id = "reg-1",
+            position = 0,
+            entryDate = "2026-12-30",
+            sender = "Ali Khan",
+            mobile = "03001234567",
+            receiver = "Yasir",
+            place = "Peshawar",
+            branch = "Hangu Fax",
+            balance = "0",
+            aed = "500",
+            pkr = "38000"
+        )
+        val list = listOf(existing)
+
+        // 1. Exact duplicate (even with different casing, commas, or Urdu digits) on SAME date -> MUST detect
+        val dupCandidate = RegisterEntry(
+            id = "reg-2",
+            entryDate = "2026-12-30",
+            sender = "  ali   khan ",
+            mobile = "۰۳۰۰۱۲۳۴۵۶۷",
+            receiver = "YASIR",
+            place = "peshawar",
+            branch = "hangu fax",
+            balance = "0",
+            aed = "500",
+            pkr = "38,000"
+        )
+        assertEquals(
+            "reg-1",
+            com.ishtiaquddin.hisaab.data.RegisterDuplicateDetector.findDuplicateOnSameDate(list, dupCandidate)?.id
+        )
+
+        // 2. Editing the SAME existing entry (same id) -> MUST NOT flag itself as duplicate
+        assertEquals(
+            null,
+            com.ishtiaquddin.hisaab.data.RegisterDuplicateDetector.findDuplicateOnSameDate(list, existing)
+        )
+
+        // 3. Identical details on a DIFFERENT date -> allowed
+        assertEquals(
+            null,
+            com.ishtiaquddin.hisaab.data.RegisterDuplicateDetector.findDuplicateOnSameDate(
+                list,
+                dupCandidate.copy(entryDate = "2026-12-31")
+            )
+        )
+
+        // 4. Different amount or receiver on same date -> allowed
+        assertEquals(
+            null,
+            com.ishtiaquddin.hisaab.data.RegisterDuplicateDetector.findDuplicateOnSameDate(
+                list,
+                dupCandidate.copy(pkr = "39000")
+            )
+        )
+    }
+
+    @Test
+    fun registerPrintHtmlRendersBaqayaReferenceAboveBaqayaAmountAndEscapesHtml() {
+        val entries = listOf(
+            RegisterEntry(
+                id = "r1",
+                position = 0,
+                entryDate = "2026-12-30",
+                sender = "Ali",
+                mobile = "03001234567",
+                receiver = "Yasir",
+                place = "Hangu",
+                branch = "Main Party",
+                balance = "1250",
+                balanceType = "سابقہ <Ref#1>",
+                aed = "3000",
+                pkr = "135000"
+            ),
+            RegisterEntry(
+                id = "r2",
+                position = 1,
+                entryDate = "2026-12-30",
+                sender = "Bilal",
+                receiver = "Umar",
+                branch = "Main Party",
+                balance = "500",
+                balanceType = "",
+                aed = "1000",
+                pkr = "50000"
+            )
+        )
+        val html = com.ishtiaquddin.hisaab.util.HisaabPrintManager.buildRegisterHtml(
+            title = "Daily Register",
+            partyName = "Main Party",
+            dateLabel = "30/12/2026",
+            currencyCode = "pkr",
+            entries = entries
+        )
+
+        // Reference text must be HTML-escaped and placed directly ABOVE the formatted Baqaya amount inside .baqaya-cell
+        val expectedCell = "<td class='baqaya-cell'><div class='baqaya-ref' dir='auto'>سابقہ &lt;Ref#1&gt;</div><div class='num'>1,250</div></td>"
+        assertTrue("Expected Baqaya reference stacked above Baqaya amount in HTML", html.contains(expectedCell))
+        // Row without reference keeps standard numeric Baqaya cell
+        assertTrue("Expected plain numeric cell when reference is empty", html.contains("<td class='num'>500</td>"))
+        // Footer totals must remain exact (1,250 + 500 = 1,750 Baqaya; Net AED = 4,000 - 1,750 = 2,250)
+        assertTrue("Expected exact total Baqaya 1,750", html.contains("<td class=\"num\">1,750</td>"))
+        assertTrue("Expected exact Net AED 2,250", html.contains("2,250"))
+    }
+
+    @Test
+    fun khataAccountOpenedDateRoundtripsInBackupAndRendersInStatement() {
+        val acc = KhataAccount(
+            id = "k-open-1",
+            position = 0,
+            code = "KH-0001",
+            name = "Ishu Khan",
+            mobile = "03001234567",
+            address = "Mussafah",
+            currency = "pkr",
+            openedDate = "2026-12-31",
+            openedTime = "15:12"
+        )
+        val state = HisaabState(khataAccounts = listOf(acc))
+        val json = BackupManager.exportToDesktopV4Json(state, "2026-12-31")
+        val (restored, _) = BackupManager.parseDesktopV4Json(json, state.settings)
+        assertEquals("2026-12-31", restored.khataAccounts.first().openedDate)
+        assertEquals("15:12", restored.khataAccounts.first().openedTime)
+
+        val html = com.ishtiaquddin.hisaab.util.HisaabPrintManager.buildKhataHtml(
+            account = acc,
+            entries = emptyList()
+        )
+        assertTrue("Khata statement should include opening date", html.contains("تاریخِ آغاز:"))
+        assertTrue("Khata statement should render formatted opening date & time", html.contains("31-12-2026 · 03:12 PM"))
+    }
+
+    @Test
+    fun pinUnlockAndChatTonesRespectSilentAndVibrateRingerModes() {
+        assertTrue(com.ishtiaquddin.hisaab.data.ChatSoundPlayer.isRingerNormal(android.media.AudioManager.RINGER_MODE_NORMAL))
+        assertFalse(com.ishtiaquddin.hisaab.data.ChatSoundPlayer.isRingerNormal(android.media.AudioManager.RINGER_MODE_SILENT))
+        assertFalse(com.ishtiaquddin.hisaab.data.ChatSoundPlayer.isRingerNormal(android.media.AudioManager.RINGER_MODE_VIBRATE))
     }
 }

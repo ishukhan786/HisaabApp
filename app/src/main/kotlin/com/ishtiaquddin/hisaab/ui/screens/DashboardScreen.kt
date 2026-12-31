@@ -1,8 +1,13 @@
 package com.ishtiaquddin.hisaab.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,6 +105,7 @@ private data class DashChartDay(
 
 private data class DashActivityItem(
     val id: String,
+    val categoryKey: String,
     val category: String,
     val categoryColor: Color,
     val categoryBg: Color,
@@ -107,9 +113,41 @@ private data class DashActivityItem(
     val subtitle: String,
     val amountText: String,
     val amountColor: Color,
-    val sortKey: String,
+    val sortDate: String,
+    val sortTime: String,
+    val sortPos: Int,
     val onClick: () -> Unit
 )
+
+/**
+ * O(N log K) bounded top-K selector using a min-heap of size [k].
+ * Avoids full O(N log N) sorting and intermediate list/string allocations on 100k+ entries.
+ */
+private fun <T> topKRecent(items: List<T>, k: Int, comparator: Comparator<T>): List<T> {
+    if (items.isEmpty() || k <= 0) return emptyList()
+    if (items.size <= k) return items.sortedWith(comparator.reversed())
+    val heap = java.util.PriorityQueue<T>(k + 1, comparator)
+    for (item in items) {
+        if (heap.size < k) {
+            heap.offer(item)
+        } else if (comparator.compare(item, heap.peek()) > 0) {
+            heap.poll()
+            heap.offer(item)
+        }
+    }
+    val out = ArrayList<T>(heap.size)
+    while (heap.isNotEmpty()) out.add(heap.poll()!!)
+    out.reverse()
+    return out
+}
+
+private fun customerInitials(name: String): String {
+    val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return "?"
+    val first = parts[0].firstOrNull()?.uppercaseChar()?.toString().orEmpty()
+    val second = if (parts.size > 1) parts[1].firstOrNull()?.uppercaseChar()?.toString().orEmpty() else ""
+    return (first + second).ifBlank { "?" }
+}
 
 @Composable
 fun DashboardScreen(
@@ -259,16 +297,21 @@ fun DashboardScreen(
     val slateAccent = if (isDark) Color(0xFF94A3B8) else Color(0xFF334155)
     val slateSoftBg = if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)
 
-    // 6. Recent Activity (last 6 across Khata, Journal, Register)
-    val recentActivity = remember(state.khataEntries, state.khataAccounts, state.journalEntries, state.registerEntries, isEnglish, usePakistaniCommas, isDark) {
+    // 6. Recent Activity (O(N) top-8 extraction across Khata, Journal, Register + category filter)
+    var activityFilter by remember { mutableStateOf("all") } // "all", "khata", "journal", "register"
+    val allRecentActivity = remember(state.khataEntries, state.khataAccounts, state.journalEntries, state.registerEntries, isEnglish, usePakistaniCommas, isDark) {
         val accMap = state.khataAccounts.associateBy { it.id }
-        val items = mutableListOf<DashActivityItem>()
+        val items = ArrayList<DashActivityItem>(24)
 
-        // Sort by date/time descending FIRST, then take top 10 from each source
-        state.khataEntries
-            .sortedByDescending { "${it.date}_${UrduUtils.normalizeTime24(it.time).ifBlank { "00:00" }}_${it.position.toString().padStart(6, '0')}" }
-            .take(10)
-            .forEach { e ->
+        val khataComp = Comparator<com.ishtiaquddin.hisaab.data.KhataEntry> { a, b ->
+            val dCmp = a.date.compareTo(b.date)
+            if (dCmp != 0) dCmp
+            else {
+                val tCmp = a.time.compareTo(b.time)
+                if (tCmp != 0) tCmp else a.position.compareTo(b.position)
+            }
+        }
+        topKRecent(state.khataEntries, 8, khataComp).forEach { e ->
             val acc = accMap[e.khataId]
             val d = UrduUtils.parseAmount(e.debit)
             val c = UrduUtils.parseAmount(e.credit)
@@ -276,6 +319,7 @@ fun DashboardScreen(
             val amt = if (isDebit) d else c
             items += DashActivityItem(
                 id = "k_${e.id}",
+                categoryKey = "khata",
                 category = if (isEnglish) "Khata" else "کھاتہ",
                 categoryColor = emeraldPrimary,
                 categoryBg = emeraldSoftBg,
@@ -283,7 +327,9 @@ fun DashboardScreen(
                 subtitle = listOf(e.detail, UrduUtils.formatDisplayDateTime(e.date, e.time)).filter { it.isNotBlank() }.joinToString(" · "),
                 amountText = "${if (isDebit) "−" else "+"}${UrduUtils.formatAmount(amt)}",
                 amountColor = if (isDebit) dangerRed else successGreen,
-                sortKey = "${e.date}_${e.time.ifBlank { "00:00" }}_${e.position.toString().padStart(6, '0')}",
+                sortDate = e.date,
+                sortTime = UrduUtils.normalizeTime24(e.time).ifBlank { "00:00" },
+                sortPos = e.position,
                 onClick = {
                     if (acc != null) {
                         viewModel.openKhata(acc.id)
@@ -295,24 +341,28 @@ fun DashboardScreen(
             )
         }
 
-        state.journalEntries
-            .sortedByDescending { "${it.date}_${it.position.toString().padStart(6, '0')}" }
-            .take(10)
-            .forEach { j ->
+        val journalComp = Comparator<com.ishtiaquddin.hisaab.data.JournalEntry> { a, b ->
+            val dCmp = a.date.compareTo(b.date)
+            if (dCmp != 0) dCmp else a.position.compareTo(b.position)
+        }
+        topKRecent(state.journalEntries, 8, journalComp).forEach { j ->
             val d = UrduUtils.parseAmount(j.debit)
             val c = UrduUtils.parseAmount(j.credit)
             val isDebit = d >= c
             val amt = if (isDebit) d else c
             items += DashActivityItem(
                 id = "j_${j.id}",
-                category = if (isEnglish) "Journal" else "روزنامچہ",
+                categoryKey = "journal",
+                category = if (isEnglish) "Roznamcha" else "روزنامچہ",
                 categoryColor = warningAmber,
                 categoryBg = warningSoftBg,
-                title = j.detail.ifBlank { if (isEnglish) "Journal Entry" else "روزنامچہ اندراج" },
+                title = j.detail.ifBlank { if (isEnglish) "Roznamcha Entry" else "روزنامچہ اندراج" },
                 subtitle = UrduUtils.formatDisplayDate(j.date),
                 amountText = "${if (isDebit) "−" else "+"}${UrduUtils.formatAmount(amt)}",
                 amountColor = if (isDebit) dangerRed else successGreen,
-                sortKey = "${j.date}_12:00_${j.position.toString().padStart(6, '0')}",
+                sortDate = j.date,
+                sortTime = "12:00",
+                sortPos = j.position,
                 onClick = {
                     viewModel.setJournalDate(j.date)
                     viewModel.selectTab(MainTab.JOURNAL)
@@ -320,10 +370,11 @@ fun DashboardScreen(
             )
         }
 
-        state.registerEntries
-            .sortedByDescending { "${it.entryDate}_${it.position.toString().padStart(6, '0')}" }
-            .take(10)
-            .forEach { r ->
+        val regComp = Comparator<com.ishtiaquddin.hisaab.data.RegisterEntry> { a, b ->
+            val dCmp = a.entryDate.compareTo(b.entryDate)
+            if (dCmp != 0) dCmp else a.position.compareTo(b.position)
+        }
+        topKRecent(state.registerEntries, 8, regComp).forEach { r ->
             val titleText = listOf(r.sender, r.receiver).filter { it.isNotBlank() }.joinToString(" → ")
                 .ifBlank { r.branch.ifBlank { if (isEnglish) "Register Order" else "رجسٹر آرڈر" } }
             val aedVal = UrduUtils.parseAmount(r.aed)
@@ -335,6 +386,7 @@ fun DashboardScreen(
             }
             items += DashActivityItem(
                 id = "r_${r.id}",
+                categoryKey = "register",
                 category = if (isEnglish) "Register" else "رجسٹر",
                 categoryColor = slateAccent,
                 categoryBg = slateSoftBg,
@@ -342,7 +394,9 @@ fun DashboardScreen(
                 subtitle = listOf(r.branch, UrduUtils.formatDisplayDate(r.entryDate)).filter { it.isNotBlank() }.joinToString(" · "),
                 amountText = amtDisplay,
                 amountColor = emeraldPrimary,
-                sortKey = "${r.entryDate}_11:00_${r.position.toString().padStart(6, '0')}",
+                sortDate = r.entryDate,
+                sortTime = "11:00",
+                sortPos = r.position,
                 onClick = {
                     viewModel.setRegisterDate(r.entryDate)
                     viewModel.selectTab(MainTab.REGISTER)
@@ -350,7 +404,16 @@ fun DashboardScreen(
             )
         }
 
-        items.sortedByDescending { it.sortKey }.take(6)
+        items.sortedWith(
+            compareByDescending<DashActivityItem> { it.sortDate }
+                .thenByDescending { it.sortTime }
+                .thenByDescending { it.sortPos }
+        )
+    }
+    val recentActivity = remember(allRecentActivity, activityFilter) {
+        val filtered = if (activityFilter == "all") allRecentActivity
+        else allRecentActivity.filter { it.categoryKey == activityFilter }
+        filtered.take(8)
     }
 
     LazyColumn(
@@ -435,13 +498,13 @@ fun DashboardScreen(
                 // 3 Glass Metric Tiles
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HeroMetricTile(
-                        label = tr("قابلِ وصول", "Receivable"),
+                        label = tr("کل بنام", "Total Banam"),
                         value = totalReceivableText,
                         modifier = Modifier.weight(1f),
                         valueColor = Color(0xFFFCA5A5)
                     )
                     HeroMetricTile(
-                        label = tr("واجب الادا", "Payable"),
+                        label = tr("کل جمع", "Total Jama"),
                         value = totalPayableText,
                         modifier = Modifier.weight(1f),
                         valueColor = Color(0xFF86EFAC)
@@ -477,7 +540,7 @@ fun DashboardScreen(
                 )
                 QuickActionTile(
                     icon = Icons.Default.AccountBalanceWallet,
-                    label = tr("روزنامچہ", "Journal"),
+                    label = tr("روزنامچہ", "Roznamcha"),
                     gradTop = Color(0xFF0D9488),
                     gradBottom = Color(0xFF0F766E),
                     isDark = isDark,
@@ -556,7 +619,7 @@ fun DashboardScreen(
                         icon = Icons.Default.AccountBalanceWallet,
                         iconTint = emeraldPrimary,
                         iconBg = emeraldSoftBg,
-                        title = tr("آج کا روزنامچہ", "Today's Journal"),
+                        title = tr("آج کا روزنامچہ", "Today's Roznamcha"),
                         primaryValue = "${todayJournalEntries.size} ${tr("اندراجات", "Entries")}",
                         subtitle1 = "${tr("جمع:", "Credit:")} ${UrduUtils.formatAmount(todayJournalCredit)}",
                         subtitle2 = journalStatus,
@@ -630,7 +693,7 @@ fun DashboardScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                     ) {
                         Row(modifier = Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            listOf("journal" to tr("روزنامچہ", "Journal"), "khata" to tr("کھاتہ", "Khata")).forEach { (key, lbl) ->
+                            listOf("journal" to tr("روزنامچہ", "Roznamcha"), "khata" to tr("کھاتہ", "Khata")).forEach { (key, lbl) ->
                                 val sel = chartSource == key
                                 Surface(
                                     onClick = { chartSource = key },
@@ -654,15 +717,25 @@ fun DashboardScreen(
         item {
             SevenDayCashflowCard(
                 days = chartData,
+                todayIso = today,
                 isDark = isDark,
                 jamaColor = successGreen,
                 banamColor = dangerRed,
                 emeraldSoftBg = emeraldSoftBg,
-                emeraldPrimary = emeraldPrimary
+                emeraldPrimary = emeraldPrimary,
+                onOpenDay = { iso ->
+                    if (chartSource == "journal") {
+                        viewModel.setJournalDate(iso)
+                        viewModel.selectTab(MainTab.JOURNAL)
+                    } else {
+                        viewModel.openKhata(null)
+                        viewModel.selectTab(MainTab.KHATA)
+                    }
+                }
             )
         }
 
-        // 5. TOP CUSTOMERS PRIORITY LIST
+        // 5. TOP CUSTOMERS PRIORITY LIST (Consistent Semantic Colors + Avatar + Currency + Share Bar)
         if (topCustomers.isNotEmpty()) {
             item {
                 SectionHeader(
@@ -687,6 +760,9 @@ fun DashboardScreen(
                 )
             }
             item {
+                val maxTopAbs = remember(topCustomers) {
+                    max(1.0, topCustomers.maxOfOrNull { abs(it.netBalance) } ?: 1.0)
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -696,9 +772,14 @@ fun DashboardScreen(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         topCustomers.forEachIndexed { idx, summary ->
+                            // Consistent with Hero Card & KhataScreen: Receivable (Banam) = Red, Payable (Jama) = Green
                             val isRecv = summary.netBalance > 0.005
-                            val fg = if (isRecv) successGreen else dangerRed
-                            val bg = if (isRecv) successSoftBg else dangerSoftBg
+                            val fg = if (isRecv) dangerRed else successGreen
+                            val bg = if (isRecv) dangerSoftBg else successSoftBg
+                            val tagLabel = if (isRecv) tr("بنام", "Dr") else tr("جمع", "Cr")
+                            val shareFraction = (abs(summary.netBalance) / maxTopAbs).toFloat().coerceIn(0.06f, 1f)
+                            val initials = remember(summary.account.name) { customerInitials(summary.account.name) }
+
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Row(
                                     modifier = Modifier
@@ -707,13 +788,31 @@ fun DashboardScreen(
                                             viewModel.openKhata(summary.account.id)
                                             viewModel.selectTab(MainTab.KHATA)
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    // Customer Initials Avatar
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(emeraldSoftBg)
+                                            .border(1.dp, emeraldPrimary.copy(alpha = 0.25f), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = initials,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = emeraldPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
                                             text = summary.account.name,
@@ -728,34 +827,80 @@ fun DashboardScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.fillMaxWidth()
                                         )
-                                        if (summary.isOverdue30Days) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = dangerSoftBg
-                                            ) {
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (summary.account.code.isNotBlank()) {
                                                 Text(
-                                                    text = tr("30+ دن بقایا", "Overdue 30+d"),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = dangerRed,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    text = "#${summary.account.code}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.5.sp,
+                                                        fontFeatureSettings = "tnum"
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
+                                            if (summary.isOverdue30Days) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = dangerSoftBg
+                                                ) {
+                                                    Text(
+                                                        text = tr("30+ دن بقایا", "Overdue 30+d"),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = dangerRed,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        // Subtle Balance Share Progress Bar
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(3.5.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(shareFraction)
+                                                    .fillMaxHeight()
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(fg.copy(alpha = 0.72f))
+                                            )
                                         }
                                     }
-                                    Spacer(Modifier.width(10.dp))
+
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Surface(shape = RoundedCornerShape(8.dp), color = bg) {
-                                            LtrText(
-                                                text = UrduUtils.formatAmount(abs(summary.netBalance)),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = fg,
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                LtrText(
+                                                    text = UrduUtils.formatAmount(abs(summary.netBalance)),
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontFeatureSettings = "tnum"
+                                                    ),
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = fg
+                                                )
+                                                Text(
+                                                    text = tagLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = fg.copy(alpha = 0.85f)
+                                                )
+                                            }
                                         }
                                         Icon(
                                             Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -778,13 +923,48 @@ fun DashboardScreen(
             }
         }
 
-        // 6. RECENT ACTIVITY TIMELINE
-        if (recentActivity.isNotEmpty()) {
+        // 6. RECENT ACTIVITY TIMELINE (Filter Chips + Tabular Numbers)
+        if (allRecentActivity.isNotEmpty()) {
             item {
                 SectionHeader(
                     title = tr("حالیہ سرگرمیاں", "Recent Activity"),
                     count = recentActivity.size
                 )
+            }
+            item {
+                val filterChips = listOf(
+                    "all" to tr("سب", "All"),
+                    "khata" to tr("کھاتہ", "Khata"),
+                    "journal" to tr("روزنامچہ", "Roznamcha"),
+                    "register" to tr("رجسٹر", "Register")
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    filterChips.forEach { (key, label) ->
+                        val selected = activityFilter == key
+                        Surface(
+                            onClick = { activityFilter = key },
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) emeraldPrimary else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) emeraldPrimary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                            )
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
             }
             item {
                 Card(
@@ -794,72 +974,91 @@ fun DashboardScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        recentActivity.forEachIndexed { idx, act ->
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(onClick = act.onClick)
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    if (recentActivity.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp, horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = tr("اس قسم میں کوئی حالیہ سرگرمی نہیں", "No recent activity in this category"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            recentActivity.forEachIndexed { idx, act ->
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(onClick = act.onClick)
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = act.categoryBg
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = act.categoryBg
+                                                ) {
+                                                    Text(
+                                                        text = act.category,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = act.categoryColor,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
                                                 Text(
-                                                    text = act.category,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = act.categoryColor,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    text = act.title,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        textDirection = TextDirection.Content
+                                                    ),
+                                                    textAlign = TextAlign.Start,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
                                                 )
                                             }
                                             Text(
-                                                text = act.title,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    textDirection = TextDirection.Content
+                                                text = act.subtitle,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFeatureSettings = "tnum"
                                                 ),
-                                                textAlign = TextAlign.Start,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Text(
-                                            text = act.subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                        Spacer(Modifier.width(8.dp))
+                                        LtrText(
+                                            text = act.amountText,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = act.amountColor
                                         )
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    LtrText(
-                                        text = act.amountText,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = act.amountColor
+                                }
+                                if (idx < recentActivity.lastIndex) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f),
+                                        modifier = Modifier.padding(horizontal = 14.dp)
                                     )
                                 }
-                            }
-                            if (idx < recentActivity.lastIndex) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f),
-                                    modifier = Modifier.padding(horizontal = 14.dp)
-                                )
                             }
                         }
                     }
@@ -1082,11 +1281,13 @@ private fun BentoSnapshotCard(
 @Composable
 private fun SevenDayCashflowCard(
     days: List<DashChartDay>,
+    todayIso: String,
     isDark: Boolean,
     jamaColor: Color,
     banamColor: Color,
     emeraldSoftBg: Color,
-    emeraldPrimary: Color
+    emeraldPrimary: Color,
+    onOpenDay: (String) -> Unit
 ) {
     val totalCredit = remember(days) { days.sumOf { it.credit } }
     val totalDebit = remember(days) { days.sumOf { it.debit } }
@@ -1097,6 +1298,13 @@ private fun SevenDayCashflowCard(
     var selectedDayIso by remember(days) { mutableStateOf<String?>(null) }
     val selectedDay = remember(days, selectedDayIso) { days.find { it.iso == selectedDayIso } }
 
+    val jamaBrush = remember(jamaColor) {
+        Brush.verticalGradient(listOf(jamaColor, jamaColor.copy(alpha = 0.72f)))
+    }
+    val banamBrush = remember(banamColor) {
+        Brush.verticalGradient(listOf(banamColor, banamColor.copy(alpha = 0.72f)))
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -1105,7 +1313,6 @@ private fun SevenDayCashflowCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
     ) {
         if (!hasAnyData) {
-            // Compact, elegant empty state (never shows a large blank chart box)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1144,13 +1351,18 @@ private fun SevenDayCashflowCard(
             return@Card
         }
 
+        val activeCredit = selectedDay?.credit ?: totalCredit
+        val activeDebit = selectedDay?.debit ?: totalDebit
+        val activeNet = activeCredit - activeDebit
+        val netIsPos = activeNet >= -0.005
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Legend + 7-day totals (or selected day breakdown)
+            // Legend + 7-day totals + Net Cashflow pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1158,7 +1370,7 @@ private fun SevenDayCashflowCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1171,8 +1383,8 @@ private fun SevenDayCashflowCard(
                                 .background(jamaColor)
                         )
                         Text(
-                            text = "${tr("جمع:", "Jama:")} ${UrduUtils.formatAmount(selectedDay?.credit ?: totalCredit)}",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "${tr("جمع:", "Jama:")} ${UrduUtils.formatAmount(activeCredit)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
                             color = jamaColor
                         )
@@ -1188,110 +1400,187 @@ private fun SevenDayCashflowCard(
                                 .background(banamColor)
                         )
                         Text(
-                            text = "${tr("بنام:", "Banam:")} ${UrduUtils.formatAmount(selectedDay?.debit ?: totalDebit)}",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "${tr("بنام:", "Banam:")} ${UrduUtils.formatAmount(activeDebit)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
                             color = banamColor
                         )
                     }
                 }
-                if (selectedDay != null) {
-                    Surface(
-                        onClick = { selectedDayIso = null },
-                        shape = RoundedCornerShape(8.dp),
-                        color = emeraldSoftBg
-                    ) {
-                        LtrText(
-                            text = UrduUtils.formatDisplayDate(selectedDay.iso),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = emeraldPrimary,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                } else {
+
+                // 7-Day / Selected-Day Net Cashflow Badge
+                val netColor = if (abs(activeNet) < 0.005) MaterialTheme.colorScheme.onSurfaceVariant
+                else if (netIsPos) jamaColor else banamColor
+                val netBg = if (abs(activeNet) < 0.005) MaterialTheme.colorScheme.surfaceVariant
+                else if (netIsPos) jamaColor.copy(alpha = 0.14f) else banamColor.copy(alpha = 0.14f)
+                val netSign = when {
+                    activeNet > 0.005 -> "+"
+                    activeNet < -0.005 -> "−"
+                    else -> ""
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = netBg
+                ) {
                     LtrText(
-                        text = "Max: ${UrduUtils.formatAmount(maxVal)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "Net: $netSign${UrduUtils.formatAmount(abs(activeNet))}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = netColor,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
             }
 
-            // Scaled Bars with Subtle Baseline & Tap-to-Inspect
+            // Scaled Animated Gradient Bars with Today Highlight & Tap-to-Inspect
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(104.dp),
+                            .height(106.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.20f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.20f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.42f))
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(126.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .height(132.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.Bottom
                     ) {
                         days.forEach { day ->
                             val isSelected = selectedDayIso == day.iso
-                            val creditFrac = (day.credit / maxVal).toFloat().coerceIn(0f, 1f)
-                            val debitFrac = (day.debit / maxVal).toFloat().coerceIn(0f, 1f)
+                            val isToday = day.iso == todayIso
+                            val targetCreditFrac = if (day.credit > 0.005) max(0.07f, (day.credit / maxVal).toFloat().coerceIn(0f, 1f)) else 0.025f
+                            val targetDebitFrac = if (day.debit > 0.005) max(0.07f, (day.debit / maxVal).toFloat().coerceIn(0f, 1f)) else 0.025f
+                            val animCredit by animateFloatAsState(
+                                targetValue = targetCreditFrac,
+                                animationSpec = tween(durationMillis = 360),
+                                label = "bar_credit_${day.iso}"
+                            )
+                            val animDebit by animateFloatAsState(
+                                targetValue = targetDebitFrac,
+                                animationSpec = tween(durationMillis = 360),
+                                label = "bar_debit_${day.iso}"
+                            )
+
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSelected) emeraldSoftBg.copy(alpha = 0.6f) else Color.Transparent)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        when {
+                                            isSelected -> emeraldSoftBg.copy(alpha = 0.72f)
+                                            isToday -> emeraldSoftBg.copy(alpha = 0.30f)
+                                            else -> Color.Transparent
+                                        }
+                                    )
+                                    .then(
+                                        if (isSelected || isToday) {
+                                            Modifier.border(
+                                                width = 1.dp,
+                                                color = emeraldPrimary.copy(alpha = if (isSelected) 0.55f else 0.25f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                        } else Modifier
+                                    )
                                     .clickable {
                                         selectedDayIso = if (isSelected) null else day.iso
                                     }
-                                    .padding(vertical = 2.dp),
+                                    .padding(vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Bottom
                             ) {
                                 Row(
                                     modifier = Modifier
-                                        .height(100.dp)
-                                        .padding(horizontal = 3.dp),
+                                        .height(98.dp)
+                                        .padding(horizontal = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                                     verticalAlignment = Alignment.Bottom
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .width(9.dp)
-                                            .fillMaxHeight(if (day.credit > 0.005) max(0.06f, creditFrac) else 0.02f)
-                                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                            .background(
-                                                if (day.credit > 0.005) jamaColor
-                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
+                                            .width(11.dp)
+                                            .fillMaxHeight(animCredit)
+                                            .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                                            .then(
+                                                if (day.credit > 0.005) Modifier.background(jamaBrush)
+                                                else Modifier.background(MaterialTheme.colorScheme.outline.copy(alpha = 0.20f))
                                             )
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(9.dp)
-                                            .fillMaxHeight(if (day.debit > 0.005) max(0.06f, debitFrac) else 0.02f)
-                                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                            .background(
-                                                if (day.debit > 0.005) banamColor
-                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
+                                            .width(11.dp)
+                                            .fillMaxHeight(animDebit)
+                                            .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                                            .then(
+                                                if (day.debit > 0.005) Modifier.background(banamBrush)
+                                                else Modifier.background(MaterialTheme.colorScheme.outline.copy(alpha = 0.20f))
                                             )
                                     )
                                 }
                                 Spacer(Modifier.height(5.dp))
                                 Text(
-                                    text = day.label,
+                                    text = if (isToday) tr("آج", "Today") else day.label,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontSize = 10.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) emeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = if (isSelected || isToday) FontWeight.ExtraBold else FontWeight.Medium,
+                                    color = if (isSelected || isToday) emeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // Interactive Selected-Day Inspection Strip + 1-Tap "Open Day"
+            if (selectedDay != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = emeraldSoftBg.copy(alpha = if (isDark) 0.55f else 0.70f),
+                    border = BorderStroke(1.dp, emeraldPrimary.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            LtrText(
+                                text = UrduUtils.formatDisplayDate(selectedDay.iso),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.ExtraBold,
+                                color = emeraldPrimary
+                            )
+                            Text(
+                                text = "${tr("جمع", "Jama")} ${UrduUtils.formatAmount(selectedDay.credit)} · ${tr("بنام", "Banam")} ${UrduUtils.formatAmount(selectedDay.debit)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Surface(
+                            onClick = { onOpenDay(selectedDay.iso) },
+                            shape = RoundedCornerShape(8.dp),
+                            color = emeraldPrimary
+                        ) {
+                            Text(
+                                text = tr("کھولیں →", "Open →"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
                         }
                     }
                 }

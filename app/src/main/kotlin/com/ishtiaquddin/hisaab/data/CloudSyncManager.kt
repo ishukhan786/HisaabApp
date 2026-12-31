@@ -2061,7 +2061,9 @@ class CloudSyncManager(context: Context) {
                             name = recoveredName,
                             mobile = origAcc?.mobile ?: origTrash?.mobile.orEmpty(),
                             address = origAcc?.address ?: origTrash?.address.orEmpty(),
-                            currency = recoveredCurrency
+                            currency = recoveredCurrency,
+                            openedDate = origAcc?.openedDate ?: origTrash?.openedDate.orEmpty(),
+                            openedTime = origAcc?.openedTime ?: origTrash?.openedTime.orEmpty()
                         )
                         codeOwners[safeOrphanCode] = recoveryId
                     }

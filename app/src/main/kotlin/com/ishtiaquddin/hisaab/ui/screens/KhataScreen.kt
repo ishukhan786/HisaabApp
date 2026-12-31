@@ -116,6 +116,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.ishtiaquddin.hisaab.data.BackupManager
 import com.ishtiaquddin.hisaab.data.HisaabState
 import com.ishtiaquddin.hisaab.data.HisaabRepository
@@ -352,7 +353,7 @@ private fun KhataDirectoryView(
 
             // 2. Khata Overview Hero Card (Restored Emerald Gradient Background)
             item {
-                HeroGradientCard(compact = true) {
+                HeroGradientCard(compact = false) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -364,7 +365,7 @@ private fun KhataDirectoryView(
                         ) {
                             Text(
                                 text = tr("کھاتوں کا خلاصہ", "Khata Overview"),
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp),
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
@@ -387,19 +388,19 @@ private fun KhataDirectoryView(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         HeroMetricTile(
-                            label = tr("قابلِ وصول", "Receivable"),
+                            label = tr("کل بنام", "Total Banam"),
                             value = totalReceivablesText,
                             modifier = Modifier.weight(1f),
                             valueColor = Color(0xFFFECACA)
                         )
                         HeroMetricTile(
-                            label = tr("واجب الادا", "Payable"),
+                            label = tr("کل جمع", "Total Jama"),
                             value = totalPayablesText,
                             modifier = Modifier.weight(1f),
                             valueColor = Color(0xFFBBF7D0)
                         )
                         HeroMetricTile(
-                            label = tr("خالص بقایا", "Net Balance"),
+                            label = tr("خالص بقایا", "Baqaya"),
                             value = UrduUtils.formatAmount(netAll.abs()),
                             modifier = Modifier.weight(1f),
                             valueColor = when {
@@ -583,8 +584,8 @@ private fun KhataDirectoryView(
             } else {
                 items(filtered, key = { it.account.id }) { item ->
                     val (badgeBg, badgeFg, statusLabel) = when {
-                        item.netBalance > 0.005 -> Triple(emeraldSoftBg, emeraldAccent, tr("قابلِ وصول", "Receivable"))
-                        item.netBalance < -0.005 -> Triple(payableOrangeBg, payableOrange, tr("واجب الادا", "Payable"))
+                        item.netBalance > 0.005 -> Triple(negativeRedBg, negativeRed, tr("قابلِ وصول", "Receivable"))
+                        item.netBalance < -0.005 -> Triple(emeraldSoftBg, emeraldAccent, tr("واجب الادا", "Payable"))
                         else -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, tr("برابر", "Settled"))
                     }
                     val avatarBg = if (item.isOverdue30Days) negativeRedBg else badgeBg
@@ -613,19 +614,36 @@ private fun KhataDirectoryView(
                     val displayLastDate = when (smartDateLabel) {
                         "Today" -> tr("آج", "Today")
                         "Yesterday" -> tr("کل", "Yesterday")
-                        null -> tr("کوئی اندراج نہیں", "No entries")
+                        null -> {
+                            val opened = item.account.openedDate.trim()
+                            if (opened.isNotBlank()) {
+                                "${tr("کوئی اندراج نہیں", "No entries")} · ${tr("آغاز", "Opened")} ${UrduUtils.formatDisplayDate(opened)}"
+                            } else {
+                                tr("کوئی اندراج نہیں", "No entries")
+                            }
+                        }
                         else -> smartDateLabel
+                    }
+                    val cardBgColor = when {
+                        item.netBalance > 0.005 -> if (isDark) Color(0xFF451A1A).copy(alpha = 0.35f) else Color(0xFFFFF5F5)
+                        item.netBalance < -0.005 -> if (isDark) Color(0xFF064E3B).copy(alpha = 0.28f) else Color(0xFFF0FDF4)
+                        else -> MaterialTheme.colorScheme.surface
+                    }
+                    val cardBorderColor = when {
+                        item.isOverdue30Days -> negativeRed.copy(alpha = 0.30f)
+                        item.netBalance > 0.005 -> negativeRed.copy(alpha = 0.22f)
+                        item.netBalance < -0.005 -> emeraldAccent.copy(alpha = 0.22f)
+                        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
                     }
                     Card(
                         onClick = { viewModel.openKhata(item.account.id) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 1.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        colors = CardDefaults.cardColors(containerColor = cardBgColor),
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (item.isOverdue30Days) negativeRed.copy(alpha = 0.28f)
-                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                            color = cardBorderColor
                         )
                     ) {
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -818,7 +836,9 @@ private fun KhataDirectoryView(
     if (showAccountDialog) {
         KhataAccountDialog(
             initial = null,
-            suggestedCode = UrduUtils.nextKhataCode(state.khataAccounts.map { it.code }),
+            suggestedCode = UrduUtils.nextKhataCode(
+                state.khataAccounts.map { it.code } + state.khataAccountTrash.map { it.code }
+            ),
             onDismiss = { showAccountDialog = false },
             onSave = { acc, onErr ->
                 viewModel.saveKhataAccount(acc, onSuccess = { showAccountDialog = false }, onError = onErr)
@@ -833,7 +853,9 @@ private fun KhataOverviewMetricTile(
     value: String,
     valueColor: Color,
     containerColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    valueFontScale: Float = 1.0f,
+    valueSuffix: String? = null
 ) {
     Surface(
         modifier = modifier,
@@ -844,7 +866,7 @@ private fun KhataOverviewMetricTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -856,13 +878,41 @@ private fun KhataOverviewMetricTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            AutoSizeLtrText(
-                text = value,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                fontWeight = FontWeight.ExtraBold,
-                color = valueColor,
-                minFontSize = 11.sp
-            )
+            if (valueSuffix.isNullOrBlank()) {
+                AutoSizeLtrText(
+                    text = value,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = (13.5f * valueFontScale).sp),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = valueColor,
+                    maxFontSize = (13.5f * valueFontScale).sp,
+                    minFontSize = (10.5f * valueFontScale).sp
+                )
+            } else {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        AutoSizeLtrText(
+                            text = value,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = (13.5f * valueFontScale).sp),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = valueColor,
+                            maxFontSize = (13.5f * valueFontScale).sp,
+                            minFontSize = (10.5f * valueFontScale).sp,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = valueSuffix,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = valueColor.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -930,8 +980,16 @@ private fun KhataDetailView(
     val debitSoftBg = if (isDark) Color(0xFF7F1D1D).copy(alpha = 0.36f) else Color(0xFFFEF2F2)
     val payableOrange = if (isDark) Color(0xFFFB923C) else Color(0xFFEA580C)
     val payableSoftBg = if (isDark) Color(0xFF7C2D12).copy(alpha = 0.38f) else Color(0xFFFFF7ED)
-    val netColor = if (netBalance < -0.005) payableOrange else emeraldAccent
-    val netSoftBg = if (netBalance < -0.005) payableSoftBg else emeraldSoftBg
+    val netColor = when {
+        netBalance > 0.005 -> debitRed
+        netBalance < -0.005 -> emeraldAccent
+        else -> emeraldAccent
+    }
+    val netSoftBg = when {
+        netBalance > 0.005 -> debitSoftBg
+        netBalance < -0.005 -> emeraldSoftBg
+        else -> emeraldSoftBg
+    }
 
     var showEditAccount by remember { mutableStateOf(false) }
     var showCustomerDetails by remember { mutableStateOf(false) }
@@ -1021,8 +1079,23 @@ private fun KhataDetailView(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val headerOpenedIso = remember(account.openedDate, entries) {
+                                        account.openedDate.ifBlank { entries.minOfOrNull { it.date }.orEmpty() }
+                                    }
+                                    val headerOpenedText = remember(headerOpenedIso, account.openedTime) {
+                                        if (headerOpenedIso.isBlank()) ""
+                                        else {
+                                            val dStr = UrduUtils.formatDisplayDate(headerOpenedIso)
+                                            val tStr = UrduUtils.formatDisplayTime(account.openedTime)
+                                            if (account.openedDate.isNotBlank() && tStr.isNotBlank()) "$dStr · $tStr" else dStr
+                                        }
+                                    }
                                     LtrText(
-                                        text = tr("کوڈ: ${account.code}", "Code: ${account.code}"),
+                                        text = if (headerOpenedText.isNotBlank()) {
+                                            "${tr("کوڈ:", "Code:")} ${account.code} · ${tr("آغاز:", "Opened:")} $headerOpenedText"
+                                        } else {
+                                            tr("کوڈ: ${account.code}", "Code: ${account.code}")
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = HisaabGold
@@ -1067,29 +1140,31 @@ private fun KhataDetailView(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             KhataOverviewMetricTile(
-                                label = tr("کل بنام", "Total Debit"),
+                                label = tr("کل بنام", "Total Banam"),
                                 value = UrduUtils.formatAmount(totalDebit),
                                 valueColor = debitRed,
                                 containerColor = debitSoftBg,
                                 modifier = Modifier.weight(1f)
                             )
                             KhataOverviewMetricTile(
-                                label = tr("کل جمع", "Total Credit"),
+                                label = tr("کل جمع", "Total Jama"),
                                 value = UrduUtils.formatAmount(totalCredit),
                                 valueColor = emeraldAccent,
                                 containerColor = emeraldSoftBg,
                                 modifier = Modifier.weight(1f)
                             )
                             KhataOverviewMetricTile(
-                                label = if (netBalance >= 0) {
-                                    tr("قابلِ وصول", "Receivable")
-                                } else {
-                                    tr("واجب الادا", "Payable")
-                                },
+                                label = tr("بقایا", "Baqaya"),
                                 value = UrduUtils.formatAmount(abs(netBalance)),
                                 valueColor = netColor,
                                 containerColor = netSoftBg,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                valueFontScale = if (netBalance >= 0) 1.05f else 1.0f,
+                                valueSuffix = when {
+                                    netBalance > 0.005 -> "Dr"
+                                    netBalance < -0.005 -> "Cr"
+                                    else -> null
+                                }
                             )
                         }
                     }
@@ -1655,8 +1730,12 @@ private fun KhataDetailView(
     }
 
     if (showCustomerDetails) {
+        val effectiveOpenedIso = remember(account.openedDate, entries) {
+            account.openedDate.ifBlank { entries.minOfOrNull { it.date }.orEmpty() }
+        }
         CustomerDetailsBottomSheet(
             account = account,
+            openedIsoDate = effectiveOpenedIso,
             entriesCount = entries.size,
             totalDebit = totalDebit,
             totalCredit = totalCredit,
@@ -2531,6 +2610,12 @@ private fun KhataAccountDialog(
     var mobile by remember { mutableStateOf(initial?.mobile.orEmpty()) }
     var address by remember { mutableStateOf(initial?.address.orEmpty()) }
     var currency by remember { mutableStateOf(initial?.currency ?: "pkr") }
+    val openedDate = remember(initial) {
+        initial?.openedDate?.takeIf { UrduUtils.isValidIsoDate(it) } ?: UrduUtils.todayIso()
+    }
+    val openedTime = remember(initial) {
+        initial?.openedTime?.takeIf { it.isNotBlank() } ?: if (initial == null) UrduUtils.nowTime24() else ""
+    }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -2615,13 +2700,60 @@ private fun KhataAccountDialog(
                         readOnly = true,
                         label = { Text(if (initial == null) tr("کھاتہ کوڈ (خودکار)", "Account Code (Auto)") else tr("کھاتہ کوڈ", "Account Code")) },
                         supportingText = {
-                            if (initial == null) Text(tr("ہر نئے کھاتے کا کوڈ خود بنتا ہے (سال-نمبر)", "Auto-generated code (Year-Number)"))
+                            if (initial == null) Text(tr("ہر نئے کھاتے کا کوڈ خود بنتا ہے (KH-0001)", "Auto-generated code (KH-0001)"))
                         },
                         leadingIcon = { Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (initial == null || initial.openedDate.isNotBlank()) {
+                        val dispOpened = buildString {
+                            append(UrduUtils.formatDisplayDate(openedDate))
+                            val tStr = UrduUtils.formatDisplayTime(openedTime)
+                            if (tStr.isNotBlank()) {
+                                append(" · ")
+                                append(tStr)
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.CalendarMonth,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = tr("کھاتہ آغاز (خودکار)", "Opened (Locked)"),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                LtrText(
+                                    text = dispOpened,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2705,7 +2837,9 @@ private fun KhataAccountDialog(
                                     name = name.trim(),
                                     mobile = mobile.trim(),
                                     address = address.trim(),
-                                    currency = currency
+                                    currency = currency,
+                                    openedDate = openedDate,
+                                    openedTime = openedTime
                                 )
                             ) { err ->
                                 isSaving = false
@@ -3890,6 +4024,7 @@ private fun CompactKhataMetricTile(
 @Composable
 private fun CustomerDetailsBottomSheet(
     account: KhataAccount,
+    openedIsoDate: String,
     entriesCount: Int,
     totalDebit: Double,
     totalCredit: Double,
@@ -3977,6 +4112,18 @@ private fun CustomerDetailsBottomSheet(
                     DetailInfoRow(Icons.Default.Phone, tr("موبائیل نمبر", "Mobile"), account.mobile.ifBlank { tr("درج نہیں", "Not provided") })
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DetailInfoRow(Icons.Default.LocationOn, tr("پتہ / مقام", "Address"), account.address.ifBlank { tr("درج نہیں", "Not provided") })
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    DetailInfoRow(
+                        Icons.Default.CalendarMonth,
+                        tr("کھاتہ کھولنے کی تاریخ و وقت", "Account Opened"),
+                        if (openedIsoDate.isNotBlank()) {
+                            val d = UrduUtils.formatDisplayDate(openedIsoDate)
+                            val t = UrduUtils.formatDisplayTime(account.openedTime)
+                            if (account.openedDate.isNotBlank() && t.isNotBlank()) "$d · $t" else d
+                        } else {
+                            tr("درج نہیں", "Not provided")
+                        }
+                    )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     DetailInfoRow(Icons.Default.People, tr("کل اندراجات", "Total Entries"), entriesCount.toString())
                 }
@@ -4070,64 +4217,212 @@ private fun KhataEntryDetailSheet(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            shape = RoundedCornerShape(20.dp),
-            icon = {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = HisaabDebitRedBg
-                ) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = null,
-                        tint = HisaabDebitRed,
+        Dialog(onDismissRequest = { showDeleteConfirm = false }) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 10.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Gradient Crimson Header
+                    Box(
                         modifier = Modifier
-                            .padding(10.dp)
-                            .size(26.dp)
-                    )
-                }
-            },
-            title = {
-                Text(
-                    tr("اندراج حذف کریں؟", "Delete Entry?"),
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(
-                    tr(
-                        "کیا آپ واقعی یہ اندراج ($formattedAmount) حذف کرنا چاہتے ہیں؟ یہ 30 دن تک ری سائیکل بن میں محفوظ رہے گا۔",
-                        "Are you sure you want to delete this entry ($formattedAmount)? It will stay in the Recycle Bin for 30 days."
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteConfirm = false
-                        onDelete()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = HisaabDebitRed,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(tr("ہاں، حذف کریں", "Yes, Delete"), fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { showDeleteConfirm = false },
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(tr("منسوخ", "Cancel"))
+                            .fillMaxWidth()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xFF991B1B), Color(0xFFDC2626))
+                                )
+                            )
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.18f),
+                                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.35f)),
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = tr("اندراج حذف کریں؟", "Delete Entry?"),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
+                            if (account.name.isNotBlank()) {
+                                Text(
+                                    text = account.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Body: Entry Preview Card + 30-Day Recycle Bin Pill + Action Buttons
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Entry Summary Preview Card
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.28f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = accentColor.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = if (isDebit) tr("بنام (Banam)", "Banam (Debit)") else tr("جمع (Jama)", "Jama (Credit)"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accentColor,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    val dateTimeLabel = buildString {
+                                        append(UrduUtils.formatDisplayDate(entry.date))
+                                        val t = entry.time.trim()
+                                        if (t.isNotEmpty()) {
+                                            append(" · ")
+                                            append(t)
+                                        }
+                                    }
+                                    LtrText(
+                                        text = dateTimeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                LtrText(
+                                    text = "$currSymbol $formattedAmount",
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = accentColor
+                                )
+                                if (entry.detail.isNotBlank()) {
+                                    Text(
+                                        text = entry.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        // 30-Day Recycle Bin Guarantee Strip
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = HisaabAmberBg.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, HisaabAmber.copy(alpha = 0.28f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.RestoreFromTrash,
+                                    contentDescription = null,
+                                    tint = HisaabAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = tr(
+                                        "یہ اندراج 30 دن تک ری سائیکل بن میں محفوظ رہے گا اور آپ اسے واپس بحال کر سکیں گے۔",
+                                        "Saved in Recycle Bin for 30 days — you can restore it anytime."
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        // Action Buttons Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showDeleteConfirm = false },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                            ) {
+                                Text(
+                                    tr("منسوخ", "Cancel"),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    showDeleteConfirm = false
+                                    onDelete()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = HisaabDebitRed,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    tr("ہاں، حذف کریں", "Yes, Delete"),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        )
+        }
     }
 
     ModalBottomSheet(
