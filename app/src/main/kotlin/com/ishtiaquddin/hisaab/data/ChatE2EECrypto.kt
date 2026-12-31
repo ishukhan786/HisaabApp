@@ -40,7 +40,7 @@ sealed class ChatDecryptionResult {
 object ChatE2EECrypto {
     const val PROTOCOL_VERSION = 1
     private const val PREFIX = "E2EE1:"
-    private val VERSIONED_PREFIX_REGEX = Regex("^E2EE(\\d+):.*")
+    private val VERSIONED_PREFIX_REGEX = Regex("^E2EE(\\d+):")
     private const val MEDIA_PREFIX = "MEDIA1:"
     private const val GCM_IV_LEN = 12
     private const val GCM_TAG_LEN_BYTES = 16
@@ -56,7 +56,7 @@ object ChatE2EECrypto {
 
     fun isEncryptedPayload(text: String): Boolean = text.startsWith(PREFIX)
 
-    fun hasAnyVersionedEncryptionPrefix(text: String): Boolean = VERSIONED_PREFIX_REGEX.matches(text)
+    fun hasAnyVersionedEncryptionPrefix(text: String): Boolean = VERSIONED_PREFIX_REGEX.containsMatchIn(text)
 
     /**
      * Validates that [pubBase64] is a well-formed X.509 EC public key using the exact

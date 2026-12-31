@@ -26,6 +26,7 @@ object SecureCredentialStore {
     private const val IV_BYTES = 12
     internal const val ENCRYPTED_PREFIX = "enc_v1:"
 
+    @Synchronized
     private fun getOrCreateKeystoreKey(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
@@ -105,6 +106,10 @@ object SecureCredentialStore {
         }
         return raw
     }
+
+    /** True if a raw (possibly encrypted) entry exists under [key], even if Keystore decryption later fails. */
+    fun hasRawEntry(prefs: SharedPreferences, key: String): Boolean =
+        !prefs.getString(key, "").isNullOrBlank()
 
     fun removeSecret(prefs: SharedPreferences, key: String) {
         prefs.edit().remove(key).apply()

@@ -34,6 +34,8 @@ class PusherChatSocket(
         .pingInterval(45, TimeUnit.SECONDS)
         .build()
 
+    private val stateLock = Any()
+
     @Volatile
     private var webSocket: WebSocket? = null
     @Volatile
@@ -52,22 +54,37 @@ class PusherChatSocket(
 
     fun connect(key: String, cluster: String, channelName: String) {
         if (key.isBlank() || cluster.isBlank() || channelName.isBlank()) return
-        if (shouldRun && webSocket != null &&
-            activeKey == key && activeCluster == cluster && activeChannel == channelName
-        ) {
-            return
+        val gen: Long
+        synchronized(stateLock) {
+            if (shouldRun && webSocket != null &&
+                activeKey == key && activeCluster == cluster && activeChannel == channelName
+            ) {
+                return
+            }
+            disconnectLocked()
+            activeKey = key
+            activeCluster = cluster
+            activeChannel = channelName
+            shouldRun = true
+            reconnectAttempt = 0
+            gen = ++connectionGeneration
         }
-        disconnect()
-        activeKey = key
-        activeCluster = cluster
-        activeChannel = channelName
-        shouldRun = true
-        reconnectAttempt = 0
-        val gen = ++connectionGeneration
         openSocket(gen)
     }
 
     fun disconnect() {
+        synchronized(stateLock) {
+            disconnectLocked()
+        }
+    }
+
+    fun shutdown() {
+        disconnect()
+        runCatching { client.dispatcher.executorService.shutdown() }
+        runCatching { client.connectionPool.evictAll() }
+    }
+
+    private fun disconnectLocked() {
         shouldRun = false
         connectionGeneration++
         reconnectJob?.cancel()
@@ -79,51 +96,75 @@ class PusherChatSocket(
     }
 
     private fun openSocket(gen: Long) {
-        if (!shouldRun || gen != connectionGeneration) return
-        val url = "wss://ws-$activeCluster.pusher.com/app/$activeKey?protocol=7&client=android&version=1.0"
+        val url: String
+        synchronized(stateLock) {
+            if (!shouldRun || gen != connectionGeneration) return
+            url = "wss://ws-$activeCluster.pusher.com/app/$activeKey?protocol=7&client=android&version=1.0"
+        }
         val req = Request.Builder().url(url).build()
-        webSocket = client.newWebSocket(req, object : WebSocketListener() {
+        val ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (gen != connectionGeneration || !shouldRun) return
                 handleIncomingFrame(webSocket, text, gen)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (gen != connectionGeneration) return
-                if (this@PusherChatSocket.webSocket === webSocket) this@PusherChatSocket.webSocket = null
-                pingJob?.cancel()
+                synchronized(stateLock) {
+                    if (gen != connectionGeneration) return
+                    if (this@PusherChatSocket.webSocket === webSocket) this@PusherChatSocket.webSocket = null
+                    pingJob?.cancel()
+                    pingJob = null
+                }
                 scheduleReconnect(gen)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (gen != connectionGeneration) return
-                if (this@PusherChatSocket.webSocket === webSocket) this@PusherChatSocket.webSocket = null
-                pingJob?.cancel()
+                synchronized(stateLock) {
+                    if (gen != connectionGeneration) return
+                    if (this@PusherChatSocket.webSocket === webSocket) this@PusherChatSocket.webSocket = null
+                    pingJob?.cancel()
+                    pingJob = null
+                }
                 scheduleReconnect(gen)
             }
         })
+        synchronized(stateLock) {
+            if (!shouldRun || gen != connectionGeneration) {
+                ws.close(1000, "Stale connection")
+            } else {
+                webSocket = ws
+            }
+        }
     }
 
     private fun startPingLoop(ws: WebSocket, gen: Long) {
-        pingJob?.cancel()
-        pingJob = scope.launch(Dispatchers.IO) {
-            while (isActive && shouldRun && gen == connectionGeneration && webSocket === ws) {
-                delay(60_000L)
-                if (!shouldRun || gen != connectionGeneration || webSocket !== ws) break
-                runCatching { ws.send("""{"event":"pusher:ping","data":{}}""") }
+        synchronized(stateLock) {
+            if (!shouldRun || gen != connectionGeneration || webSocket !== ws) return
+            pingJob?.cancel()
+            pingJob = scope.launch(Dispatchers.IO) {
+                while (isActive && shouldRun && gen == connectionGeneration && webSocket === ws) {
+                    delay(60_000L)
+                    if (!shouldRun || gen != connectionGeneration || webSocket !== ws) break
+                    runCatching { ws.send("""{"event":"pusher:ping","data":{}}""") }
+                }
             }
         }
     }
 
     private fun scheduleReconnect(gen: Long) {
-        if (!shouldRun || gen != connectionGeneration) return
-        reconnectJob?.cancel()
-        reconnectJob = scope.launch(Dispatchers.IO) {
+        synchronized(stateLock) {
+            if (!shouldRun || gen != connectionGeneration) return
+            reconnectJob?.cancel()
             val delayMs = (2_000L * (1L shl reconnectAttempt.coerceAtMost(4))).coerceAtMost(30_000L)
             reconnectAttempt++
-            delay(delayMs)
-            if (shouldRun && isActive && gen == connectionGeneration && webSocket == null) {
-                openSocket(gen)
+            reconnectJob = scope.launch(Dispatchers.IO) {
+                delay(delayMs)
+                val shouldOpen = synchronized(stateLock) {
+                    shouldRun && isActive && gen == connectionGeneration && webSocket == null
+                }
+                if (shouldOpen) {
+                    openSocket(gen)
+                }
             }
         }
     }
@@ -136,23 +177,33 @@ class PusherChatSocket(
             val dataRaw = frame.optString("data", "")
             when (event) {
                 "pusher:connection_established" -> {
-                    reconnectAttempt = 0
+                    val channel = synchronized(stateLock) {
+                        reconnectAttempt = 0
+                        activeChannel
+                    }
                     startPingLoop(ws, gen)
                     val socketId = JSONObject(dataRaw).optString("socket_id", "")
                     if (socketId.isNotBlank()) {
-                        val channel = activeChannel
                         scope.launch(Dispatchers.IO) {
-                            authenticateChannel(socketId, channel).onSuccess { authToken ->
-                                if (!shouldRun || gen != connectionGeneration || webSocket !== ws) return@onSuccess
-                                val sub = JSONObject().apply {
-                                    put("event", "pusher:subscribe")
-                                    put("data", JSONObject().apply {
-                                        put("channel", channel)
-                                        put("auth", authToken)
-                                    })
-                                }.toString()
-                                ws.send(sub)
-                            }
+                            authenticateChannel(socketId, channel).fold(
+                                onSuccess = { authToken ->
+                                    if (!shouldRun || gen != connectionGeneration || webSocket !== ws) return@fold
+                                    val sub = JSONObject().apply {
+                                        put("event", "pusher:subscribe")
+                                        put("data", JSONObject().apply {
+                                            put("channel", channel)
+                                            put("auth", authToken)
+                                        })
+                                    }.toString()
+                                    ws.send(sub)
+                                },
+                                onFailure = {
+                                    // Close socket so onClosed triggers exponential backoff reconnect instead of hanging unsubscribed
+                                    if (shouldRun && gen == connectionGeneration && webSocket === ws) {
+                                        ws.close(1011, "Channel auth failed")
+                                    }
+                                }
+                            )
                         }
                     }
                 }

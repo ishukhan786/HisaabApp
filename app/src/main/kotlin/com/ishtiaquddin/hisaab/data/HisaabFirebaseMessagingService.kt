@@ -5,7 +5,9 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -15,6 +17,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 class HisaabFirebaseMessagingService : FirebaseMessagingService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
@@ -28,9 +35,12 @@ class HisaabFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-        val fromUsername = message.data["fromUsername"].orEmpty().trim()
         val cloudSync = CloudSyncManager(applicationContext)
-        if (cloudSync.isEnabled && fromUsername.isNotBlank()) {
+        // Never post notifications or expose sender/body when no account is signed in
+        if (!cloudSync.isEnabled) return
+
+        val fromUsername = message.data["fromUsername"].orEmpty().trim()
+        if (fromUsername.isNotBlank()) {
             serviceScope.launch { cloudSync.ackChatDelivered(fromUsername) }
         }
         // When app is already open in foreground, Pusher + ChatSoundPlayer handle incoming messages cleanly.
@@ -44,7 +54,7 @@ class HisaabFirebaseMessagingService : FirebaseMessagingService() {
         val senderPubKey = message.data["senderPublicKey"].orEmpty().trim()
 
         // 1. If the FCM data payload carries E2EE1 ciphertext + sender key, decrypt locally on-device.
-        if (ChatE2EECrypto.isEncryptedPayload(rawBody) && fromUsername.isNotBlank() && cloudSync.isEnabled) {
+        if (ChatE2EECrypto.isEncryptedPayload(rawBody) && fromUsername.isNotBlank()) {
             val dec = ChatNotificationWorker.decryptNotificationPayloadLocally(
                 cloudSync = cloudSync,
                 peerUsername = fromUsername,
@@ -62,39 +72,48 @@ class HisaabFirebaseMessagingService : FirebaseMessagingService() {
             }
         }
 
-        // 2. If server sent a generic placeholder ("New encrypted message") and we have an active session,
-        //    fetch the unread thread briefly (<= 3s) and decrypt the actual message locally on-device.
-        if (cloudSync.isEnabled && fromUsername.isNotBlank() &&
+        // 2. If server sent a generic placeholder ("New encrypted message"), fetch unread threads
+        //    synchronously within a bounded 3s timeout on this background FCM thread so Doze cannot drop it.
+        if (fromUsername.isNotBlank() &&
             (rawBody.isBlank() || rawBody.equals("New encrypted message", ignoreCase = true) || ChatE2EECrypto.isEncryptedPayload(rawBody))
         ) {
-            serviceScope.launch {
-                val threads = withTimeoutOrNull(3_000L) {
+            val threads = runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(3_000L) {
                     cloudSync.fetchChatThreads().getOrNull()?.first
                 }
-                val match = threads?.find { it.username.equals(fromUsername, ignoreCase = true) }
-                if (match != null && match.unreadCount > 0) {
-                    val (t, b) = ChatNotificationWorker.formatNotificationContent(
-                        unreadThreads = listOf(match),
-                        encryptionModeProvider = { peer ->
-                            cloudSync.getConversationEncryptionMode(cloudSync.loggedInUsername, peer)
-                        },
-                        decryptPreview = { peer, peerPub, payload ->
-                            ChatNotificationWorker.decryptNotificationPayloadLocally(cloudSync, peer, peerPub, payload)
-                        }
-                    )
-                    ChatNotificationWorker.showNotification(applicationContext, t, b)
-                } else {
-                    ChatNotificationWorker.showNotification(applicationContext, notifTitle, "New encrypted message")
-                }
+            }
+            val unread = threads?.filter { it.unreadCount > 0 }.orEmpty()
+            val match = unread.find { it.username.equals(fromUsername, ignoreCase = true) }
+            if (match != null) {
+                val (t, b) = ChatNotificationWorker.formatNotificationContent(
+                    unreadThreads = listOf(match),
+                    encryptionModeProvider = { peer ->
+                        cloudSync.getConversationEncryptionMode(cloudSync.loggedInUsername, peer)
+                    },
+                    decryptPreview = { peer, peerPub, payload ->
+                        ChatNotificationWorker.decryptNotificationPayloadLocally(cloudSync, peer, peerPub, payload)
+                    }
+                )
+                ChatNotificationWorker.showNotification(applicationContext, t, b)
+                ChatNotificationWorker.recordNotifiedUnreadThreads(applicationContext, unread)
+            } else {
+                ChatNotificationWorker.showNotification(applicationContext, notifTitle, "New encrypted message")
             }
             return
         }
 
-        val notifBody = rawBody.takeIf {
-            it.isNotBlank() &&
-                !ChatE2EECrypto.isEncryptedPayload(it) &&
-                !ChatE2EECrypto.hasAnyVersionedEncryptionPrefix(it)
-        } ?: "New encrypted message"
+        // 3. Fallback: only show non-E2EE plaintext in explicit LEGACY_COMPAT conversations
+        val isLegacy = fromUsername.isNotBlank() &&
+            cloudSync.getConversationEncryptionMode(cloudSync.loggedInUsername, fromUsername) == ChatEncryptionMode.LEGACY_COMPAT
+        val notifBody = if (isLegacy) {
+            rawBody.takeIf {
+                it.isNotBlank() &&
+                    !ChatE2EECrypto.isEncryptedPayload(it) &&
+                    !ChatE2EECrypto.hasAnyVersionedEncryptionPrefix(it)
+            } ?: "New encrypted message"
+        } else {
+            "New encrypted message"
+        }
         ChatNotificationWorker.showNotification(applicationContext, notifTitle, notifBody)
     }
 }

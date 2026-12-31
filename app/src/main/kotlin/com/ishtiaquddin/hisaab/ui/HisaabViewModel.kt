@@ -788,10 +788,21 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private val _todayIso = MutableStateFlow(UrduUtils.todayIso())
+    val todayIso: StateFlow<String> = _todayIso.asStateFlow()
+
+    @Volatile
+    private var sessionGeneration: Long = 0L
+
+    private fun isSafeMediaId(mediaId: String): Boolean =
+        SAFE_MEDIA_ID_REGEX.matches(mediaId)
+
     /**
      * Silent auto-unlock check while typing on the PIN keypad:
      * unlocks immediately (with soft unlock tone) as soon as the entered digits exactly match
      * the saved PIN, without penalizing users with 5–8 digit PINs mid-entry.
+     * When the candidate reaches the saved PIN length and mismatches, records a failed attempt
+     * in [PinAttemptLimiter] so brute-force via Clear/Backspace cannot bypass lockout.
      */
     fun tryAutoUnlockAppLockPin(input: String): Boolean {
         val nowMs = System.currentTimeMillis()
@@ -799,17 +810,30 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val clean = UrduUtils.normalizeDigits(input).trim()
         if (clean.length < 4) return false
         val saved = SecureCredentialStore.getSecret(appLockPrefs, "pin_sec")
-        if (saved.isBlank() || clean.length != saved.length) return false
+        if (saved.isBlank() || clean.length < saved.length) return false
         val matched = java.security.MessageDigest.isEqual(
             clean.toByteArray(Charsets.UTF_8),
             saved.toByteArray(Charsets.UTF_8)
         )
-        if (!matched) return false
+        if (!matched) {
+            recordPinFailure(nowMs)
+            return false
+        }
         resetPinAttempts()
         recordUnlockedActivityTimestamp(nowMs)
         chatSounds.playPinUnlock()
         _isAppLocked.value = false
         return true
+    }
+
+    private fun recordPinFailure(nowMs: Long) {
+        val (nextAttempts, nextLockoutUntil) = PinAttemptLimiter.recordFailure(_appLockFailedAttempts.value, nowMs)
+        appLockPrefs.edit()
+            .putInt("pin_failed_attempts", nextAttempts)
+            .putLong("pin_lockout_until_ms", nextLockoutUntil)
+            .commit()
+        _appLockFailedAttempts.value = nextAttempts
+        _appLockoutUntilMs.value = nextLockoutUntil
     }
 
     fun verifyAppLockPin(input: String): Boolean {
@@ -818,20 +842,18 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         if (remaining > 0L) return false
         val saved = SecureCredentialStore.getSecret(appLockPrefs, "pin_sec")
         val clean = UrduUtils.normalizeDigits(input).trim()
-        if (saved.isNotBlank() && clean == saved) {
+        val matched = saved.isNotBlank() && java.security.MessageDigest.isEqual(
+            clean.toByteArray(Charsets.UTF_8),
+            saved.toByteArray(Charsets.UTF_8)
+        )
+        if (matched) {
             resetPinAttempts()
             recordUnlockedActivityTimestamp(nowMs)
             chatSounds.playPinUnlock()
             _isAppLocked.value = false
             return true
         }
-        val (nextAttempts, nextLockoutUntil) = PinAttemptLimiter.recordFailure(_appLockFailedAttempts.value, nowMs)
-        appLockPrefs.edit()
-            .putInt("pin_failed_attempts", nextAttempts)
-            .putLong("pin_lockout_until_ms", nextLockoutUntil)
-            .commit()
-        _appLockFailedAttempts.value = nextAttempts
-        _appLockoutUntilMs.value = nextLockoutUntil
+        recordPinFailure(nowMs)
         return false
     }
 
@@ -994,7 +1016,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     val savedLocalName = appLockPrefs.getString("local_offline_username", "Offline").orEmpty().ifBlank { "Offline" }
                     _loggedInUsername.value = savedLocalName
                 }
-                if (_isAppLocked.value && SecureCredentialStore.getSecret(appLockPrefs, "pin_sec").isBlank()) {
+                // Fail-closed: only unlock if NO raw PIN entry exists; if an encrypted entry exists
+                // and Keystore decryption fails transiently, remain locked so recovery uses account password.
+                if (_isAppLocked.value && !SecureCredentialStore.hasRawEntry(appLockPrefs, "pin_sec")) {
                     _isAppLocked.value = false
                 }
                 // Preload SoundPool tones (including PIN unlock click) off the main thread
@@ -1632,9 +1656,13 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 val tab = _filters.value.activeTab
                 val peer = _activeChatPeer.value
                 val wsLive = pusherSocket.isConnected
+                val gen = sessionGeneration
                 when {
                     tab == MainTab.CHAT && peer != null -> {
                         cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
+                            if (gen != sessionGeneration || !_activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                                return@onSuccess
+                            }
                             if (resp.peerPublicKey.isNotBlank() && resp.peerPublicKey != _chatPeerPublicKey.value) {
                                 applyVerifiedPeerPublicKey(peer, resp.peerPublicKey)
                             }
@@ -1642,6 +1670,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                             val prevIds = _chatMessages.value.mapTo(mutableSetOf()) { it.id }
                             val nextMsgs = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
                                 .filterNot { it.id in hidden }
+                            if (gen != sessionGeneration || !_activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                                return@onSuccess
+                            }
                             if (_chatMessages.value != nextMsgs) {
                                 if (prevIds.isNotEmpty() && nextMsgs.any { !it.fromMe && it.id !in prevIds }) {
                                     chatSounds.playIncomingMessage()
@@ -1663,7 +1694,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     tab == MainTab.CHAT -> {
                         cloudSync.fetchChatThreads().onSuccess { (threads, unread) ->
+                            if (gen != sessionGeneration || !_isLoggedIn.value) return@onSuccess
                             val nextThreads = decryptThreadList(threads)
+                            if (gen != sessionGeneration || !_isLoggedIn.value) return@onSuccess
                             if (_chatThreads.value != nextThreads) {
                                 _chatThreads.value = nextThreads
                                 val me = _loggedInUsername.value
@@ -1706,13 +1739,16 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshChatThreads() {
         preloadCachedChatThreadsIfEmpty()
         if (!cloudSync.isEnabled) return
+        val gen = sessionGeneration
         launchSafely {
             val showSpinner = _chatThreads.value.isEmpty()
             if (showSpinner) _chatLoading.value = true
             try {
                 ensureAndUploadChatKey()
                 cloudSync.fetchChatThreads().onSuccess { (threads, unread) ->
+                    if (gen != sessionGeneration || !_isLoggedIn.value) return@onSuccess
                     val nextThreads = decryptThreadList(threads)
+                    if (gen != sessionGeneration || !_isLoggedIn.value) return@onSuccess
                     _chatThreads.value = nextThreads
                     _chatUnreadTotal.value = unread
                     val me = _loggedInUsername.value
@@ -1794,17 +1830,24 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshActiveChat(showSpinner: Boolean = _chatMessages.value.isEmpty()) {
         val peer = _activeChatPeer.value ?: return
         if (!cloudSync.isEnabled) return
+        val gen = sessionGeneration
         launchSafely {
             if (showSpinner) _chatLoading.value = true
             try {
                 ensureAndUploadChatKey()
                 cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
+                    if (gen != sessionGeneration || !_activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                        return@onSuccess
+                    }
                     if (resp.peerPublicKey.isNotBlank() && resp.peerPublicKey != _chatPeerPublicKey.value) {
                         applyVerifiedPeerPublicKey(peer, resp.peerPublicKey)
                     }
                     val hidden = getHiddenMessageIds()
                     val nextMsgs = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
                         .filterNot { it.id in hidden }
+                    if (gen != sessionGeneration || !_activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                        return@onSuccess
+                    }
                     if (_chatMessages.value != nextMsgs) {
                         _chatMessages.value = nextMsgs
                     }
@@ -1863,7 +1906,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        pusherSocket.shutdown()
         chatSounds.release()
+        runCatching { chatMediaDb.close() }
         super.onCleared()
     }
 
@@ -1956,16 +2001,21 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         )
         _chatMessages.update { it + optimisticMsg }
 
+        val gen = sessionGeneration
         launchSafely {
             ensureAndUploadChatKey()
             val myKeys = withContext(Dispatchers.Default) { getCachedChatKeyPair(me) }
             val peerPub = resolveVerifiedPeerKeyForSending(peer).getOrElse { err ->
-                _chatMessages.update { list -> list.filterNot { it.id == tempId } }
+                if (gen == sessionGeneration && _activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                    _chatMessages.update { list -> list.filterNot { it.id == tempId } }
+                }
                 showMessage(err.message ?: msg("سیکیورٹی کی کی تصدیق ناکام", "Peer key verification failed"))
                 return@launchSafely
             }
             if (myKeys == null) {
-                _chatMessages.update { list -> list.filterNot { it.id == tempId } }
+                if (gen == sessionGeneration && _activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                    _chatMessages.update { list -> list.filterNot { it.id == tempId } }
+                }
                 showMessage(msg("انکرپشن کی دستیاب نہیں ہے", "Local encryption key unavailable"))
                 return@launchSafely
             }
@@ -1979,23 +2029,31 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             cloudSync.enforceStrictConversationMode(me, peer)
-            _chatEncryptionMode.value = ChatEncryptionMode.STRICT_E2EE
+            if (gen == sessionGeneration && _activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                _chatEncryptionMode.value = ChatEncryptionMode.STRICT_E2EE
+            }
             lastTypingHeartbeatMs = 0L
             cloudSync.sendChatMessage(peer, encryptedPayload).fold(
                 onSuccess = { sent ->
                     val confirmed = sent.copy(text = plaintextToEncrypt)
-                    _chatMessages.update { list ->
-                        val withoutTemp = list.filterNot { it.id == tempId }
-                        if (withoutTemp.any { it.id == confirmed.id }) withoutTemp
-                        else withoutTemp + confirmed
-                    }
-                    chatHistoryCache[chatCacheKey(peer)] = _chatMessages.value
-                    withContext(Dispatchers.IO) {
-                        chatMediaDb.upsertCachedChatMessage(me, peer, confirmed)
+                    if (gen == sessionGeneration && _loggedInUsername.value == me) {
+                        if (_activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                            _chatMessages.update { list ->
+                                val withoutTemp = list.filterNot { it.id == tempId }
+                                if (withoutTemp.any { it.id == confirmed.id }) withoutTemp
+                                else withoutTemp + confirmed
+                            }
+                            chatHistoryCache[chatCacheKey(peer)] = _chatMessages.value
+                        }
+                        withContext(Dispatchers.IO) {
+                            chatMediaDb.upsertCachedChatMessage(me, peer, confirmed)
+                        }
                     }
                 },
                 onFailure = { err ->
-                    _chatMessages.update { list -> list.filterNot { it.id == tempId } }
+                    if (gen == sessionGeneration && _activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                        _chatMessages.update { list -> list.filterNot { it.id == tempId } }
+                    }
                     showMessage(err.message ?: msg("پیغام نہیں بھیجا جا سکا", "Could not send message"))
                 }
             )
@@ -2175,18 +2233,30 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         cloudSync.enforceStrictConversationMode(me, peer)
         _chatEncryptionMode.value = ChatEncryptionMode.STRICT_E2EE
         lastTypingHeartbeatMs = 0L
+        val gen = sessionGeneration
         cloudSync.sendChatMedia(peer, mediaType, durationMs, encryptedPayload).fold(
             onSuccess = { (mediaId, sentMsg) ->
+                if (!isSafeMediaId(mediaId)) {
+                    showMessage(msg("غلط میڈیا آئی ڈی", "Invalid media identifier"))
+                    return@fold
+                }
                 val savedPath = withContext(Dispatchers.IO) {
                     val dir = java.io.File(getApplication<Application>().filesDir, "chat_media").apply { mkdirs() }
                     val file = java.io.File(dir, "$mediaId.$fileExt")
+                    require(file.canonicalPath.startsWith(dir.canonicalPath + java.io.File.separator)) {
+                        "Unsafe media file path"
+                    }
                     file.writeBytes(plainBytes)
                     chatMediaDb.saveChatMedia(mediaId, peer, mediaType, durationMs, file.absolutePath)
                     file.absolutePath
                 }
-                _chatMediaPaths.update { it + (mediaId to savedPath) }
-                _chatMessages.update { list ->
-                    if (list.any { it.id == sentMsg.id }) list else list + sentMsg
+                if (gen == sessionGeneration && _loggedInUsername.value == me) {
+                    _chatMediaPaths.update { it + (mediaId to savedPath) }
+                    if (_activeChatPeer.value.equals(peer, ignoreCase = true)) {
+                        _chatMessages.update { list ->
+                            if (list.any { it.id == sentMsg.id }) list else list + sentMsg
+                        }
+                    }
                 }
             },
             onFailure = { err ->
@@ -2202,7 +2272,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         peerUsername: String,
         isFromMe: Boolean
     ) {
-        if (mediaId.isBlank()) return
+        if (!isSafeMediaId(mediaId)) {
+            _chatMediaUnavailable.update { it + mediaId }
+            return
+        }
         val existing = _chatMediaPaths.value[mediaId]
         if (!existing.isNullOrBlank() && java.io.File(existing).exists()) return
         viewModelScope.launch {
@@ -2262,6 +2335,9 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching {
                     val dir = java.io.File(getApplication<Application>().filesDir, "chat_media").apply { mkdirs() }
                     val file = java.io.File(dir, "$mediaId.$ext")
+                    require(file.canonicalPath.startsWith(dir.canonicalPath + java.io.File.separator)) {
+                        "Unsafe media file path"
+                    }
                     file.writeBytes(plainBytes)
                     chatMediaDb.saveChatMedia(mediaId, peerUsername, mediaType, durationMs, file.absolutePath)
                     file.absolutePath
@@ -2356,9 +2432,14 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         ChatNotificationWorker.isAppInForeground = foreground
         val nowMs = System.currentTimeMillis()
         if (foreground) {
+            val freshToday = UrduUtils.todayIso()
+            if (_todayIso.value != freshToday) {
+                _todayIso.value = freshToday
+            }
             if (wasBackgroundedForLock) {
                 val elapsed = (nowMs - backgroundedAtMs).coerceAtLeast(0L)
-                val hasPin = SecureCredentialStore.getSecret(appLockPrefs, "pin_sec").isNotBlank()
+                // Fail-closed: treat any persisted raw PIN entry as having a PIN even if Keystore is transiently unavailable
+                val hasPin = SecureCredentialStore.hasRawEntry(appLockPrefs, "pin_sec")
                 val shouldLock = AppLockPolicy.shouldLockOnForegroundReturn(
                     isLoggedIn = _isLoggedIn.value || _isLocalOfflineMode.value,
                     appLockEnabled = _appLockEnabled.value,
@@ -2517,6 +2598,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         backupToGoogleDriveSyncForLogout()
                     },
                     clearLocalAndSignOut = {
+                        sessionGeneration++
                         pollJob?.cancel()
                         chatPollJob?.cancel()
                         typingClearJob?.cancel()
@@ -2752,10 +2834,24 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         onError: (String) -> Unit
     ) {
         if (!guardWritable(onError)) return
+        val prevUser = _loggedInUsername.value
         viewModelScope.launch {
             cloudSync.changeCredentials(currentPassword, newUsername, newPassword).fold(
                 onSuccess = { updatedUser ->
+                    val effectivePassword = newPassword.ifBlank { currentPassword }
+                    withContext(Dispatchers.IO) {
+                        val nextHash = OfflinePasswordVerifier.createHash(updatedUser, effectivePassword)
+                        SecureCredentialStore.putSecret(appLockPrefs, "offline_pwd_hash", nextHash)
+                    }
                     _loggedInUsername.value = updatedUser
+                    if (!updatedUser.equals(prevUser, ignoreCase = true)) {
+                        sessionGeneration++
+                        cachedChatKeyPair = null
+                        chatKeyUploadedForUser = ""
+                        syncDriveUserState(updatedUser)
+                        pusherSocket.disconnect()
+                        connectPusherIfConfigured()
+                    }
                     showMessage(msg("✓ اکاؤنٹ (یوزر نیم / پاس ورڈ) کامیابی سے تبدیل ہو گیا", "✓ Account credentials updated successfully"))
                     onSuccess()
                 },
@@ -2805,7 +2901,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         val user = _loggedInUsername.value
         detachedBackupScope.launch {
             try {
-                runCatching {
+                try {
                     val json = BackupManager.exportToDesktopV4Json(snapshot, regDate)
                     driveBackup.uploadBackup(
                         jsonContent = json,
@@ -2817,6 +2913,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         _driveLastBackupAt.value = driveBackup.lastDriveBackupAt
                         repository.markBackupCompleted()
                     }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort close flush; dirty flag remains set for next retry
                 }
             } finally {
                 driveUploadInFlight.set(false)
@@ -3030,7 +3130,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
         onDuplicate: (RegisterEntry) -> Unit = {}
     ) {
         if (!guardWritable(onError)) return
-        if (!registerSaveInFlight.compareAndSet(false, true)) return
+        if (!registerSaveInFlight.compareAndSet(false, true)) {
+            onError(msg("محفوظ کیا جا رہا ہے، براہِ کرم انتظار کریں", "Save already in progress, please wait"))
+            return
+        }
         launchSafely {
             try {
                 repository.upsertRegisterEntry(entry).fold(
@@ -3169,7 +3272,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveKhataAccount(account: KhataAccount, onSuccess: () -> Unit = {}, onError: (String) -> Unit = {}) {
         if (!guardWritable(onError)) return
-        if (!khataAccountSaveInFlight.compareAndSet(false, true)) return
+        if (!khataAccountSaveInFlight.compareAndSet(false, true)) {
+            onError(msg("محفوظ کیا جا رہا ہے، براہِ کرم انتظار کریں", "Save already in progress, please wait"))
+            return
+        }
         launchSafely {
             try {
                 repository.upsertKhataAccount(account).fold(
@@ -3780,6 +3886,7 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
+        private val SAFE_MEDIA_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,128}$")
         private const val SYNC_INTERVAL_MS = 15_000L
         private const val SYNC_MAX_BACKOFF_MS = 5 * 60_000L
         private const val CASH_COUNT_DEBOUNCE_MS = 600L

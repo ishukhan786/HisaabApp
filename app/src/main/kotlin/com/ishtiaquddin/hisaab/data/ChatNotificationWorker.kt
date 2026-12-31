@@ -35,6 +35,9 @@ class ChatNotificationWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (isAppInForeground) {
+            return Result.success()
+        }
         val cloudSync = CloudSyncManager(applicationContext)
         if (!cloudSync.isEnabled) {
             return Result.success()
@@ -103,6 +106,12 @@ class ChatNotificationWorker(
             WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
             saveFingerprint(context, "")
             clearNotification(context)
+        }
+
+        internal fun recordNotifiedUnreadThreads(context: Context, unread: List<ChatThreadSummary>) {
+            if (unread.isNotEmpty()) {
+                saveFingerprint(context, computeUnreadFingerprint(unread))
+            }
         }
 
         fun clearNotification(context: Context) {

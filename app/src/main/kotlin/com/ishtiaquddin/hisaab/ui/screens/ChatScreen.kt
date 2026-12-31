@@ -613,23 +613,28 @@ private fun ChatConversationView(
     }
 
     fun startVoiceRecording() {
+        runCatching { activeRecorder?.release() }
+        activeRecorder = null
+        activeRecordingFile = null
+        var recorder: MediaRecorder? = null
+        var outFile: File? = null
         runCatching {
             onPlayVoiceStartTone()
-            val outFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
-            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            outFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+            recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
             } else {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
             }
-            recorder.apply {
+            recorder!!.apply {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioEncodingBitRate(32000)
                 setAudioSamplingRate(16000)
                 setMaxDuration(60_000)
-                setOutputFile(outFile.absolutePath)
+                setOutputFile(outFile!!.absolutePath)
                 prepare()
                 start()
             }
@@ -639,7 +644,8 @@ private fun ChatConversationView(
             recordingSeconds = 0
             isRecordingVoice = true
         }.onFailure {
-            runCatching { activeRecorder?.release() }
+            runCatching { recorder?.release() }
+            runCatching { outFile?.delete() }
             activeRecorder = null
             activeRecordingFile = null
             isRecordingVoice = false
@@ -748,9 +754,9 @@ private fun ChatConversationView(
             val lastMsgIsMine = messages.lastOrNull()?.fromMe == true
             if (!initialScrollDone) {
                 initialScrollDone = true
-                runCatching { listState.scrollToItem(total - 1) }
+                listState.scrollToItem(total - 1)
             } else if (isAtBottom || lastMsgIsMine) {
-                runCatching { listState.animateScrollToItem(total - 1) }
+                listState.animateScrollToItem(total - 1)
             }
         }
     }
@@ -1089,7 +1095,7 @@ private fun ChatConversationView(
                             val total = groupedItems.size + if (isTyping) 1 else 0
                             if (total > 0) {
                                 coroutineScope.launch {
-                                    runCatching { listState.animateScrollToItem(total - 1) }
+                                    listState.animateScrollToItem(total - 1)
                                 }
                             }
                         },
@@ -2317,8 +2323,11 @@ private fun VoiceMessagePlayerRow(
     LaunchedEffect(isPlaying, player) {
         while (isPlaying && player != null) {
             val mp = player ?: break
-            val total = mp.duration.coerceAtLeast(1)
-            progress = (mp.currentPosition.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            val nextProgress = runCatching {
+                val total = mp.duration.coerceAtLeast(1)
+                (mp.currentPosition.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            }.getOrNull() ?: break
+            progress = nextProgress
             delay(150L)
         }
     }
@@ -2343,18 +2352,25 @@ private fun VoiceMessagePlayerRow(
                         runCatching { current.start() }
                         isPlaying = true
                     } else {
+                        var createdMp: MediaPlayer? = null
                         runCatching {
-                            val mp = MediaPlayer().apply {
-                                setDataSource(localPath)
-                                prepare()
-                                setOnCompletionListener {
-                                    isPlaying = false
-                                    progress = 0f
-                                }
-                                start()
+                            val mp = MediaPlayer()
+                            createdMp = mp
+                            mp.setDataSource(localPath)
+                            mp.prepare()
+                            mp.setOnCompletionListener { finished ->
+                                isPlaying = false
+                                progress = 0f
+                                if (player === finished) player = null
+                                runCatching { finished.release() }
                             }
+                            mp.start()
                             player = mp
                             isPlaying = true
+                        }.onFailure {
+                            runCatching { createdMp?.release() }
+                            player = null
+                            isPlaying = false
                         }
                     }
                 }
