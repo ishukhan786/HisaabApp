@@ -103,6 +103,7 @@ fun PrintPreviewDialog(
                             settings.displayZoomControls = false
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
+                            tag = previewHtml
                             loadDataWithBaseURL("file:///android_asset/", previewHtml, "text/html", "UTF-8", null)
                         }
                     },
@@ -110,6 +111,15 @@ fun PrintPreviewDialog(
                         if (webView.tag != previewHtml) {
                             webView.tag = previewHtml
                             webView.loadDataWithBaseURL("file:///android_asset/", previewHtml, "text/html", "UTF-8", null)
+                        }
+                    },
+                    onRelease = { webView ->
+                        runCatching {
+                            webView.stopLoading()
+                            webView.loadUrl("about:blank")
+                            webView.clearHistory()
+                            webView.removeAllViews()
+                            webView.destroy()
                         }
                     },
                     modifier = Modifier

@@ -334,12 +334,47 @@ object HisaabPrintManager {
         }
         activeWebView = webView
         var handedOff = false
+        val mainHandlerPdf = Handler(Looper.getMainLooper())
+        val releaseWebViewPdf: () -> Unit = {
+            if (activeWebView === webView) activeWebView = null
+            runCatching { webView.destroy() }
+        }
+        val safetyTimeoutPdf = Runnable {
+            if (!handedOff) {
+                handedOff = true
+                releaseWebViewPdf()
+            }
+        }
+        mainHandlerPdf.postDelayed(safetyTimeoutPdf, 15_000L)
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: android.webkit.WebResourceError?
+            ) {
+                if (request?.isForMainFrame != false && !handedOff) {
+                    handedOff = true
+                    mainHandlerPdf.removeCallbacks(safetyTimeoutPdf)
+                    releaseWebViewPdf()
+                }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                handedOff = true
+                mainHandlerPdf.removeCallbacks(safetyTimeoutPdf)
+                releaseWebViewPdf()
+                return true
+            }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (handedOff) return
                 handedOff = true
+                mainHandlerPdf.removeCallbacks(safetyTimeoutPdf)
                 val widthSpec = View.MeasureSpec.makeMeasureSpec(viewWidthPx, View.MeasureSpec.EXACTLY)
                 val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
                 view.measure(widthSpec, heightSpec)
@@ -442,9 +477,27 @@ object HisaabPrintManager {
                             if (hasTableRows && (docBottomPx > usablePage1Bottom || maxRowBottom > usablePage1Bottom)) {
                                 // Page 1: starts at 0, ends at the last row bottom that fits above the 1cm bottom margin
                                 val firstOverflowIdx = rowBoundsPx.indexOfFirst { it.second > usablePage1Bottom }
-                                if (firstOverflowIdx <= 0) {
-                                    // Fallback if even header+row1 is taller than page 1
-                                    slices.add(PdfSlice(0f, usablePage1Bottom.coerceAtMost(docBottomPx), 0f, false))
+                                if (firstOverflowIdx == 0) {
+                                    // Row 1 itself exceeds page 1 -> fall back to full multi-page vertical slicing
+                                    val usableH = (viewHeightPx - bottomMarginPx).coerceAtLeast(200f)
+                                    var y = 0f
+                                    while (y < docBottomPx - 4f) {
+                                        val end = (y + usableH).coerceAtMost(docBottomPx)
+                                        slices.add(PdfSlice(y, end, if (y == 0f) 0f else topMarginNextPagePx, false))
+                                        y = end
+                                    }
+                                } else if (firstOverflowIdx == -1) {
+                                    // All table rows fit on page 1, but footer/summary box overflows onto page 2+
+                                    val page1End = rowBoundsPx.last().second.coerceAtMost(usablePage1Bottom)
+                                    slices.add(PdfSlice(0f, page1End, 0f, false))
+                                    val usableH = (usableNextBottom - topMarginNextPagePx).coerceAtLeast(200f)
+                                    var y = page1End
+                                    val targetEnd = maxOf(docBottomPx, extraBottomPx)
+                                    while (y < targetEnd - 4f) {
+                                        val end = (y + usableH).coerceAtMost(targetEnd)
+                                        slices.add(PdfSlice(y, end, topMarginNextPagePx, false))
+                                        y = end
+                                    }
                                 } else {
                                     val page1End = rowBoundsPx[firstOverflowIdx - 1].second
                                     slices.add(PdfSlice(0f, page1End, 0f, false))
@@ -694,12 +747,47 @@ object HisaabPrintManager {
         }
         activeWebView = webView
         var handedOff = false
+        val mainHandlerJpg = Handler(Looper.getMainLooper())
+        val releaseWebViewJpg: () -> Unit = {
+            if (activeWebView === webView) activeWebView = null
+            runCatching { webView.destroy() }
+        }
+        val safetyTimeoutJpg = Runnable {
+            if (!handedOff) {
+                handedOff = true
+                releaseWebViewJpg()
+            }
+        }
+        mainHandlerJpg.postDelayed(safetyTimeoutJpg, 15_000L)
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: android.webkit.WebResourceError?
+            ) {
+                if (request?.isForMainFrame != false && !handedOff) {
+                    handedOff = true
+                    mainHandlerJpg.removeCallbacks(safetyTimeoutJpg)
+                    releaseWebViewJpg()
+                }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                handedOff = true
+                mainHandlerJpg.removeCallbacks(safetyTimeoutJpg)
+                releaseWebViewJpg()
+                return true
+            }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (handedOff) return
                 handedOff = true
+                mainHandlerJpg.removeCallbacks(safetyTimeoutJpg)
                 val widthSpec = View.MeasureSpec.makeMeasureSpec(viewWidthPx, View.MeasureSpec.EXACTLY)
                 // Use a compact initial viewport height so documentElement.scrollHeight is never inflated to an empty full page
                 val initHeight = (100 * density).toInt().coerceAtLeast(100)
@@ -766,6 +854,7 @@ object HisaabPrintManager {
                         view.layout(0, 0, viewWidthPx, fullContentH)
 
                         mainHandler.postDelayed({
+                            val capturedBitmaps = ArrayList<Pair<Int, Bitmap>>()
                             try {
                                 val pages = planJpgPages(
                                     viewWidthPx = viewWidthPx,
@@ -775,57 +864,69 @@ object HisaabPrintManager {
                                     rowBottomsPx = rowBottomsPx,
                                     lastContentBottomPx = lastContentBottomPx
                                 )
-                                val outDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
-                                val uris = ArrayList<android.net.Uri>(pages.size)
-
+                                // Draw WebView frames on main thread (required by Android View), then compress & write on IO thread
                                 pages.forEachIndexed { idx, slice ->
-                                    var bitmap: Bitmap? = null
-                                    try {
-                                        bitmap = Bitmap.createBitmap(slice.bmpWidth, slice.bmpHeight, Bitmap.Config.ARGB_8888)
-                                        val canvas = Canvas(bitmap)
-                                        canvas.drawColor(Color.WHITE)
-                                        canvas.scale(slice.scale, slice.scale)
-                                        canvas.translate(0f, -slice.srcTopPx.toFloat())
-                                        view.draw(canvas)
-
-                                        // Skip any completely blank trailing slice
-                                        if (idx > 0 && isBitmapBlank(bitmap)) return@forEachIndexed
-
-                                        val outName = if (pages.size == 1) "$fileName.jpg" else "$fileName-p${uris.size + 1}.jpg"
-                                        val outFile = File(outDir, outName)
-                                        FileOutputStream(outFile).use { fos ->
-                                            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, fos)
-                                        }
-                                        uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile))
-                                    } finally {
-                                        bitmap?.recycle()
-                                    }
+                                    val bitmap = Bitmap.createBitmap(slice.bmpWidth, slice.bmpHeight, Bitmap.Config.ARGB_8888)
+                                    val canvas = Canvas(bitmap)
+                                    canvas.drawColor(Color.WHITE)
+                                    canvas.scale(slice.scale, slice.scale)
+                                    canvas.translate(0f, -slice.srcTopPx.toFloat())
+                                    view.draw(canvas)
+                                    capturedBitmaps.add(idx to bitmap)
                                 }
-
-                                val shareIntent = if (uris.size == 1) {
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "image/jpeg"
-                                        putExtra(Intent.EXTRA_STREAM, uris.first())
-                                        putExtra(Intent.EXTRA_SUBJECT, fileName)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                } else {
-                                    Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                                        type = "image/jpeg"
-                                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                                        putExtra(Intent.EXTRA_SUBJECT, fileName)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                }
-                                val chooser = Intent.createChooser(shareIntent, "JPG شیئر کریں").apply {
-                                    if (context !is android.app.Activity) {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                }
-                                runCatching { context.startActivity(chooser) }
+                            } catch (t: Throwable) {
+                                capturedBitmaps.forEach { (_, bmp) -> runCatching { bmp.recycle() } }
+                                capturedBitmaps.clear()
                             } finally {
-                                activeWebView = null
-                                view.destroy()
+                                if (activeWebView === view) activeWebView = null
+                                runCatching { view.destroy() }
+                            }
+
+                            if (capturedBitmaps.isEmpty()) return@postDelayed
+                            val totalPages = capturedBitmaps.size
+                            reportIoExecutor.execute {
+                                val outDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
+                                val uris = ArrayList<android.net.Uri>(totalPages)
+                                try {
+                                    capturedBitmaps.forEach { (idx, bitmap) ->
+                                        try {
+                                            if (idx > 0 && isBitmapBlank(bitmap)) return@forEach
+                                            val outName = if (totalPages == 1) "$fileName.jpg" else "$fileName-p${uris.size + 1}.jpg"
+                                            val outFile = File(outDir, outName)
+                                            FileOutputStream(outFile).use { fos ->
+                                                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, fos)
+                                            }
+                                            uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile))
+                                        } finally {
+                                            runCatching { bitmap.recycle() }
+                                        }
+                                    }
+                                    if (uris.isNotEmpty()) {
+                                        val shareIntent = if (uris.size == 1) {
+                                            Intent(Intent.ACTION_SEND).apply {
+                                                type = "image/jpeg"
+                                                putExtra(Intent.EXTRA_STREAM, uris.first())
+                                                putExtra(Intent.EXTRA_SUBJECT, fileName)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                        } else {
+                                            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                                type = "image/jpeg"
+                                                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                                putExtra(Intent.EXTRA_SUBJECT, fileName)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                        }
+                                        val chooser = Intent.createChooser(shareIntent, "JPG شیئر کریں").apply {
+                                            if (context !is android.app.Activity) {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        }
+                                        mainHandler.post { runCatching { context.startActivity(chooser) } }
+                                    }
+                                } finally {
+                                    capturedBitmaps.forEach { (_, bmp) -> if (!bmp.isRecycled) runCatching { bmp.recycle() } }
+                                }
                             }
                         }, 160L)
                     }
@@ -847,12 +948,47 @@ object HisaabPrintManager {
         }
         activeWebView = webView
         var handedOff = false
+        val mainHandlerPrint = Handler(Looper.getMainLooper())
+        val releaseWebViewPrint: () -> Unit = {
+            if (activeWebView === webView) activeWebView = null
+            runCatching { webView.destroy() }
+        }
+        val safetyTimeoutPrint = Runnable {
+            if (!handedOff) {
+                handedOff = true
+                releaseWebViewPrint()
+            }
+        }
+        mainHandlerPrint.postDelayed(safetyTimeoutPrint, 15_000L)
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: android.webkit.WebResourceError?
+            ) {
+                if (request?.isForMainFrame != false && !handedOff) {
+                    handedOff = true
+                    mainHandlerPrint.removeCallbacks(safetyTimeoutPrint)
+                    releaseWebViewPrint()
+                }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                handedOff = true
+                mainHandlerPrint.removeCallbacks(safetyTimeoutPrint)
+                releaseWebViewPrint()
+                return true
+            }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (handedOff) return // Some devices fire this callback more than once
                 handedOff = true
+                mainHandlerPrint.removeCallbacks(safetyTimeoutPrint)
                 activeWebView = null
                 val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
                 if (printManager == null) {
@@ -870,14 +1006,15 @@ object HisaabPrintManager {
                     .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
                     .build()
                 val printJob = printManager.print(jobName, adapter, attrs)
-                // The print adapter keeps reading from this WebView until the job ends; destroy it afterwards
-                val handler = Handler(Looper.getMainLooper())
-                handler.postDelayed(object : Runnable {
+                // The print adapter keeps reading from this WebView until the job ends; destroy it afterwards (bounded 120s max)
+                var polls = 0
+                mainHandlerPrint.postDelayed(object : Runnable {
                     override fun run() {
-                        if (printJob.isCompleted || printJob.isFailed || printJob.isCancelled) {
-                            view.destroy()
+                        polls++
+                        if (printJob.isCompleted || printJob.isFailed || printJob.isCancelled || polls >= 120) {
+                            runCatching { view.destroy() }
                         } else {
-                            handler.postDelayed(this, 1_000L)
+                            mainHandlerPrint.postDelayed(this, 1_000L)
                         }
                     }
                 }, 1_000L)
@@ -1153,7 +1290,7 @@ $CALIBRI_FONT_CSS
               <div class="head">
                 <div></div>
                 <div class="head-title">روزنامچہ</div>
-                <div class="head-date">تاریخ: <b class="num">${UrduUtils.formatDisplayDate(dateIso)}</b></div>
+                <div class="head-date">تاریخ: <b class="num">${esc(UrduUtils.formatDisplayDate(dateIso))}</b></div>
               </div>
               <div class="banner"><span>سابقہ کیش</span><span class="num">${UrduUtils.formatAmount(openingCash)}</span></div>
               <table>
@@ -1198,7 +1335,7 @@ $CALIBRI_FONT_CSS
                       <td class="num" style="color:#b91c1c;">${UrduUtils.formatAmount(totalDebit)}</td>
                       <td class="num" style="color:#15803d;">${UrduUtils.formatAmount(totalCredit)}</td>
                       <td class="num">${UrduUtils.formatAmount(expected)}</td>
-                      <td class="num">$maujodaCashText</td>
+                      <td class="num">${esc(maujodaCashText)}</td>
                       <td style="color:$farqColor;">$farqHtml</td>
                     </tr>
                   </tbody>
@@ -1255,7 +1392,7 @@ $CALIBRI_FONT_CSS
                 }
                 append("<tr>")
                 append("<td class='num'>${idx + 1}</td>")
-                append("<td class='num'>${formatDashDate(e.date)}</td>")
+                append("<td class='num'>${esc(formatDashDate(e.date))}</td>")
                 append("<td class='col-detail' dir='auto'>${esc(e.detail.ifBlank { "اندراج" })}</td>")
                 append("<td class='num col-banam'>${esc(UrduUtils.formatAmountString(e.debit))}</td>")
                 append("<td class='num col-jama'>${esc(UrduUtils.formatAmountString(e.credit))}</td>")
@@ -1393,7 +1530,7 @@ $CALIBRI_FONT_CSS
                   <div class="detail-item"><span class="detail-label">کھاتہ کوڈ:</span><span class="detail-val num">${esc(account.code)}</span></div>
                   <div class="detail-item"><span class="detail-label">موبائیل نمبر:</span><span class="detail-val num">${esc(account.mobile.ifBlank { "—" })}</span></div>
                   <div class="detail-item"><span class="detail-label">پتہ / مقام:</span><span class="detail-val">${esc(account.address.ifBlank { "—" })}</span></div>
-                  <div class="detail-item"><span class="detail-label">دورانیہ:</span><span class="detail-val num">$periodText</span></div>
+                  <div class="detail-item"><span class="detail-label">دورانیہ:</span><span class="detail-val num">${esc(periodText)}</span></div>
                   $openedDetailHtml
                 </div>
               </div>
@@ -1437,7 +1574,7 @@ $CALIBRI_FONT_CSS
                   </tr>
                 </thead>
                 <tbody>
-                  ${if (entries.isEmpty()) "<tr><td colspan='6'>کوئی اندراج موجود نہیں</td></tr>" else rowsHtml}
+                  ${if (entries.isEmpty()) "$rowsHtml<tr><td colspan='6'>کوئی اندراج موجود نہیں</td></tr>" else rowsHtml}
                 </tbody>
                 <tfoot>
                   <tr class="tfoot-gap"><td colspan="6"></td></tr>
@@ -1642,4 +1779,5 @@ $CALIBRI_FONT_CSS
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
+        .replace("'", "&#39;")
 }

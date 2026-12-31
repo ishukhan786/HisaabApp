@@ -790,6 +790,66 @@ class HisaabDbHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
+    /** Atomically deletes a trashed khata account and records its permanent-delete tombstone. */
+    fun permanentlyDeleteKhataAccountTrashAtomic(id: String, deletedAtMs: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("khata_account_trash", "id = ?", arrayOf(id))
+            insertTrashTombstoneInDb(db, TOMBSTONE_KHATA_ACCOUNT, id, deletedAtMs)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Atomically clears all trashed khata accounts and records their permanent-delete tombstones. */
+    fun clearKhataAccountTrashAtomic(tombstoneIds: List<String>, deletedAtMs: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("khata_account_trash", null, null)
+            tombstoneIds.forEach { id ->
+                insertTrashTombstoneInDb(db, TOMBSTONE_KHATA_ACCOUNT, id, deletedAtMs)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Atomically deletes a trashed khata entry and records its permanent-delete tombstone. */
+    fun permanentlyDeleteKhataTrashAtomic(id: String, deletedAtMs: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("khata_trash", "id = ?", arrayOf(id))
+            insertTrashTombstoneInDb(db, TOMBSTONE_KHATA_ENTRY, id, deletedAtMs)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Atomically clears trashed khata entries (optionally scoped to [khataId]) and records tombstones. */
+    fun clearKhataTrashAtomic(khataId: String?, tombstoneIds: List<String>, deletedAtMs: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (khataId.isNullOrBlank()) {
+                db.delete("khata_trash", null, null)
+            } else {
+                db.delete("khata_trash", "khata_id = ?", arrayOf(khataId))
+            }
+            tombstoneIds.forEach { id ->
+                insertTrashTombstoneInDb(db, TOMBSTONE_KHATA_ENTRY, id, deletedAtMs)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun purgeExpiredKhataAccountTrash(cutoffMs: Long) {
         val db = writableDatabase
         db.beginTransaction()

@@ -241,6 +241,8 @@ object BackupManager {
                     put("mobile", t.mobile)
                     put("address", t.address)
                     put("currency", if (t.currency == "aed") "aed" else "pkr")
+                    if (t.openedDate.isNotBlank()) put("openedDate", t.openedDate)
+                    if (t.openedTime.isNotBlank()) put("openedTime", t.openedTime)
                     put("entries", eArr)
                     put("deletedAtMs", t.deletedAtMs)
                 })
@@ -594,6 +596,8 @@ object BackupManager {
                         mobile = o.optString("mobile", ""),
                         address = o.optString("address", ""),
                         currency = if (o.optString("currency", "pkr") == "aed") "aed" else "pkr",
+                        openedDate = o.optString("openedDate", "").trim(),
+                        openedTime = o.optString("openedTime", "").trim(),
                         entries = entries,
                         deletedAtMs = o.optLong("deletedAtMs", System.currentTimeMillis())
                     )
@@ -709,7 +713,7 @@ object BackupManager {
     fun exportJournalCsv(entries: List<JournalEntry>, openingCash: Double): String {
         val sb = StringBuilder("\uFEFF")
         sb.appendLine("نمبر شمار,تاریخ,تفصیل,بنام,جمع,بقایا")
-        sb.appendLine(",,,سابقہ کیش,,${csvEscape(UrduUtils.formatAmount(openingCash))}")
+        sb.appendLine(",,سابقہ کیش,,,${csvEscape(UrduUtils.formatAmount(openingCash))}")
         var running = BigDecimal.valueOf(openingCash)
         var totalDebit = BigDecimal.ZERO
         var totalCredit = BigDecimal.ZERO

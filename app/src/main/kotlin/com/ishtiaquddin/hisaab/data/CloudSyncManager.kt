@@ -434,6 +434,9 @@ class CloudSyncManager(context: Context) {
                     if (exp > 0L) putLong("auth_token_expires_at_ms", exp)
                 }
             }.apply()
+            if (userChanged) {
+                prefs.edit().putString("synced_ids_user", confirmedUser).apply()
+            }
             confirmedUser
         }
     }
@@ -1541,7 +1544,7 @@ class CloudSyncManager(context: Context) {
     private fun normalizeBaseUrl(raw: String): String = validateAndNormalizeBaseUrl(raw)
 
     private fun executePull(currentSettings: AppSettings): PullOutcome {
-        return runCatching {
+        return runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/state").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -1549,19 +1552,23 @@ class CloudSyncManager(context: Context) {
                 readTimeout = 15000
                 applyAuthHeader(this)
             }
-            val code = conn.responseCode
-            val body = readResponseBody(conn)
-            if (code == 401) {
-                handleHttpUnauthorized()
-                return PullOutcome.Error("Session expired. Please sign in again.")
+            try {
+                val code = conn.responseCode
+                val body = readResponseBody(conn)
+                if (code == 401) {
+                    handleHttpUnauthorized()
+                    return PullOutcome.Error("Session expired. Please sign in again.")
+                }
+                if (code !in 200..299) return PullOutcome.Error("HTTP $code")
+                val root = JSONObject(body)
+                if (root.optString("status") == "empty") return PullOutcome.Empty
+                val rev = root.optLong("revision", 0L)
+                val stateObj = root.optJSONObject("state") ?: return PullOutcome.Empty
+                val (parsedState, _) = BackupManager.parseDesktopV4Json(stateObj.toString(), currentSettings)
+                PullOutcome.Loaded(revision = rev, state = parsedState)
+            } finally {
+                runCatchingNonFatal { conn.disconnect() }
             }
-            if (code !in 200..299) return PullOutcome.Error("HTTP $code")
-            val root = JSONObject(body)
-            if (root.optString("status") == "empty") return PullOutcome.Empty
-            val rev = root.optLong("revision", 0L)
-            val stateObj = root.optJSONObject("state") ?: return PullOutcome.Empty
-            val (parsedState, _) = BackupManager.parseDesktopV4Json(stateObj.toString(), currentSettings)
-            PullOutcome.Loaded(revision = rev, state = parsedState)
         }.getOrElse {
             PullOutcome.Error(it.message ?: "Network error")
         }
@@ -1593,7 +1600,7 @@ class CloudSyncManager(context: Context) {
         expectedRevision: Long,
         useGzip: Boolean
     ): PushOutcome {
-        return runCatching {
+        return runCatchingNonFatal {
             val base = normalizeBaseUrl(serverUrl)
             val conn = (URL("$base/api/save").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -1604,11 +1611,16 @@ class CloudSyncManager(context: Context) {
                 if (useGzip) setRequestProperty("Content-Encoding", "gzip")
                 applyAuthHeader(this)
             }
-            val wireBytes = if (useGzip) gzipPayload(payloadBytes) else payloadBytes
-            conn.outputStream.use { it.write(wireBytes) }
-
-            val code = conn.responseCode
-            val body = readResponseBody(conn)
+            val code: Int
+            val body: String
+            try {
+                val wireBytes = if (useGzip) gzipPayload(payloadBytes) else payloadBytes
+                conn.outputStream.use { it.write(wireBytes) }
+                code = conn.responseCode
+                body = readResponseBody(conn)
+            } finally {
+                runCatchingNonFatal { conn.disconnect() }
+            }
             if (code == 401) {
                 handleHttpUnauthorized()
                 return PushOutcome.Error("Session expired. Please sign in again.")

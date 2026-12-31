@@ -349,9 +349,16 @@ class GoogleDriveBackupManager(context: Context) {
             return all
         }
 
+        private val VERSIONED_BACKUP_REGEX =
+            Regex("^Hisaab-(.+)-([a-zA-Z0-9_]+)-(\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}-\\d{2})\\.json$", RegexOption.IGNORE_CASE)
+
         /** Extracts the account username segment from `Hisaab-<username>-...json` filenames. */
         internal fun extractUsernameFromBackupName(fileName: String): String {
             if (!fileName.startsWith("Hisaab-", ignoreCase = true)) return ""
+            VERSIONED_BACKUP_REGEX.matchEntire(fileName)?.let { m ->
+                val userSeg = m.groupValues[1]
+                return if (userSeg.equals("Backup", ignoreCase = true)) "" else userSeg
+            }
             val rest = fileName.substringAfter("Hisaab-", "")
             val firstPart = rest.substringBefore('-', "")
             if (firstPart.length == 4 && firstPart.all { it.isDigit() }) return ""
@@ -365,7 +372,14 @@ class GoogleDriveBackupManager(context: Context) {
         internal fun selectLatestBackupForUser(files: List<DriveBackupFile>, username: String): DriveBackupFile? {
             val safeUser = username.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
             if (safeUser.isEmpty()) return files.firstOrNull()
-            return files.firstOrNull { it.name.startsWith("Hisaab-$safeUser-", ignoreCase = true) }
+            return files.firstOrNull { file ->
+                val extracted = extractUsernameFromBackupName(file.name)
+                if (extracted.isNotEmpty()) {
+                    extracted.equals(safeUser, ignoreCase = true)
+                } else {
+                    file.name.startsWith("Hisaab-$safeUser-", ignoreCase = true)
+                }
+            }
         }
 
         /**
@@ -498,6 +512,7 @@ class GoogleDriveBackupManager(context: Context) {
             migrateLegacyPerUserPrefsIfNeeded(clean)
             migrateLegacySignInIfNeeded(clean)
         }
+        reloadDirtyTrackerForActiveUser()
     }
 
     private fun migrateLegacyPerUserPrefsIfNeeded(username: String) {
@@ -560,17 +575,44 @@ class GoogleDriveBackupManager(context: Context) {
             prefs.edit().putString("drive_last_at_${activeUserKey()}", value).apply()
         }
 
-    private val dirtyTracker = DriveDirtyTracker(
-        initialEditGen = prefs.getLong("drive_edit_gen", if (prefs.getBoolean("drive_dirty", false)) 1L else 0L),
-        initialBackedUpGen = prefs.getLong("drive_backed_up_gen", 0L)
-    )
+    private var dirtyTracker: DriveDirtyTracker = loadDirtyTrackerForKey(activeUserKey())
+
+    private fun loadDirtyTrackerForKey(userKey: String): DriveDirtyTracker {
+        val editKey = "drive_edit_gen_$userKey"
+        val backedKey = "drive_backed_up_gen_$userKey"
+        val dirtyKey = "drive_dirty_$userKey"
+        val initialEdit = if (prefs.contains(editKey)) {
+            prefs.getLong(editKey, 0L)
+        } else if (prefs.getBoolean(dirtyKey, false)) {
+            1L
+        } else {
+            0L
+        }
+        return DriveDirtyTracker(
+            initialEditGen = initialEdit,
+            initialBackedUpGen = prefs.getLong(backedKey, 0L)
+        )
+    }
+
+    private fun reloadDirtyTrackerForActiveUser() {
+        dirtyTracker = loadDirtyTrackerForKey(activeUserKey())
+    }
 
     private fun persistDirtyTracker() {
+        val k = activeUserKey()
         prefs.edit()
-            .putLong("drive_edit_gen", dirtyTracker.editGeneration)
-            .putLong("drive_backed_up_gen", dirtyTracker.backedUpGeneration)
-            .putBoolean("drive_dirty", dirtyTracker.isDirty())
+            .putLong("drive_edit_gen_$k", dirtyTracker.editGeneration)
+            .putLong("drive_backed_up_gen_$k", dirtyTracker.backedUpGeneration)
+            .putBoolean("drive_dirty_$k", dirtyTracker.isDirty())
             .apply()
+    }
+
+    private inline fun <T> runCatchingNonFatal(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     val deviceId: String
@@ -638,7 +680,7 @@ class GoogleDriveBackupManager(context: Context) {
         val lastGsa = runCatching { GoogleSignIn.getLastSignedInAccount(appContext) }.getOrNull()
         val lastEmail = lastGsa?.email?.trim().orEmpty()
         if (lastEmail.isNotEmpty() && !lastEmail.equals(currentBound, ignoreCase = true)) {
-            runCatching { signInClient.signOut() }
+            runCatchingNonFatal { com.google.android.gms.tasks.Tasks.await(signInClient.signOut()) }
         }
         signInClient.signInIntent
     }
@@ -718,7 +760,7 @@ class GoogleDriveBackupManager(context: Context) {
             }
         } catch (_: Exception) {
         }
-        signInClient.signOut()
+        runCatchingNonFatal { com.google.android.gms.tasks.Tasks.await(signInClient.signOut()) }
     }
 
     private fun requireAndroidAccount(): Account {
@@ -787,7 +829,7 @@ class GoogleDriveBackupManager(context: Context) {
         uploadedGeneration: Long = dirtyTracker.captureGeneration()
     ): Result<DriveBackupFile> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            runCatchingNonFatal {
                 val nowMs = System.currentTimeMillis()
                 val byteSize = utf8ByteLength(jsonContent)
                 if (byteSize > MAX_BACKUP_BYTES) {
@@ -883,7 +925,7 @@ class GoogleDriveBackupManager(context: Context) {
     }
 
     suspend fun listBackups(): Result<List<DriveBackupFile>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingNonFatal {
             withValidToken { token ->
                 val folderId = findOrCreateBackupFolder(token)
                 listBackupsInternal(token, folderId)
@@ -892,7 +934,7 @@ class GoogleDriveBackupManager(context: Context) {
     }
 
     suspend fun downloadBackup(fileId: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingNonFatal {
             withValidToken { token ->
                 val raw = httpRequest(
                     method = "GET",
@@ -907,7 +949,7 @@ class GoogleDriveBackupManager(context: Context) {
     }
 
     suspend fun deleteBackup(fileId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingNonFatal {
             withValidToken { token ->
                 httpRequest("DELETE", "$DRIVE_FILES_API/$fileId", token)
             }

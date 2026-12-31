@@ -92,8 +92,8 @@ data class AggregatedKhataSummary(
 
 object KhataSummaryAggregator {
     private class Acc {
-        var debit: Double = 0.0
-        var credit: Double = 0.0
+        var debit: BigDecimal = BigDecimal.ZERO
+        var credit: BigDecimal = BigDecimal.ZERO
         var lastDate: String? = null
     }
 
@@ -105,22 +105,23 @@ object KhataSummaryAggregator {
         val byAccount = HashMap<String, Acc>((accounts.size * 4) / 3 + 1)
         for (e in entries) {
             val acc = byAccount.getOrPut(e.khataId) { Acc() }
-            if (e.debit.isNotEmpty()) acc.debit += UrduUtils.parseAmount(e.debit)
-            if (e.credit.isNotEmpty()) acc.credit += UrduUtils.parseAmount(e.credit)
+            if (e.debit.isNotEmpty()) acc.debit = acc.debit.add(UrduUtils.parseAmountBigDecimal(e.debit))
+            if (e.credit.isNotEmpty()) acc.credit = acc.credit.add(UrduUtils.parseAmountBigDecimal(e.credit))
             val prevDate = acc.lastDate
             if (prevDate == null || e.date > prevDate) {
                 acc.lastDate = e.date
             }
         }
+        val threshold = BigDecimal("0.005")
         val out = ArrayList<AggregatedKhataSummary>(accounts.size)
         for (account in accounts) {
             val acc = byAccount[account.id]
-            val d = acc?.debit ?: 0.0
-            val c = acc?.credit ?: 0.0
-            val net = d - c
+            val d = acc?.debit ?: BigDecimal.ZERO
+            val c = acc?.credit ?: BigDecimal.ZERO
+            val net = d.subtract(c)
             val lastDate = acc?.lastDate
-            val overdue = net > 0.005 && lastDate != null && UrduUtils.daysBetween(lastDate, todayIso) >= 30
-            out.add(AggregatedKhataSummary(account, d, c, net, overdue, lastDate))
+            val overdue = net > threshold && lastDate != null && UrduUtils.daysBetween(lastDate, todayIso) >= 30
+            out.add(AggregatedKhataSummary(account, d.toDouble(), c.toDouble(), net.toDouble(), overdue, lastDate))
         }
         return out
     }
@@ -240,14 +241,19 @@ class HisaabRepository(context: Context) {
     suspend fun applyRemote(expectedVersion: Long, newState: HisaabState): Boolean = withContext(Dispatchers.IO) {
         writeMutex.withLock {
             if (version != expectedVersion) return@withLock false
-            val hasTrash = newState.khataTrash.isNotEmpty() || newState.khataAccountTrash.isNotEmpty()
-            db.saveFullState(newState, replaceTrash = hasTrash)
-            _state.value = if (hasTrash) {
+            val hasTrashOrTombstones = newState.khataTrash.isNotEmpty() ||
+                newState.khataAccountTrash.isNotEmpty() ||
+                newState.deletedKhataTrashIds.isNotEmpty() ||
+                newState.deletedKhataAccountTrashIds.isNotEmpty()
+            db.saveFullState(newState, replaceTrash = hasTrashOrTombstones)
+            _state.value = if (hasTrashOrTombstones) {
                 newState
             } else {
                 newState.copy(
                     khataTrash = _state.value.khataTrash,
-                    khataAccountTrash = _state.value.khataAccountTrash
+                    khataAccountTrash = _state.value.khataAccountTrash,
+                    deletedKhataTrashIds = _state.value.deletedKhataTrashIds,
+                    deletedKhataAccountTrashIds = _state.value.deletedKhataAccountTrashIds
                 )
             }
             true
@@ -261,62 +267,77 @@ class HisaabRepository(context: Context) {
 
     // --- Parties ---
 
-    suspend fun addParty(name: String, currency: String): Result<Unit> {
+    suspend fun addParty(name: String, currency: String): Result<Unit> = withContext(Dispatchers.IO) {
         val trimmed = name.trim()
-        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("پارٹی کا نام درج کریں"))
-        if (_state.value.parties.any { it.name.equals(trimmed, ignoreCase = true) }) {
-            return Result.failure(IllegalArgumentException("یہ پارٹی پہلے سے موجود ہے"))
+        if (trimmed.isEmpty()) return@withContext Result.failure(IllegalArgumentException("پارٹی کا نام درج کریں"))
+        writeMutex.withLock {
+            val s = _state.value
+            if (s.parties.any { it.name.equals(trimmed, ignoreCase = true) }) {
+                return@withLock Result.failure(IllegalArgumentException("یہ پارٹی پہلے سے موجود ہے"))
+            }
+            val updated = s.copy(
+                parties = s.parties + Party(
+                    name = trimmed,
+                    currency = if (currency == "afn") "afn" else "pkr",
+                    position = s.parties.size
+                )
+            )
+            db.saveFullState(updated)
+            publish(updated)
+            Result.success(Unit)
         }
-        commit { s ->
-            s.copy(parties = s.parties + Party(name = trimmed, currency = if (currency == "afn") "afn" else "pkr", position = s.parties.size))
-        }
-        return Result.success(Unit)
     }
 
-    suspend fun updateParty(oldName: String, newName: String, newCurrency: String): Result<Unit> {
+    suspend fun updateParty(oldName: String, newName: String, newCurrency: String): Result<Unit> = withContext(Dispatchers.IO) {
         val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("پارٹی کا نام خالی نہیں ہو سکتا"))
-        if (!oldName.equals(trimmed, ignoreCase = true) && _state.value.parties.any { it.name.equals(trimmed, ignoreCase = true) }) {
-            return Result.failure(IllegalArgumentException("اس نام کی پارٹی پہلے سے موجود ہے"))
-        }
-        if (oldName != trimmed) {
-            val lockedHit = findLockedDatesForParty(_state.value, oldName)
-            if (lockedHit.isNotEmpty()) {
-                return Result.failure(
-                    IllegalStateException(
-                        "لاک شدہ تاریخ (${lockedHit.joinToString(", ")}) کے اندراجات کی وجہ سے پارٹی کا نام تبدیل نہیں کیا جا سکتا"
-                    )
-                )
+        if (trimmed.isEmpty()) return@withContext Result.failure(IllegalArgumentException("پارٹی کا نام خالی نہیں ہو سکتا"))
+        writeMutex.withLock {
+            val s = _state.value
+            if (!oldName.equals(trimmed, ignoreCase = true) && s.parties.any { it.name.equals(trimmed, ignoreCase = true) }) {
+                return@withLock Result.failure(IllegalArgumentException("اس نام کی پارٹی پہلے سے موجود ہے"))
             }
-        }
-        commit { s ->
+            if (oldName != trimmed) {
+                val lockedHit = findLockedDatesForParty(s, oldName)
+                if (lockedHit.isNotEmpty()) {
+                    return@withLock Result.failure(
+                        IllegalStateException(
+                            "لاک شدہ تاریخ (${lockedHit.joinToString(", ")}) کے اندراجات کی وجہ سے پارٹی کا نام تبدیل نہیں کیا جا سکتا"
+                        )
+                    )
+                }
+            }
             val updatedParties = s.parties.map { p ->
                 if (p.name == oldName) p.copy(name = trimmed, currency = if (newCurrency == "afn") "afn" else "pkr") else p
             }
             val updatedRows = if (oldName != trimmed) {
                 s.registerEntries.map { r -> if (r.branch == oldName) r.copy(branch = trimmed) else r }
             } else s.registerEntries
-            s.copy(parties = updatedParties, registerEntries = updatedRows)
+            val updated = s.copy(parties = updatedParties, registerEntries = updatedRows)
+            db.saveFullState(updated)
+            publish(updated)
+            Result.success(Unit)
         }
-        return Result.success(Unit)
     }
 
-    suspend fun deleteParty(name: String): Result<Unit> {
-        val lockedHit = findLockedDatesForParty(_state.value, name)
-        if (lockedHit.isNotEmpty()) {
-            return Result.failure(
-                IllegalStateException(
-                    "لاک شدہ تاریخ (${lockedHit.joinToString(", ")}) کے اندراجات کی وجہ سے پارٹی حذف نہیں کی جا سکتی"
+    suspend fun deleteParty(name: String): Result<Unit> = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val s = _state.value
+            val lockedHit = findLockedDatesForParty(s, name)
+            if (lockedHit.isNotEmpty()) {
+                return@withLock Result.failure(
+                    IllegalStateException(
+                        "لاک شدہ تاریخ (${lockedHit.joinToString(", ")}) کے اندراجات کی وجہ سے پارٹی حذف نہیں کی جا سکتی"
+                    )
                 )
-            )
-        }
-        commit { s ->
-            s.copy(
+            }
+            val updated = s.copy(
                 parties = s.parties.filterNot { it.name == name },
                 registerEntries = s.registerEntries.map { r -> if (r.branch == name) r.copy(branch = "") else r }
             )
+            db.saveFullState(updated)
+            publish(updated)
+            Result.success(Unit)
         }
-        return Result.success(Unit)
     }
 
     // --- Register Entries ---
@@ -645,8 +666,7 @@ class HisaabRepository(context: Context) {
     suspend fun permanentlyDeleteKhataAccountTrash(trashId: String) = withContext(Dispatchers.IO) {
         writeMutex.withLock {
             val nowMs = System.currentTimeMillis()
-            db.deleteKhataAccountTrashRow(trashId)
-            db.recordTrashTombstones(HisaabDbHelper.TOMBSTONE_KHATA_ACCOUNT, listOf(trashId), nowMs)
+            db.permanentlyDeleteKhataAccountTrashAtomic(trashId, nowMs)
             val current = _state.value
             publish(
                 current.copy(
@@ -662,10 +682,7 @@ class HisaabRepository(context: Context) {
             val current = _state.value
             val nowMs = System.currentTimeMillis()
             val idsToTombstone = if (recordTombstones) current.khataAccountTrash.map { it.id } else emptyList()
-            db.clearKhataAccountTrash()
-            if (idsToTombstone.isNotEmpty()) {
-                db.recordTrashTombstones(HisaabDbHelper.TOMBSTONE_KHATA_ACCOUNT, idsToTombstone, nowMs)
-            }
+            db.clearKhataAccountTrashAtomic(idsToTombstone, nowMs)
             val nextTombstones = if (idsToTombstone.isNotEmpty()) {
                 current.deletedKhataAccountTrashIds + idsToTombstone.associateWith { nowMs }
             } else current.deletedKhataAccountTrashIds
@@ -690,6 +707,9 @@ class HisaabRepository(context: Context) {
         }
         writeMutex.withLock {
             val current = _state.value
+            if (current.khataAccounts.none { it.id == entry.khataId }) {
+                return@withLock Result.failure(IllegalArgumentException("متعلقہ کھاتہ موجود نہیں رہا"))
+            }
             val rawId = entry.id.ifBlank { UUID.randomUUID().toString() }
             val existing = current.khataEntries.find { it.id == rawId }
             val normalized = entry.copy(
@@ -699,7 +719,11 @@ class HisaabRepository(context: Context) {
                 debit = normDebit,
                 credit = normCredit
             )
-            db.upsertKhataEntryRow(normalized)
+            try {
+                db.upsertKhataEntryRow(normalized)
+            } catch (e: android.database.sqlite.SQLiteConstraintException) {
+                return@withLock Result.failure(IllegalArgumentException("کھاتہ اندراج محفوظ نہ ہو سکا"))
+            }
             val list = if (existing != null) {
                 current.khataEntries.map { if (it.id == rawId) normalized else it }
             } else {
@@ -809,8 +833,7 @@ class HisaabRepository(context: Context) {
     suspend fun permanentlyDeleteKhataTrash(trashId: String) = withContext(Dispatchers.IO) {
         writeMutex.withLock {
             val nowMs = System.currentTimeMillis()
-            db.deleteKhataTrashRow(trashId)
-            db.recordTrashTombstones(HisaabDbHelper.TOMBSTONE_KHATA_ENTRY, listOf(trashId), nowMs)
+            db.permanentlyDeleteKhataTrashAtomic(trashId, nowMs)
             val current = _state.value
             publish(
                 current.copy(
@@ -830,10 +853,7 @@ class HisaabRepository(context: Context) {
                     .filter { khataId.isNullOrBlank() || it.khataId == khataId }
                     .map { it.id }
             } else emptyList()
-            db.clearKhataTrash(khataId)
-            if (removedIds.isNotEmpty()) {
-                db.recordTrashTombstones(HisaabDbHelper.TOMBSTONE_KHATA_ENTRY, removedIds, nowMs)
-            }
+            db.clearKhataTrashAtomic(khataId, removedIds, nowMs)
             val nextTombstones = if (removedIds.isNotEmpty()) {
                 current.deletedKhataTrashIds + removedIds.associateWith { nowMs }
             } else current.deletedKhataTrashIds
