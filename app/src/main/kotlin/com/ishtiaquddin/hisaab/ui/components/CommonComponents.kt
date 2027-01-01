@@ -181,17 +181,19 @@ fun HeroMetricTile(
             )
             Spacer(Modifier.height(2.dp))
             val baseStyle = MaterialTheme.typography.titleMedium
-            val scaledStyle = if (valueFontScale != 1f && baseStyle.fontSize.isSp) {
-                baseStyle.copy(fontSize = (baseStyle.fontSize.value * valueFontScale).sp)
+            val targetFontSize = if (baseStyle.fontSize.isSp) {
+                (baseStyle.fontSize.value * valueFontScale).sp
             } else {
-                baseStyle
+                16.sp
             }
             if (valueSuffix.isBlank()) {
-                LtrText(
+                AutoSizeLtrText(
                     text = value,
-                    style = scaledStyle,
+                    style = baseStyle.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold,
-                    color = valueColor
+                    color = valueColor,
+                    maxFontSize = targetFontSize,
+                    minFontSize = 10.sp
                 )
             } else {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -210,14 +212,14 @@ fun HeroMetricTile(
                                 modifier = Modifier.padding(bottom = 1.5.dp)
                             )
                         }
-                        Text(
+                        AutoSizeLtrText(
                             text = value,
-                            style = scaledStyle.copy(fontFeatureSettings = "tnum"),
+                            style = baseStyle.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
                             color = valueColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            maxFontSize = targetFontSize,
+                            minFontSize = 10.sp,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (!valueSuffixOnLeft) {
                             Text(

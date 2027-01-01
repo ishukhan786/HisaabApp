@@ -401,10 +401,14 @@ private fun KhataDirectoryView(
                             valueColor = Color(0xFFBBF7D0)
                         )
                         val isEnglishOverview = LocalIsEnglish.current
-                        val netDrCrSuffix = when {
-                            netAll > BigDecimal("0.005") -> tr("بنام", "Dr")
-                            netAll < BigDecimal("-0.005") -> tr("جمع", "Cr")
-                            else -> ""
+                        val netDrCrSuffix = if (isEnglishOverview) {
+                            when {
+                                netAll > BigDecimal("0.005") -> "Dr"
+                                netAll < BigDecimal("-0.005") -> "Cr"
+                                else -> ""
+                            }
+                        } else {
+                            ""
                         }
                         HeroMetricTile(
                             label = tr("خالص بقایا", "Baqaya"),
@@ -416,8 +420,7 @@ private fun KhataDirectoryView(
                                 else -> HisaabGold
                             },
                             valueFontScale = 1.06f,
-                            valueSuffix = netDrCrSuffix,
-                            valueSuffixOnLeft = !isEnglishOverview
+                            valueSuffix = netDrCrSuffix
                         )
                     }
                 }
