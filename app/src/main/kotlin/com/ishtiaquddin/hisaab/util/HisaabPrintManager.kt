@@ -1393,7 +1393,7 @@ $CALIBRI_FONT_CSS
                 append("<tr>")
                 append("<td class='num'>${idx + 1}</td>")
                 append("<td class='num'>${esc(formatDashDate(e.date))}</td>")
-                append("<td class='col-detail' dir='auto'>${esc(e.detail.ifBlank { "اندراج" })}</td>")
+                append("<td class='col-detail' dir='auto'>${esc(e.detail.trim())}</td>")
                 append("<td class='num col-banam'>${esc(UrduUtils.formatAmountString(e.debit))}</td>")
                 append("<td class='num col-jama'>${esc(UrduUtils.formatAmountString(e.credit))}</td>")
                 append("<td class='bal-cell bold $balClass'><div class='bal-flex'><span class='bal-amt num'>${UrduUtils.formatAmount(running.abs())}</span><span class='bal-tag'>$balTag</span></div></td>")

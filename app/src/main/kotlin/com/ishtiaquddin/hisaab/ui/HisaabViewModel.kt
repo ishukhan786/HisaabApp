@@ -1031,9 +1031,11 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             if (_isLoggedIn.value && expired) {
                 _offlinePinUnlocked.value = true
             }
+            // Chat feature removed: cancel any legacy periodic notification worker from older installs
+            ChatNotificationWorker.cancel(getApplication())
+            ChatNotificationWorker.clearNotification(getApplication())
             if (_isLoggedIn.value && cloudSync.isEnabled) {
                 startBackgroundSyncLoop()
-                startChatPollingLoop()
             }
         }
     }
@@ -1640,83 +1642,10 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startChatPollingLoop() {
-        if (!cloudSync.isEnabled) return
-        ChatNotificationWorker.schedule(getApplication())
-        syncFcmTokenToServer()
+        // Chat feature removed — no Pusher socket, FCM token registration, or background polling.
         chatPollJob?.cancel()
-        chatPollJob = viewModelScope.launch {
-            ensureAndUploadChatKey()
-            connectPusherIfConfigured()
-            while (isActive) {
-                inForeground.first { it }
-                if (!_isLoggedIn.value || !cloudSync.isEnabled) break
-                if (!pusherSocket.isConnected) {
-                    connectPusherIfConfigured()
-                }
-                val tab = _filters.value.activeTab
-                val peer = _activeChatPeer.value
-                val wsLive = pusherSocket.isConnected
-                val gen = sessionGeneration
-                when {
-                    tab == MainTab.CHAT && peer != null -> {
-                        cloudSync.fetchChatMessages(peer, markRead = true).onSuccess { resp ->
-                            if (gen != sessionGeneration || !_activeChatPeer.value.equals(peer, ignoreCase = true)) {
-                                return@onSuccess
-                            }
-                            if (resp.peerPublicKey.isNotBlank() && resp.peerPublicKey != _chatPeerPublicKey.value) {
-                                applyVerifiedPeerPublicKey(peer, resp.peerPublicKey)
-                            }
-                            val hidden = getHiddenMessageIds()
-                            val prevIds = _chatMessages.value.mapTo(mutableSetOf()) { it.id }
-                            val nextMsgs = decryptMessageList(resp.messages, peer, _chatPeerPublicKey.value)
-                                .filterNot { it.id in hidden }
-                            if (gen != sessionGeneration || !_activeChatPeer.value.equals(peer, ignoreCase = true)) {
-                                return@onSuccess
-                            }
-                            if (_chatMessages.value != nextMsgs) {
-                                if (prevIds.isNotEmpty() && nextMsgs.any { !it.fromMe && it.id !in prevIds }) {
-                                    chatSounds.playIncomingMessage()
-                                }
-                                _chatMessages.value = nextMsgs
-                                chatHistoryCache[chatCacheKey(peer)] = nextMsgs
-                                chatReactionsCache[chatCacheKey(peer)] = _chatReactions.value
-                                val me = _loggedInUsername.value
-                                val currentReactions = _chatReactions.value
-                                withContext(Dispatchers.IO) {
-                                    chatMediaDb.saveChatConversationCache(me, peer, nextMsgs, currentReactions)
-                                }
-                            }
-                            _chatPeerOnline.value = resp.isOnline
-                            _chatPeerLastSeenMs.value = resp.lastSeenMs
-                            _chatPeerTyping.value = resp.isTyping
-                        }
-                        delay(if (wsLive) 15_000L else 4_000L)
-                    }
-                    tab == MainTab.CHAT -> {
-                        cloudSync.fetchChatThreads().onSuccess { (threads, unread) ->
-                            if (gen != sessionGeneration || !_isLoggedIn.value) return@onSuccess
-                            val nextThreads = decryptThreadList(threads)
-                            if (gen != sessionGeneration || !_isLoggedIn.value) return@onSuccess
-                            if (_chatThreads.value != nextThreads) {
-                                _chatThreads.value = nextThreads
-                                val me = _loggedInUsername.value
-                                withContext(Dispatchers.IO) {
-                                    chatMediaDb.saveChatThreadsCache(me, nextThreads)
-                                }
-                            }
-                            _chatUnreadTotal.value = unread
-                        }
-                        delay(if (wsLive) 20_000L else 6_000L)
-                    }
-                    else -> {
-                        cloudSync.sendChatHeartbeat().onSuccess { unread ->
-                            _chatUnreadTotal.value = unread
-                        }
-                        delay(20_000L)
-                    }
-                }
-            }
-        }
+        pusherSocket.disconnect()
+        ChatNotificationWorker.cancel(getApplication())
     }
 
     fun openChatScreen() {
@@ -2464,7 +2393,6 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (_isLoggedIn.value && cloudSync.isEnabled) {
                 ChatNotificationWorker.clearNotification(getApplication())
-                viewModelScope.launch { connectPusherIfConfigured() }
             }
             maybeRunAutoDriveBackup()
         } else {
@@ -2516,7 +2444,6 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         if (cloudSync.isEnabled) {
                             startBackgroundSyncLoop()
-                            startChatPollingLoop()
                             viewModelScope.launch { cloudSync.syncNow(repository) }
                         }
                     },
@@ -2548,7 +2475,6 @@ class HisaabViewModel(application: Application) : AndroidViewModel(application) 
                         syncDriveUserState(createdUser)
                         if (cloudSync.isEnabled) {
                             startBackgroundSyncLoop()
-                            startChatPollingLoop()
                         }
                     },
                     onFailure = { err ->

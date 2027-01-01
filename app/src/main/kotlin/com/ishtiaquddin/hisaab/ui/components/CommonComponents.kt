@@ -157,7 +157,10 @@ fun HeroMetricTile(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    valueColor: Color = Color.White
+    valueColor: Color = Color.White,
+    valueFontScale: Float = 1f,
+    valueSuffix: String = "",
+    valueSuffixOnLeft: Boolean = false
 ) {
     Surface(
         modifier = modifier,
@@ -177,12 +180,59 @@ fun HeroMetricTile(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
-            LtrText(
-                text = value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = valueColor
-            )
+            val baseStyle = MaterialTheme.typography.titleMedium
+            val scaledStyle = if (valueFontScale != 1f && baseStyle.fontSize.isSp) {
+                baseStyle.copy(fontSize = (baseStyle.fontSize.value * valueFontScale).sp)
+            } else {
+                baseStyle
+            }
+            if (valueSuffix.isBlank()) {
+                LtrText(
+                    text = value,
+                    style = scaledStyle,
+                    fontWeight = FontWeight.Bold,
+                    color = valueColor
+                )
+            } else {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (valueSuffixOnLeft) {
+                            Text(
+                                text = valueSuffix,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = valueColor.copy(alpha = 0.90f),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(bottom = 1.5.dp)
+                            )
+                        }
+                        Text(
+                            text = value,
+                            style = scaledStyle.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = valueColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!valueSuffixOnLeft) {
+                            Text(
+                                text = valueSuffix,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = valueColor.copy(alpha = 0.90f),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(bottom = 1.5.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

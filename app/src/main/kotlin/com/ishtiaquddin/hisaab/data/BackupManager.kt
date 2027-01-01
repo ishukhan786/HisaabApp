@@ -822,7 +822,8 @@ object BackupManager {
                 val c = UrduUtils.parseAmountBigDecimal(e.credit)
                 running = running.add(d).subtract(c)
                 val side = if (d > BigDecimal.ZERO) "بنام: ${UrduUtils.formatAmount(d)}" else "جمع: ${UrduUtils.formatAmount(c)}"
-                appendLine("${idx + 1}. ${UrduUtils.formatDisplayDate(e.date)} | ${e.detail.ifBlank { "اندراج" }} | $side | بقایا: ${UrduUtils.formatAmount(running)}")
+                val detailPart = e.detail.trim().takeIf { it.isNotEmpty() }?.let { " | $it" }.orEmpty()
+                appendLine("${idx + 1}. ${UrduUtils.formatDisplayDate(e.date)}$detailPart | $side | بقایا: ${UrduUtils.formatAmount(running)}")
             }
             appendLine("━━━━━━━━━━━━━━━━━━")
             appendLine("کل بنام: ${UrduUtils.formatAmount(totalDebit)}")

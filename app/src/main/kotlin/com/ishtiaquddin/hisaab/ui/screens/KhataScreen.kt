@@ -400,6 +400,12 @@ private fun KhataDirectoryView(
                             modifier = Modifier.weight(1f),
                             valueColor = Color(0xFFBBF7D0)
                         )
+                        val isEnglishOverview = LocalIsEnglish.current
+                        val netDrCrSuffix = when {
+                            netAll > BigDecimal("0.005") -> tr("بنام", "Dr")
+                            netAll < BigDecimal("-0.005") -> tr("جمع", "Cr")
+                            else -> ""
+                        }
                         HeroMetricTile(
                             label = tr("خالص بقایا", "Baqaya"),
                             value = UrduUtils.formatAmount(netAll.abs()),
@@ -408,7 +414,10 @@ private fun KhataDirectoryView(
                                 netAll < BigDecimal.ZERO -> Color(0xFFBBF7D0)
                                 netAll > BigDecimal.ZERO -> Color(0xFFFECACA)
                                 else -> HisaabGold
-                            }
+                            },
+                            valueFontScale = 1.06f,
+                            valueSuffix = netDrCrSuffix,
+                            valueSuffixOnLeft = !isEnglishOverview
                         )
                     }
                 }
@@ -1163,7 +1172,7 @@ private fun KhataDetailView(
                                 modifier = Modifier.weight(1f)
                             )
                             KhataOverviewMetricTile(
-                                label = tr("بقایا", "Baqaya"),
+                                label = tr("خالص بقایا", "Baqaya"),
                                 value = UrduUtils.formatAmount(abs(netBalance)),
                                 valueColor = netColor,
                                 containerColor = netSoftBg,
