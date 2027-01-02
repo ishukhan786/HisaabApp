@@ -1083,10 +1083,10 @@ object HisaabPrintManager {
             <head>
             <meta charset="UTF-8">
             <style>
-              @page { margin: 8mm 2mm; }
+              @page { margin: 8mm 4mm; }
 $CALIBRI_FONT_CSS
-              html, body { margin: 0; padding: 0; color: #111; font-size: ${bodyFont}px; }
-              .register-sheet { width: 100%; box-sizing: border-box; padding: ${if (forPreview) "8px 10px" else "4px 0"}; }
+              html, body { margin: 0; padding: 0; color: #111827; background: #ffffff; font-size: ${bodyFont}px; }
+              .register-sheet { width: 100%; box-sizing: border-box; padding: ${if (forPreview) "10px 12px" else "4px 2px"}; }
               ${if (!forPreview) """@media (orientation: portrait) {
                 .register-sheet {
                   position: absolute;
@@ -1097,22 +1097,26 @@ $CALIBRI_FONT_CSS
                   transform: translateX(100vw) rotate(90deg);
                 }
               }""" else ""}
-              .head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; border-bottom: 2px solid #17634C; padding-bottom: 8px; margin-bottom: 10px; }
-              .head-party { text-align: right; font-size: 14px; font-weight: bold; color: #174c3b; }
-              .title { font-size: 20px; font-weight: bold; color: #17634C; text-align: center; }
-              .head-date { text-align: left; font-size: 12px; font-weight: bold; white-space: nowrap; }
+              .head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 12px; border-bottom: 2.5px solid #D9A11E; padding-bottom: 7px; margin-bottom: 10px; }
+              .head-party { text-align: right; font-size: 12.5px; font-weight: 700; color: #1E293B; }
+              .title { font-size: 20px; font-weight: 800; color: #0B7A62; text-align: center; line-height: 1.2; }
+              .head-date { text-align: left; font-size: 11.5px; font-weight: 700; color: #334155; white-space: nowrap; }
               .num { direction: ltr; unicode-bidi: embed; font-variant-numeric: tabular-nums; white-space: nowrap; }
-              .bold { font-weight: bold; }
-              table { width: 100%; border-collapse: collapse; margin-top: 6px; table-layout: fixed; }
-              th, td { border: 1px solid #8fa495; padding: 3px 4px; text-align: center; vertical-align: middle; overflow-wrap: break-word; font-weight: bold; box-sizing: border-box; font-size: ${bodyFont}px; }
-              thead th { background: #e6f0ea; color: #174c3b; font-weight: 900; font-size: ${headerFont}px; height: 1.20cm; -webkit-text-stroke: 0.4px currentColor; }
-              tbody td { height: 1.10cm; }
-              tbody tr:nth-child(even) { background: #f8fbf9; }
-              tfoot th, tfoot td { background: #dcebe1; font-weight: bold; font-size: ${totalFont}px; border-top: 2px solid #17634C; height: 1.20cm; }
-              .col-words { font-size: ${wordsFont}px; padding: 5px 3px; }
-              .baqaya-cell { line-height: 1.08; padding: 2px 2px; }
-              .baqaya-ref { font-size: ${baqayaRefFont}px; line-height: 1.08; font-weight: 600; color: #174c3b; margin-bottom: 1px; overflow-wrap: anywhere; word-break: break-word; }
-              .foot { margin-top: 8px; display: flex; justify-content: space-between; font-size: 11px; color: #555; }
+              .bold { font-weight: 700; }
+              table { width: 100%; border-collapse: collapse; margin-top: 4px; table-layout: fixed; }
+              th, td { border: none; padding: 4px 5px; text-align: center; vertical-align: middle; overflow-wrap: break-word; font-weight: 700; box-sizing: border-box; font-size: ${bodyFont}px; }
+              thead th { background: #E8F4F0; color: #1F2937; font-weight: 800; font-size: ${headerFont}px; height: 1.15cm; border-bottom: 1.5px solid #64748B; }
+              tbody td { background: #FFFFFF; color: #111827; height: 1.10cm; border-bottom: 1px solid #CBD5E1; }
+              tfoot th, tfoot td { background: #E8F4F0; color: #111827; font-weight: 800; font-size: ${totalFont}px; border-top: 2px solid #0B7A62; border-bottom: none; height: 1.15cm; }
+              tfoot td:first-of-type { color: #0B7A62; }
+              .tfoot-meta { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 0 6px; flex-wrap: wrap; }
+              .tfoot-title { color: #111827; font-weight: 800; }
+              .tfoot-count { color: #334155; font-weight: 600; font-size: ${bodyFont}px; }
+              .tfoot-net { color: #0B7A62; font-weight: 800; }
+              .col-words { font-size: ${wordsFont}px; padding: 5px 3px; color: #334155; }
+              .baqaya-cell { line-height: 1.12; padding: 2px 3px; }
+              .baqaya-ref { font-size: ${baqayaRefFont}px; line-height: 1.10; font-weight: 600; color: #475569; margin-bottom: 1px; overflow-wrap: anywhere; word-break: break-word; }
+              .foot { margin-top: 10px; display: flex; justify-content: space-between; font-size: 10.5px; color: #64748B; }
             </style>
             </head>
             <body>
@@ -1153,10 +1157,10 @@ $CALIBRI_FONT_CSS
                 <tfoot>
                   <tr>
                     <th colspan="5">
-                      <div style="display:flex;justify-content:space-around;align-items:center;gap:8px;flex-wrap:wrap;">
-                        <span>کل مجموعہ حساب</span>
-                        <span>آرڈرز تعداد: <span class="num">${entries.size}</span></span>
-                        <span>موجودہ درہم: <span class="num">${UrduUtils.formatAmount(netAed)}</span></span>
+                      <div class="tfoot-meta">
+                        <span class="tfoot-title">کل میزان</span>
+                        <span class="tfoot-count">کل اندراجات: <span class="num">${entries.size}</span></span>
+                        <span class="tfoot-net">موجودہ درہم: <span class="num">${UrduUtils.formatAmount(netAed)}</span></span>
                       </div>
                     </th>
                     <td class="num">${UrduUtils.formatAmount(totalBal)}</td>
