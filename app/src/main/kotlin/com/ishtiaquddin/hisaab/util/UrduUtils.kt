@@ -430,6 +430,91 @@ object UrduUtils {
         return amountToUrduShort(BigDecimal.valueOf(amount))
     }
 
+    /**
+     * Compact highest-unit Urdu amount for tight Register Print/PDF columns ("لفظوں"):
+     * returns ONLY the single highest Pakistani/Indian unit (کروڑ / لاکھ / ہزار / سو / 1–99),
+     * ignoring fractional decimals and signs (absolute value).
+     *
+     * Examples:
+     * - 150,000 -> "ایک لاکھ"
+     * - 10,560 -> "دس ہزار"
+     * - 1,050,000 -> "دس لاکھ"
+     * - 10,505,000 -> "ایک کروڑ"
+     * - 500 -> "پانچ سو"
+     * - 75 -> "پچہتر"
+     * - 0 -> "صفر"
+     */
+    fun amountToUrduHighestUnit(amount: String): String {
+        val intPart = parseAmountToAbsBigInt(amount) ?: return ""
+        return bigIntToUrduHighestUnit(intPart)
+    }
+
+    fun amountToUrduHighestUnit(amount: BigDecimal): String {
+        val intPart = amount.abs().toBigInteger()
+        return bigIntToUrduHighestUnit(intPart)
+    }
+
+    fun amountToUrduHighestUnit(amount: Double): String {
+        if (!amount.isFinite()) return ""
+        return amountToUrduHighestUnit(BigDecimal.valueOf(amount))
+    }
+
+    private fun parseAmountToAbsBigInt(raw: String): BigInteger? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val normalized = normalizeDigits(trimmed)
+            .replace("\u00A0", "")
+            .replace(",", "")
+            .replace(" ", "")
+        if (normalized.isEmpty()) return null
+        val unsigned = when {
+            normalized.startsWith("+") || normalized.startsWith("-") -> normalized.substring(1)
+            else -> normalized
+        }
+        if (unsigned.isEmpty()) return null
+        val dotIdx = unsigned.indexOf('.')
+        val intStr = if (dotIdx >= 0) unsigned.substring(0, dotIdx) else unsigned
+        val decStr = if (dotIdx >= 0) unsigned.substring(dotIdx + 1) else ""
+        if (decStr.contains('.')) return null
+        if (decStr.isNotEmpty() && !decStr.all { it.isDigit() }) return null
+        if (intStr.isEmpty()) {
+            return if (decStr.isNotEmpty()) BigInteger.ZERO else null
+        }
+        if (!intStr.all { it.isDigit() }) return null
+        return runCatching { BigInteger(intStr) }.getOrNull()
+    }
+
+    private fun bigIntToUrduHighestUnit(value: BigInteger): String {
+        if (value == BigInteger.ZERO) return "صفر"
+        return when {
+            value >= CRORE -> {
+                val crores = value / CRORE
+                val prefix = if (crores < BigInteger.valueOf(100)) {
+                    URDU_NUMBERS_1_TO_99[crores.toInt()].orEmpty()
+                } else {
+                    bigIntToUrduFull(crores)
+                }
+                if (prefix.isNotEmpty()) "$prefix کروڑ" else ""
+            }
+            value >= LAKH -> {
+                val lakhs = (value / LAKH).toInt()
+                val w = URDU_NUMBERS_1_TO_99[lakhs].orEmpty()
+                if (w.isNotEmpty()) "$w لاکھ" else ""
+            }
+            value >= HAZAR -> {
+                val hazar = (value / HAZAR).toInt()
+                val w = URDU_NUMBERS_1_TO_99[hazar].orEmpty()
+                if (w.isNotEmpty()) "$w ہزار" else ""
+            }
+            value >= SAU -> {
+                val sau = (value / SAU).toInt()
+                val w = URDU_NUMBERS_1_TO_99[sau].orEmpty()
+                if (w.isNotEmpty()) "$w سو" else ""
+            }
+            else -> URDU_NUMBERS_1_TO_99[value.toInt()].orEmpty()
+        }
+    }
+
     private fun bigIntToUrduFull(value: BigInteger): String {
         if (value == BigInteger.ZERO) return "صفر"
         val parts = mutableListOf<String>()

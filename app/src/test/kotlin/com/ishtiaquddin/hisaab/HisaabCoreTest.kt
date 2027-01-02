@@ -2912,4 +2912,34 @@ class HisaabCoreTest {
         assertEquals(10.0, summary.totalDebit, 0.0)
         assertEquals(10.0, summary.totalCredit, 0.0)
     }
+
+    @Test
+    fun registerPrintUrduHighestUnitCompactWords() {
+        assertEquals("ایک لاکھ", UrduUtils.amountToUrduHighestUnit("150,000"))
+        assertEquals("دس ہزار", UrduUtils.amountToUrduHighestUnit("10560"))
+        assertEquals("دس لاکھ", UrduUtils.amountToUrduHighestUnit("1050000"))
+        assertEquals("ایک کروڑ", UrduUtils.amountToUrduHighestUnit("10505000"))
+        assertEquals("پینتالیس ہزار", UrduUtils.amountToUrduHighestUnit("45000"))
+        assertEquals("پانچ سو", UrduUtils.amountToUrduHighestUnit("500"))
+        assertEquals("پچہتر", UrduUtils.amountToUrduHighestUnit("75"))
+        assertEquals("صفر", UrduUtils.amountToUrduHighestUnit("0"))
+        // Negatives, decimals, Urdu/Arabic digits, and invalid/empty inputs
+        assertEquals("ایک لاکھ", UrduUtils.amountToUrduHighestUnit("-150000.99"))
+        assertEquals("دس ہزار", UrduUtils.amountToUrduHighestUnit("۱۰٬۵۶۰"))
+        assertEquals("پانچ سو", UrduUtils.amountToUrduHighestUnit("٥٠٠"))
+        assertEquals("", UrduUtils.amountToUrduHighestUnit(""))
+        assertEquals("", UrduUtils.amountToUrduHighestUnit("abc"))
+
+        // Verify Register Print HTML renders compact highest-unit words
+        val html = com.ishtiaquddin.hisaab.util.HisaabPrintManager.buildRegisterHtml(
+            title = "Test",
+            partyName = "Party",
+            dateLabel = "02/01/2027",
+            currencyCode = "pkr",
+            entries = listOf(
+                RegisterEntry(id = "r1", position = 0, entryDate = "2027-01-02", pkr = "150000")
+            )
+        )
+        assertTrue(html.contains("<td class='col-words'>ایک لاکھ</td>"))
+    }
 }

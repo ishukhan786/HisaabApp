@@ -1047,7 +1047,7 @@ object HisaabPrintManager {
                 totalBal = totalBal.add(UrduUtils.parseAmountBigDecimal(r.balance))
                 totalAed = totalAed.add(UrduUtils.parseAmountBigDecimal(r.aed))
                 totalPkr = totalPkr.add(UrduUtils.parseAmountBigDecimal(r.pkr))
-                val words = UrduUtils.amountToUrduShort(r.pkr)
+                val words = UrduUtils.amountToUrduHighestUnit(r.pkr)
                 val balFormatted = UrduUtils.formatAmountString(r.balance)
                 val balRef = r.balanceType.trim()
                 append("<tr>")
